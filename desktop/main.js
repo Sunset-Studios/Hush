@@ -1,5 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
-import { installation_url } from "./gateway_accounts.js";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell, safeStorage } from "electron";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -42,14 +41,17 @@ async function describe_workspace() {
 }
 
 function start_gateway() {
-  gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
+  gateway = new Gateway(path.join(app.getPath("userData"), "gateway"), {
+    safeStorage,
+    open_browser: (url) => shell.openExternal(url),
+  });
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
       throw new Error("Invalid Hush caller");
     }
     if (action === "workspace") return describe_workspace();
-    if (action === "installClient") return shell.openExternal(installation_url(input));
+    if (action === "chatgptUsage") return shell.openExternal("https://chatgpt.com/settings/usage");
     if (action === "openFolder") {
       const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
         properties: ["openDirectory"],

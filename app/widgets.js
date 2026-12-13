@@ -158,13 +158,15 @@ export function create_widgets(draw) {
       canvas.style.cursor = "pointer";
       canvas.title = title;
       style.background_color =
-        fill === mint
-          ? "#b0ffdb"
-          : fill === "#203933"
-            ? "#284940"
-            : fill === "#2c3846"
-              ? "#354354"
-              : "#ffffff12";
+        fill === white
+          ? "#dae0e8"
+          : fill === mint
+            ? "#b0ffdb"
+            : fill === "#203933"
+              ? "#284940"
+              : fill === "#2c3846"
+                ? "#354354"
+                : "#ffffff12";
     }
     if (hit.clicked) clicked = action;
   }

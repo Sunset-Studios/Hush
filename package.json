@@ -19,11 +19,7 @@
     "premake": "npm run cook",
     "make": "vite build && electron-builder",
     "format:wgsl": "node tools/format_wgsl.js",
-    "app:init": "node tools/setup_app.js",
     "smoke": "node tools/smoke.js",
-    "smoke:example": "node tools/smoke.js --catalog example/smoke.config.js",
-    "test:app-init": "node --test tools/tests/setup_app.test.js",
-    "test:example": "node --test example/tests/*.test.js",
     "test:tray": "node --test tools/tests/tray_bounds.test.js",
     "test:smoke": "node --test tools/tests/allocator.test.js tools/tests/smoke.test.js tools/tests/runtime_diagnostics.test.js tools/tests/smoke_catalog.test.js tools/tests/smoke_lifecycle.test.js tools/tests/renderer_bindings.test.js",
     "test:smoke:electron": "node --test tools/tests/smoke_electron.test.js",
@@ -45,7 +41,8 @@
     "@agentclientprotocol/sdk": "^2.15.0",
     "@fontsource-variable/inter": "^5.3.2",
     "@h00w/basis-universal-transcoder": "^2.1.0",
-    "gl-matrix": "^3.4.3"
+    "gl-matrix": "^3.4.3",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@wasm-fmt/wgslfmt": "^0.1.0",

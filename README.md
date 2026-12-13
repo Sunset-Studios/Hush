@@ -1,213 +1,82 @@
 # Hush
 
-Run `npm install` and `npm run devtop` to start Hush in the menu bar or system
-tray. Click the waveform icon to open the compact panel (on Linux, choose
-**Open panel**). Click away or press Escape to hide it and keep your work.
-Use **Quit** in the tray menu to exit. The desktop
-process starts a private PostgreSQL 17 database and LiteLLM proxy on loopback.
-The first launch needs internet access to provision Python, LiteLLM and Prisma
-using a checksum-verified uv download and the versions in `desktop/requirements.txt`.
-No Docker or system Python is required. Later launches reuse the installation.
-Quit Hush to stop both services. Browser-only `npm run dev` and smoke tests skip them.
+Hush is a compact desktop AI assistant built with Electron and Sundown's
+immediate-mode UI. Run `npm install` and `npm run devtop` to start Hush in
+the menu bar or system tray. Click the waveform icon to open the panel
+(on Linux, choose **Open panel**). Click away or press Escape to hide it
+and keep your work. Use **Quit** in the tray menu to exit.
+
+The desktop process starts a private PostgreSQL 17 database and LiteLLM
+proxy on loopback. The first launch needs internet access to provision
+Python, LiteLLM and Prisma using a checksum-verified uv download and the
+versions in `desktop/requirements.txt`. No Docker or system Python is required.
+Later launches reuse the installation. Quit Hush to stop both services.
+Browser-only `npm run dev` and smoke tests skip them.
+
+## Connect a provider
 
 Open **Auto → Add provider** and choose **Gemini**, **OpenAI** or **Anthropic**.
 
-- **Account:** Install the provider's local client using the link in Hush,
-  then click **Connect**. Complete the client's sign-in and reopen the tray.
-  OpenAI uses [Codex](https://developers.openai.com/codex/cli/) with ChatGPT,
-  Anthropic runs the unmodified [Claude Code](https://code.claude.com/docs/en/authentication)
-  client with your Claude account, and Gemini uses [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)
-  with personal Google sign-in. The respective `codex`, `claude`, or `agy`
-  executable must be available on PATH or in `~/.local/bin`.
-- **API key:** Paste the provider API key and press **Sync**. Select a chat model from the
-  filtered results. Scroll with the mouse wheel, trackpad, or scrollbar.
-  Clear the search to see all providers. Sync again with a key to refresh
-  that provider's catalog and replace its credentials. For a local
+- **OpenAI → Account:** Select **Continue with ChatGPT**, authorize
+  [plan usage](https://developers.openai.com/siwc/token-sharing-open-source)
+  in your browser, then reopen Hush and choose a ChatGPT model. Eligible
+  plans only. Previous Codex connections require a fresh sign-in.
+- **Gemini → Account:** Select **Continue with Google**. Hush downloads and
+  verifies the official [Antigravity ACP runtime](https://antigravity.google/docs/ide/extensions/acp/)
+  on first use and reuses it locally. Complete personal Google sign-in and
+  reopen Hush. This route uses the first available Gemini model for text
+  and text files.
+- **Anthropic:** Claude is available by API key only. Previous Claude Code
+  connections are inactive.
+- **API key:** Paste the provider API key and press **Sync**. Select a chat
+  model from the filtered results. Scroll with the mouse wheel, trackpad, or
+  scrollbar. Clear the search to see all providers. Sync again with a key to
+  refresh that provider's catalog and replace its credentials. For a local
   endpoint, choose **Custom or local model** and enter its routing details.
 
-Account routes support text and text attachments. They run in a temporary
-directory through the local client, outside LiteLLM's API spending report.
-Codex and Claude Code use their default model; Antigravity uses the first
-Gemini model it offers. Eligibility, quotas and any extra usage charges depend
-on the signed-in client's plan and settings. Hush saves the route, not the
-login tokens. **Disconnect** removes it from Hush without signing out the CLI.
+Account requests use provider plan limits outside LiteLLM’s API spending
+report. Hush encrypts ChatGPT credentials with Electron’s OS-backed
+`safeStorage` and refreshes them locally. **Disconnect** revokes the
+ChatGPT refresh token and removes the local session. Review access and
+limits in [ChatGPT Usage](https://chatgpt.com/settings/usage). Google credentials
+remain with Antigravity; disconnecting removes its route from Hush.
 
-Auto uses the first available model. Press Enter to run or Shift+Enter for a new line. Attach a
-text file or image with **+**, drag and drop, or paste an image. Folder selection
-shares the workspace name and branch, not its contents. Hush currently chats
-with the model; it cannot edit files or run tests.
+## Chat
+
+Auto uses the first available model. Press Enter to run or Shift+Enter for a new
+line. Attach a text file or image with the paperclip, drag and drop, or paste an
+image. Folder selection shares the workspace name and branch, not its contents.
+Hush currently chats with the model; it cannot edit files or run tests.
 
 History stores the last 30 prompt/reply pairs locally. Use **…** for a new
 chat, spending, or clearing history. Stop cancels Hush's pending request;
 the provider may still complete processing.
 
-From the desktop renderer, check `await window.hush.status()` until the state is
-`ready`. Register a provider once, then chat using a returned model ID:
+## Local gateway
 
-```js
-const ids = await window.hush.registerProvider("gemini", apiKey);
-await window.hush.models();
-await window.hush.chat({
-  model: ids[0],
-  messages: [{ role: "user", content: "Hello" }],
-});
-await window.hush.spend();
-```
+The desktop renderer accesses the gateway through `window.hush`. Wait for
+`status()` to report `ready` before calling `registerProvider(provider, apiKey)`,
+`models()`, `chat({ model, messages })` or `spend()`. For a local OpenAI-compatible
+server, use `addModel({ name, model, apiKey, apiBase })`.
 
-Supply your provider's `apiKey` at runtime. For a local OpenAI-compatible server,
-use `window.hush.addModel({ name, model, apiKey, apiBase })` with an `apiBase`
-like `http://127.0.0.1:11434/v1`. Hush uses a virtual key
-for inference. Keep the entire `gateway` directory under Electron's user data
-private and backed up together: `credentials.json` contains the database
-password, master key and encryption salt needed to recover stored provider keys.
-On macOS this directory is `~/Library/Application Support/Hush/gateway`.
+Hush uses a virtual key for LiteLLM inference. Keep the entire `gateway`
+directory under Electron's user data private and backed up together:
+`credentials.json` contains the database password, master key and encryption
+salt needed to recover stored provider keys. On macOS this directory is
+`~/Library/Application Support/Hush/gateway`.
 
-`npm run test:gateway` provisions a temporary installation and exercises a
-local test provider without paid requests.
+## Testing and packaging
 
-## Sundown engine reference
-
-An extensible WebGPU game and simulation engine for fun, games, and research.
-
-## Quick start
-
-Install a current LTS release of [Node.js](https://nodejs.org/) with npm and use a
-machine with hardware WebGPU support. Run all commands from the repository root.
-
-```sh
-git clone https://github.com/Sunset-Studio/Sundown.git
-cd Sundown
-npm install
-```
-
-### Start your own application
-
-```sh
-npm run app:init -- --name my-game && cd ../my-game
-npm run dev
-```
-
-Setup creates `app/app.js`, a lit cube and sky
-in `app/main_scene.js`, a smoke catalog in `app/smoke.config.js`, and an
-`assets/app/` directory for your assets. It switches `index.html` from the sample
-app to your starter and adds `npm run smoke:app`.
-`--name` sets the engine project name and renames the repository folder in place
-(default: `my-app`). Start the name with a lowercase letter and use only lowercase
-letters, digits, and hyphens. Use `--dir_name MyGame` to choose a different folder
-name, or `--dir_name Sundown` to keep the original clone name.
-The `cd` runs in your shell after setup succeeds. If you override the folder
-name, use the matching `cd` command printed by setup.
-
-Open the local URL printed by `npm run dev` to see the starter. To run it in
-Electron instead, stop the browser dev server and run `npm run devtop`.
-
-```sh
-npm run smoke:app -- --list
-npm run smoke:app
-```
-
-The first command lists `MainScene`. The second cooks assets, builds the app, and
-runs that scene in Electron. A successful run exits with code `0` and writes
-`diagnostics.json` with `status: "passed"`, ready assets, and at least five
-completed GPU frames. Runtime warnings or errors fail the run. The starter
-supports isolated smoke runs.
-
-To omit the samples from your fork at setup time, preview with
-`npm run app:init -- --name my-game --remove-example --dry-run`. Running without
-`--dry-run` **deletes `example/` and `assets/example/`, including local changes**,
-and removes the sample test scripts. If you've already initialized your app, don't
-rerun setup; see the [full starter guide](example/README.md#start-your-own-application)
-for customization and manual sample removal.
-
-### Try the sample application
-
-On a fresh checkout, skip `app:init` and run `npm run dev` for the browser or
-`npm run devtop` for an Electron window. The default entry point is `example/app.js`.
-Press **H** in an interactive sample to hide or show the Scene settings panel.
-To try the tray-first sample, run `npm run devtop -- --tray`, then click the tray
-icon on macOS or Windows, or choose **Open panel** from the tray menu on Linux.
-See the [desktop tray guide](.agents/docs/desktop-tray.md) to ship your own tray app.
-
-```sh
-npm run smoke:example -- --list
-npm run smoke:example -- --scene-switching
-```
-
-The sample suite supports both isolated runs and scene switching in one Electron
-process. See the [sample guide](example/README.md) for sample-specific commands and
-the [smoke testing guide](.agents/docs/smoke.md) for custom catalogs, scene filters,
-and report details.
-
-## Features
-
-- **WebGPU rendering:** GPU resource abstractions, a render graph for graphics and
-  compute passes, a compute task queue, and a configurable post-processing stack.
-- **GPU-driven geometry:** entity-based instancing and automatic draw batching,
-  meshlet culling, a visibility-buffer deferred renderer, and mesh LOD generation.
-- **Materials and assets:** built-in PBR shaders, custom shader materials,
-  pseudo-bindless texture pools and material tables, glTF scene loading, and KTX2
-  texture cooking and streaming.
-- **Lighting and ray tracing:** Adaptive Sparse Virtual Shadow Maps (AS-VSM),
-  Ray-Traced GI (RTGI), probe-based Dynamic Diffuse GI (DDGI), and experimental
-  baked GI with streamed SVLM tiles. A multi-bounce compute reference path tracer,
-  dynamic scene TLAS, and per-mesh triangle BLAS support software ray tracing and
-  ray casting. GI is off by default. Set `renderer.gi.enabled=true` to enable
-  the default strategy (`renderer.gi.strategy=rtgi`).
-  RTGI traces alternating checkerboard pixels into world-space Split Radiance
-  Cascades and shades every pixel using geometry-validated lighting history.
-  A recurrent surface cache supplies later bounces.
-  Use the `gi_diffuse` and `gi_surface_cache` debug views to
-  inspect the pixel result and the cache separately.
-- **Simulation and UI:** modular simulation layers, the TypedArray-backed Solar
-  archetype/chunk ECS, context-based input, immediate-mode screen-space and
-  world-space UI, and MSDF text.
-- **Developer tools:** starter app scaffolding, GPU timing and memory views, BVH and
-  mesh LOD inspection, and a WGSL formatter.
-- **Smoke testing:** application-owned scene catalogs, isolated Electron runs or
-  optional in-process scene switching, asset and GPU-frame readiness checks, and
-  per-scene runtime diagnostics in `diagnostics.json`.
-- **Desktop:** sandboxed Electron builds with standard windowed and optional
-  tray-first launch modes.
-- **Machine learning experiments:** layer-based subnet graphs with backpropagation,
-  built-in activations and loss functions, the Adam optimizer, and `MasterMind`
-  for coordinating live training and optional weight sharing across models.
-
-## Showcase
-
-Three scenes from the [sample application](example/README.md), highlighting
-Sundown's lighting, materials, and GPU-driven rendering.
-
-**Sponza** · Direct sunlight and indirect lighting across a stone atrium.
-
-![Sponza's stone arches and colorful banners, with sunlight across the atrium floor](docs/images/showcase/sponza.webp)
-
-**Voxel Terrain** · Textured terrain blocks under directional lighting and shadows.
-
-![Stepped voxel terrain surrounding a shaded basin under a clear sky](docs/images/showcase/voxel-terrain.webp)
-
-**Object Painting** · Interactive placement of instanced meshes, with 27,137
-entities in this capture.
-
-![Red, green, and white meshes painted into dense ribbons, with the entity count displayed](docs/images/showcase/object-painting.webp)
-
-## Packaging
-
-| Command | Output |
+| Command | Result |
 | --- | --- |
-| `npm run build` | Web build in `dist/` |
+| `npm run smoke:app` | Renders the Hush composer in Electron and writes `diagnostics.json` |
+| `npm run test:tray` | Checks popup placement |
+| `npm run test:gateway` | Tests temporary provisioning, authentication and routing without paid requests |
+| `npm run build` | Web preview in `dist/` |
 | `npm run buildtop` | Unpacked Electron app in `executables/` |
 | `npm run make` | Desktop packages in `executables/`: DMG and ZIP on macOS, NSIS installer on Windows, AppImage on Linux |
 
-For web deployment, serve the entire contents of `dist/` over HTTPS and configure
-the cross-origin isolation headers used in [`vite.config.mjs`](vite.config.mjs).
-
-Desktop builds bundle [Electron](https://www.electronjs.org/) and use Chromium's
-WebGPU implementation. Sundown checks required GPU capabilities at
-startup. The desktop renderer is sandboxed with Node integration disabled and uses
-the same WebGPU API as the web build. Build on the target OS for distribution;
-configure electron-builder for Apple code signing and notarization for public
-macOS releases.
-
-## Contributing
-
-Sundown is available for free under the MIT license. You can use and modify the engine for individual or commercial use (a reference or mention is still appreciated!) If you want to contribute features or fixes, please fork this repository and submit PRs. I am a one man team but will check any promising PRs as soon as I can. If you want to become a regular contributor feel free to DM me on [X](https://x.com/SunsetLearn) or shoot me an email at adrians.sanchez@sunsetlearn.com.
+Build on the target OS for distribution. Configure electron-builder for Apple
+code signing and notarization for public macOS releases. See the
+[tray guide](.agents/docs/desktop-tray.md) and [smoke guide](.agents/docs/smoke.md)
+for more details.

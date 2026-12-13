@@ -22,19 +22,16 @@ test window, regardless of tray settings.
 ## Application integration
 
 The panel loads the same application entry point as a regular desktop window,
-with `?tray=1`. Check that parameter before starting your ordinary scene and
-mount your panel instead. Width and height in `desktop/config.js` are
+with `?tray=1` to fill the popup. Width and height in `desktop/config.js` are
 device-independent pixels. Set `icon` to an app-relative image path (if you
 change the path, include the new file in `build.files` in `package.json`).
 `open_label` and `quit_label` set the text of the native tray menu.
 
-[`example/tray_panel.js`](../../example/tray_panel.js) draws with Sundown's
+[`app/hush.js`](../../app/hush.js) draws with Sundown's
 immediate-mode 2D widgets. It uses Canvas 2D and redraws on demand, without
 starting a scene or requesting a WebGPU device. You can preview it in a browser
-by adding `?tray=1` to the dev server URL. Your panel can also run a normal
-Sundown `Simulator` if it needs WebGPU rendering; disable pointer lock for a
-menu and avoid running background work when the panel is hidden. The panel
-retains the desktop renderer's sandbox and has no tray-specific IPC or Node API.
+with `npm run dev`. The sandboxed renderer uses the gateway preload bridge
+for desktop-only features.
 
 Run `npm run test:tray` for popup placement tests. To verify interactions on a
 target desktop, open the panel from the tray, use its button, dismiss it with

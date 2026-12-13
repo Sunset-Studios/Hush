@@ -47,10 +47,10 @@ Without a catalog, explicit `--scene` IDs define the selection in request order;
 the application is responsible for validating them. Omitting both options fails
 with configuration guidance rather than assuming a sample application exists.
 
-The repository's sample application is optional. Its convenience commands and
-catalog live at the application boundary:
-`npm run smoke:example -- --scene-switching` and `npm run test:example`. See its
-own README for sample-specific details.
+`npm run smoke:app` exercises the Hush composer in isolation without starting
+the gateway. The Canvas 2D panel redraws on demand, so Hush requests each frame
+after font readiness and checks the prompt is visible before reporting completion.
+The WebGPU readiness requirements below apply to 3D applications.
 
 Timeouts are **per scene**, in milliseconds, covering startup, assets and rendering
 (not cooking/building). The parent watchdog also covers a stalled Electron main
@@ -111,20 +111,7 @@ fails through the deadline, never through an arbitrary successful sleep.
 
 ## Application integration and production forks
 
-`npm run app:init -- --name my-app` generates a single-scene application with
-isolated smoke integration, selects its HTML entry point and adds a `smoke:app`
-shortcut. Use `--dry-run` to preview its changes. Conflicts fail instead of
-overwriting app files. The optional `--remove-example` flag deletes `example/`
-and `assets/example/` and removes the sample npm scripts during initial setup.
-Templates live under
-`tools/templates/application/` and do not depend on the optional sample app.
-
-`engine/`, `desktop/` and the generic `tools/` tests do not import the sample app.
-A production fork can remove the sample directory and its convenience npm scripts.
-Replace the script entry in the root `index.html` with the production entry point;
-the Vite and Electron launchers continue to serve that application's build.
-
-For smoke support, the application reads the requested `scene` URL parameters,
+For 3D smoke support, the application reads the requested `scene` URL parameters,
 constructs its normal scenes, and connects `SmokeTest`, `get_smoke_runtime()` and
 `are_engine_assets_ready()`. There is no required scene switcher class. Sequence
 applications call `begin_scene(id)`, activate the scene, attach a `SmokeTest` with

@@ -34,15 +34,25 @@ export function mount_hush() {
   picker.onchange = () => attach(picker.files[0]);
   const prompt = () => controls.get("prompt");
   const providers = { gemini: "Gemini", openai: "OpenAI", anthropic: "Anthropic" };
-  const accounts = {
-    openai: { name: "ChatGPT", client: "Codex" },
-    anthropic: { name: "Claude", client: "Claude Code" },
-    gemini: { name: "Google AI", client: "Antigravity CLI" },
-  };
+  const account_names = { openai: "ChatGPT", gemini: "Google AI" };
+  const model_names = new Map();
+  async function refresh_models() {
+    const { data } = await api.models();
+    model_names.clear();
+    models = data.map(({ id, display_name }) => {
+      if (display_name) model_names.set(id, display_name);
+      return id;
+    });
+  }
+  function connected_account(id) {
+    return models.find((name) => name === `account/${id}` || name.startsWith(`account/${id}/`));
+  }
   function display_model(id) {
     if (!id.startsWith("account/")) return id;
-    const account = accounts[id.slice(8)];
-    return account ? `${account.name} · ${account.client}` : id;
+    if (id.startsWith("account/openai/"))
+      return `ChatGPT · ${model_names.get(id) ?? id.slice("account/openai/".length)}`;
+    if (id === "account/gemini") return "Gemini · Google AI";
+    return "Reconnect provider";
   }
   function choose_model(id) {
     model = id;
@@ -60,7 +70,7 @@ export function mount_hush() {
       status = result.state;
       if (status === "ready") {
         if (notice.startsWith("Gateway:")) notice = "";
-        models = (await api.models()).data.map((item) => item.id);
+        await refresh_models();
       } else if (status === "failed") throw new Error(result.error);
       else setTimeout(connect, 800);
       redraw();
@@ -182,7 +192,7 @@ export function mount_hush() {
         }
       }
       const ids = await api.registerProvider(selected, key);
-      models = (await api.models()).data.map((item) => item.id);
+      await refresh_models();
       if (menu === "connect" && provider === selected) {
         open("models");
         query = `${selected}/`;
@@ -200,23 +210,35 @@ export function mount_hush() {
   async function configure_account(connect) {
     if (saving) return;
     const selected = provider;
-    const id = `account/${selected}`;
+    const prefix = `account/${selected}`;
     error = "";
-    notice = connect ? `Waiting for ${accounts[selected].client} sign-in…` : "Disconnecting…";
+    notice = connect
+      ? selected === "gemini"
+        ? "Preparing Antigravity and Google sign-in…"
+        : "Finish signing in with ChatGPT in your browser…"
+      : "Disconnecting…";
     saving = true;
     redraw();
     try {
       if (connect) await api.connectAccount(selected);
       else await api.disconnectAccount(selected);
-      models = (await api.models()).data.map((item) => item.id);
-      if (!connect && model === id) choose_model("");
+      await refresh_models();
+      if (!connect && model.startsWith(prefix)) choose_model("");
       if (menu === "account" && provider === selected) {
-        if (connect) choose_model(id);
-        open(connect ? "" : "models");
+        if (connect && selected === "openai") {
+          open("models");
+          query = "chatgpt ·";
+          notice = "Choose a ChatGPT plan model";
+          model_scroll.offset = 0;
+        } else {
+          if (connect) choose_model(prefix);
+          open(connect ? "" : "models");
+        }
       }
     } catch (reason) {
       notice = "";
-      report(reason);
+      if (/abort/i.test(reason.message)) notice = "Sign-in cancelled.";
+      else report(reason);
     } finally {
       saving = false;
       redraw();
@@ -536,12 +558,12 @@ export function mount_hush() {
     for (const id of ["gemini", "openai", "anthropic", "custom"]) {
       const custom = id === "custom";
       const title = custom ? "Custom or local model" : providers[id];
-      const account = models.includes(`account/${id}`);
+      const account = connected_account(id);
       const key = models.some((name) => name.startsWith(`${id}/`));
       const center = y + row / 2;
       button(title, 10, y, w - 20, row, () => {
         provider = id;
-        open(custom ? "add" : key && !account ? "connect" : "account");
+        open(custom ? "add" : !account_names[id] || (key && !account) ? "connect" : "account");
       });
       const color = { gemini: "#91baff", openai: mint, anthropic: "#ffad8c", custom: muted }[id];
       box(19, center - 13, 26, 26, color + "16", null, 7);
@@ -555,7 +577,7 @@ export function mount_hush() {
               ? "Account connected"
               : key
                 ? "API connected"
-                : accounts[id].name;
+                : (account_names[id] ?? "API key");
         label(detail, w - 216, center, 12, account || key ? mint : muted, 450, 161, false, "right");
       }
       icon("next", w - 28, center, 14, muted);
@@ -629,73 +651,93 @@ export function mount_hush() {
     if (menu === "providers") return draw_providers(w, h);
     if (menu === "connect" || menu === "account") {
       menu_header(w, providers[provider], "providers");
-      box(16, 64, w - 32, 36, inset, line, 10);
-      const width = (w - 44) / 2;
-      for (const [mode, title, x] of [
-        ["account", "Account", 19],
-        ["connect", "API key", w / 2 + 3],
-      ]) {
-        button(
-          title,
-          x,
-          67,
-          width,
-          30,
-          () => {
-            if (!saving) open(mode);
-          },
-          mode === menu ? "#2c3846" : null
-        );
-        const color = mode === menu ? white : muted;
-        icon(mode === "account" ? "account" : "key", x + width / 2 - 34, 82, 15, color);
-        label(title, x + width / 2 - 19, 82, 13, color, 550);
-      }
-      if (menu === "account") {
-        const { name, client } = accounts[provider];
-        const connected = models.includes(`account/${provider}`);
-        label(`${name} via ${client}`, 19, 127, 15, white, 600, w - (connected ? 140 : 38));
+      if (!account_names[provider]) {
+        label("Claude API key", 19, 80, 15, white, 600);
         label(
-          error || notice || "Uses your account’s plan and limits. Text only.",
+          "Sync available Claude models using your Anthropic API key.",
           19,
-          151,
+          105,
           13,
-          error ? "#ffadab" : notice ? mint : muted,
+          muted,
           450,
-          w - 40
+          w - 38
         );
-        button("Installation instructions", 10, h - 45, Math.min(196, w - 145), 34, () =>
-          api.installClient(provider).catch(report)
-        );
-        label(`Install ${client} ↗`, 19, h - 28, 13, mint, 500, w - 155);
-        if (connected) {
-          button("Disconnect from Hush", w - 117, 112, 101, 30, () => configure_account(false));
-          label("Disconnect", w - 117, 127, 13, "#ffada6", 500, 101, false, "center");
+      } else {
+        box(16, 64, w - 32, 36, inset, line, 10);
+        const width = (w - 44) / 2;
+        for (const [mode, title, x] of [
+          ["account", "Account", 19],
+          ["connect", "API key", w / 2 + 3],
+        ]) {
+          button(
+            title,
+            x,
+            67,
+            width,
+            30,
+            () => {
+              if (!saving) open(mode);
+            },
+            mode === menu ? "#2c3846" : null
+          );
+          const color = mode === menu ? white : muted;
+          icon(mode === "account" ? "account" : "key", x + width / 2 - 34, 82, 15, color);
+          label(title, x + width / 2 - 19, 82, 13, color, 550);
         }
-        button(
-          "Use account",
-          w - 122,
-          h - 45,
-          106,
-          34,
-          () => configure_account(true),
-          mint,
-          null,
-          9
-        );
-        label(
-          saving ? "Waiting…" : connected ? "Use account" : "Connect",
-          w - 122,
-          h - 28,
-          13,
-          ink,
-          650,
-          106,
-          false,
-          "center"
-        );
-        return;
+        if (menu === "account") {
+          const chatgpt = provider === "openai";
+          const connected = connected_account(provider);
+          label(
+            chatgpt ? "ChatGPT plan" : "Google AI via Antigravity",
+            19,
+            127,
+            15,
+            white,
+            600,
+            w - (connected ? 140 : 38)
+          );
+          label(
+            error ||
+              notice ||
+              (chatgpt
+                ? "Use eligible models and limits from your ChatGPT plan."
+                : "Hush downloads Google’s runtime on first use. Text only."),
+            19,
+            151,
+            13,
+            error ? "#ffadab" : notice ? mint : muted,
+            450,
+            w - 40
+          );
+          if (chatgpt && w > 400) {
+            button("ChatGPT usage", 10, h - 45, 156, 34, () => api.chatgptUsage().catch(report));
+            label("ChatGPT usage ↗", 19, h - 28, 13, mint, 500);
+          }
+          if (connected) {
+            button("Disconnect from Hush", w - 117, 112, 101, 30, () => configure_account(false));
+            label("Disconnect", w - 117, 127, 13, "#ffada6", 500, 101, false, "center");
+          }
+          const action = saving
+            ? "Cancel"
+            : chatgpt
+              ? "Continue with ChatGPT"
+              : "Continue with Google";
+          button(
+            action,
+            w - 208,
+            h - 45,
+            192,
+            34,
+            () => (saving ? api.stop().catch(report) : configure_account(true)),
+            chatgpt ? white : mint,
+            null,
+            9
+          );
+          label(action, w - 208, h - 28, 13, ink, 650, 192, false, "center");
+          return;
+        }
+        label("Sync the chat models available to this key.", 19, 121, 13, muted, 450, w - 38);
       }
-      label("Sync the chat models available to this key.", 19, 121, 13, muted, 450, w - 38);
       field("key", `${providers[provider]} API key`, 16, 137, w - 32, 36, 14, "password").readOnly =
         saving;
       primary(w, h, saving ? "…" : "Sync", save_provider, "check");
@@ -795,4 +837,5 @@ export function mount_hush() {
       attach(event.clipboardData.files[0]);
     }
   });
+  return redraw;
 }

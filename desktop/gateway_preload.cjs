@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld("hush", {
   registerProvider: (provider, apiKey) => invoke("registerProvider", { provider, apiKey }),
   connectAccount: (provider) => invoke("connectAccount", provider),
   disconnectAccount: (provider) => invoke("disconnectAccount", provider),
-  installClient: (provider) => invoke("installClient", provider),
+  chatgptUsage: () => invoke("chatgptUsage"),
   spend: () => invoke("spend"),
   chat: (request) => invoke("chat", request),
   stop: () => invoke("stop"),

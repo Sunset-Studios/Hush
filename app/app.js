@@ -1,40 +1,23 @@
-import { Simulator } from "../engine/src/core/simulator.js";
-import { Renderer } from "../engine/src/renderer/renderer.js";
-import { are_engine_assets_ready } from "../engine/src/utility/asset_readiness.js";
-import { is_smoke_test, get_smoke_runtime } from "../tools/smoke/runtime.js";
-import { SmokeTest } from "../tools/smoke/controller.js";
-import { MainScene } from "./main_scene.js";
+import { get_smoke_runtime } from "../tools/smoke/runtime.js";
+import { mount_hush } from "./hush.js";
 
 async function main() {
-  const smoke = is_smoke_test();
-  if (!smoke) {
-    const { mount_hush } = await import("./hush.js");
-    return mount_hush();
-  }
   const runtime = get_smoke_runtime();
-
-  if (smoke) {
-    const scenes = new URLSearchParams(location.search).getAll("scene");
-    if (runtime.is_sequence || scenes.length !== 1 || scenes[0] !== "MainScene") {
-      throw new Error("This app supports isolated smoke runs for MainScene only");
-    }
+  const redraw = mount_hush();
+  if (!runtime) return;
+  const scenes = new URLSearchParams(location.search).getAll("scene");
+  if (runtime.is_sequence || scenes.length !== 1 || scenes[0] !== "Hush") {
+    throw new Error("Hush supports isolated smoke runs for the Hush panel only");
   }
 
-  const simulator = await Simulator.create("gpu-canvas", "ui-canvas", {
-    project: { name: "hush", root: "app" },
-    pointer_lock: !smoke,
-  });
-
-  const scene = new MainScene("MainScene");
-  simulator.add_sim_layer(scene);
-
-  if (smoke) {
-    new SmokeTest(Renderer.get(), runtime.frames, are_engine_assets_ready, runtime).set_scene(
-      scene
-    );
+  await document.fonts.ready;
+  for (let frame = 0; frame < runtime.frames; frame++) {
+    redraw();
+    await new Promise(requestAnimationFrame);
+    const prompt = document.querySelector('textarea[aria-label="What would you like to do?"]');
+    if (!prompt?.getClientRects().length) throw new Error("Hush composer did not render");
   }
-
-  simulator.run();
+  await runtime.complete(runtime.frames);
 }
 
 void main().catch((error) => {

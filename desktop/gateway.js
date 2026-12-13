@@ -41,9 +41,9 @@ export class Gateway {
   controller = new AbortController();
   state = "starting";
 
-  constructor(root) {
+  constructor(root, desktop) {
     this.root = root;
-    this.accounts = new AccountRoutes(root, this.controller.signal);
+    this.accounts = new AccountRoutes(root, this.controller.signal, desktop);
   }
 
   async start() {
@@ -273,11 +273,13 @@ export class Gateway {
             (item) => item.model_info.hush_models ?? [item.model_name]
           )
         );
-        for (const id of await this.accounts.models()) names.add(id);
-        return { object: "list", data: Array.from(names, (id) => ({ id, object: "model" })) };
+        const data = Array.from(names, (id) => ({ id, object: "model" }));
+        data.push(...(await this.accounts.models()));
+        return { object: "list", data };
       }
       case "connectAccount":
       case "disconnectAccount":
+        if (this.chat_controller) throw new Error("Wait for the current chat to finish.");
         return this.accounts.configure(input, action === "connectAccount");
       case "registerProvider":
         return this.register_provider(input);
@@ -296,8 +298,10 @@ export class Gateway {
       }
       case "stop":
         this.chat_controller?.abort();
+        this.accounts.configuring?.abort();
         return;
       case "chat": {
+        if (this.accounts.configuring) throw new Error("Finish connecting your account first.");
         if (this.chat_controller) throw new Error("A request is already running");
         this.chat_controller = new AbortController();
         try {
