@@ -1,10 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
+import { installation_url } from "./gateway_accounts.js";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { tray_config } from "./config.js";
 import { serve_asset } from "./protocol.js";
 import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
 import { start_tray } from "./tray.js";
 import { create_app_window } from "./window.js";
+import { Gateway } from "./gateway.js";
 
 const development = !app.isPackaged && process.argv.includes("--development");
 const smoke = process.argv.includes("--smoke");
@@ -17,6 +21,57 @@ const app_url = smoke
     : "sundown://app/";
 let main_window = null;
 let smoke_session = null;
+let gateway = null;
+let quitting = false;
+let workspace = app.isPackaged ? null : app.getAppPath();
+
+async function describe_workspace() {
+  if (!workspace) return { name: "Open folder", branch: "" };
+  let branch = "";
+  try {
+    const result = await promisify(execFile)("git", ["branch", "--show-current"], {
+      cwd: workspace,
+      timeout: 3000,
+      windowsHide: true,
+    });
+    branch = result.stdout.trim();
+  } catch (error) {
+    if (error.code !== 128 && error.code !== "ENOENT") throw error;
+  }
+  return { name: path.basename(workspace), branch };
+}
+
+function start_gateway() {
+  gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
+  ipcMain.handle("hush:gateway", async (event, action, input) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
+      throw new Error("Invalid Hush caller");
+    }
+    if (action === "workspace") return describe_workspace();
+    if (action === "installClient") return shell.openExternal(installation_url(input));
+    if (action === "openFolder") {
+      const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+        properties: ["openDirectory"],
+      });
+      if (result.canceled) return null;
+      workspace = result.filePaths[0];
+      return describe_workspace();
+    }
+    return gateway.invoke(action, input);
+  });
+  void gateway.start();
+  app.on("before-quit", (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    gateway.stop().then(() => {
+      quitting = true;
+      app.quit();
+    });
+  });
+  process.once("SIGTERM", () => app.quit());
+  process.once("SIGINT", () => app.quit());
+}
 
 // Preserve browser security boundaries while supporting modules, fetch and workers.
 protocol.registerSchemesAsPrivileged([
@@ -59,13 +114,17 @@ async function create_window() {
         })
       : new SmokeSession(app, main_window, ipcMain, session_options);
   }
-  
+
   await main_window.loadURL(app_url);
 }
 
 app
   .whenReady()
   .then(async () => {
+    if (!smoke) {
+      if (!app.requestSingleInstanceLock()) return app.quit();
+      start_gateway();
+    }
     if (!development) {
       const asset_root = path.join(
         app.isPackaged ? process.resourcesPath : app.getAppPath(),
@@ -99,5 +158,6 @@ function report_startup_error(startup_error) {
   }
   console.error("Failed to start Sundown:", startup_error);
   dialog.showErrorBox("Sundown failed to start", startup_error.message);
-  app.exit(1);
+  if (gateway) void gateway.stop().then(() => app.exit(1));
+  else app.exit(1);
 }

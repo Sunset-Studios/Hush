@@ -1,10 +1,12 @@
-import { BrowserWindow } from "electron";
+import { app, BrowserWindow } from "electron";
+import path from "node:path";
 
 export function create_app_window(url, options, web_preferences) {
   const window = new BrowserWindow({
-    title: "Sundown Engine",
+    title: "Hush",
     ...options,
     webPreferences: {
+      preload: path.join(app.getAppPath(), "desktop/gateway_preload.cjs"),
       ...web_preferences,
       nodeIntegration: false,
       contextIsolation: true,

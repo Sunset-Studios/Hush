@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { get_tray_panel_bounds } from "../../desktop/tray.js";
+import { get_tray_panel_bounds } from "../../desktop/tray_bounds.js";
 
 const work_area = { x: 0, y: 24, width: 1440, height: 836 };
 

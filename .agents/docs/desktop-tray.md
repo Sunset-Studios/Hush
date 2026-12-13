@@ -1,12 +1,9 @@
 # Desktop tray mode
 
-Use `npm run devtop -- --tray` to try tray mode with the Vite development server.
-After a web build, `npx electron . --tray` also works without a dev server. A
-packaged executable accepts `--tray` as well. Set `enabled: true` in
-[`desktop/config.js`](../../desktop/config.js) before `npm run buildtop` or
-`npm run make` to make tray mode the default for your release. Regular desktop
-launches remain windowed by default. Smoke launches always use their normal test
-window, regardless of tray settings.
+Hush starts in the tray by default with `npm run devtop`, `npx electron .`
+after a web build, and packaged releases. The setting lives in
+[`desktop/config.js`](../../desktop/config.js). Smoke launches use their normal
+test window, regardless of tray settings.
 
 ## Panel behavior
 

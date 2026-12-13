@@ -1,4 +1,71 @@
-# Sundown Engine 🕹️
+# Hush
+
+Run `npm install` and `npm run devtop` to start Hush in the menu bar or system
+tray. Click the waveform icon to open the compact panel (on Linux, choose
+**Open panel**). Click away or press Escape to hide it and keep your work.
+Use **Quit** in the tray menu to exit. The desktop
+process starts a private PostgreSQL 17 database and LiteLLM proxy on loopback.
+The first launch needs internet access to provision Python, LiteLLM and Prisma
+using a checksum-verified uv download and the versions in `desktop/requirements.txt`.
+No Docker or system Python is required. Later launches reuse the installation.
+Quit Hush to stop both services. Browser-only `npm run dev` and smoke tests skip them.
+
+Open **Auto → Add provider** and choose **Gemini**, **OpenAI** or **Anthropic**.
+
+- **Account:** Install the provider's local client using the link in Hush,
+  then click **Connect**. Complete the client's sign-in and reopen the tray.
+  OpenAI uses [Codex](https://developers.openai.com/codex/cli/) with ChatGPT,
+  Anthropic runs the unmodified [Claude Code](https://code.claude.com/docs/en/authentication)
+  client with your Claude account, and Gemini uses [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)
+  with personal Google sign-in. The respective `codex`, `claude`, or `agy`
+  executable must be available on PATH or in `~/.local/bin`.
+- **API key:** Paste the provider API key and press **Sync**. Select a chat model from the
+  filtered results. Scroll with the mouse wheel, trackpad, or scrollbar.
+  Clear the search to see all providers. Sync again with a key to refresh
+  that provider's catalog and replace its credentials. For a local
+  endpoint, choose **Custom or local model** and enter its routing details.
+
+Account routes support text and text attachments. They run in a temporary
+directory through the local client, outside LiteLLM's API spending report.
+Codex and Claude Code use their default model; Antigravity uses the first
+Gemini model it offers. Eligibility, quotas and any extra usage charges depend
+on the signed-in client's plan and settings. Hush saves the route, not the
+login tokens. **Disconnect** removes it from Hush without signing out the CLI.
+
+Auto uses the first available model. Press Enter to run or Shift+Enter for a new line. Attach a
+text file or image with **+**, drag and drop, or paste an image. Folder selection
+shares the workspace name and branch, not its contents. Hush currently chats
+with the model; it cannot edit files or run tests.
+
+History stores the last 30 prompt/reply pairs locally. Use **…** for a new
+chat, spending, or clearing history. Stop cancels Hush's pending request;
+the provider may still complete processing.
+
+From the desktop renderer, check `await window.hush.status()` until the state is
+`ready`. Register a provider once, then chat using a returned model ID:
+
+```js
+const ids = await window.hush.registerProvider("gemini", apiKey);
+await window.hush.models();
+await window.hush.chat({
+  model: ids[0],
+  messages: [{ role: "user", content: "Hello" }],
+});
+await window.hush.spend();
+```
+
+Supply your provider's `apiKey` at runtime. For a local OpenAI-compatible server,
+use `window.hush.addModel({ name, model, apiKey, apiBase })` with an `apiBase`
+like `http://127.0.0.1:11434/v1`. Hush uses a virtual key
+for inference. Keep the entire `gateway` directory under Electron's user data
+private and backed up together: `credentials.json` contains the database
+password, master key and encryption salt needed to recover stored provider keys.
+On macOS this directory is `~/Library/Application Support/Hush/gateway`.
+
+`npm run test:gateway` provisions a temporary installation and exercises a
+local test provider without paid requests.
+
+## Sundown engine reference
 
 An extensible WebGPU game and simulation engine for fun, games, and research.
 
