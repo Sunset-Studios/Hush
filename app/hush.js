@@ -19,6 +19,7 @@ export function mount_hush() {
   const model_scroll = { offset: 0 };
   const model_row = 34;
   const project_scroll = { offset: 0 };
+  const session_scroll = { offset: 0 };
   let workspace = { name: "Projects", branch: "", projects: [], path: null };
   let choosing_project = false;
   let status = api ? "starting" : "Desktop required";
@@ -34,7 +35,20 @@ export function mount_hush() {
     spend = [],
     messages = [],
     attachment = null;
-  let history = JSON.parse(localStorage.getItem("hush.history") || "[]");
+  let history = [];
+  let other_sessions = [];
+  let session = null;
+  let steps = [];
+  let live_log = "";
+  let transcript = "";
+  let show_session = false;
+  const history_key = () => `hush.sessions:${workspace.path || ""}`;
+  const legacy = JSON.parse(localStorage.getItem("hush.history") || "[]");
+  function load_history() {
+    session_scroll.offset = 0;
+    history = JSON.parse(localStorage.getItem(history_key()) || "[]");
+  }
+  load_history();
   let started = 0,
     active_model = "",
     activity = false,
@@ -43,6 +57,16 @@ export function mount_hush() {
   const prompt = () => controls.prompt;
   const providers = { gemini: "Gemini", openai: "OpenAI", anthropic: "Anthropic" };
   let device_code = "";
+  api?.onActivity(({ label, state }) => {
+    if (view !== "running") return;
+    if (state === "running" || steps.at(-1)?.state !== "running") steps.push({ label, state });
+    else steps.at(-1).state = state;
+    live_log = steps
+      .map((step) => `${step.state} · ${step.label}`)
+      .reverse()
+      .join("\n");
+    redraw();
+  });
   api?.onDeviceCode((code) => {
     if (menu !== "account" || !saving) return;
     device_code = code;
@@ -92,6 +116,7 @@ export function mount_hush() {
       .workspace()
       .then((value) => {
         workspace = value;
+        load_history();
         if (!workspace.path && workspace.projects.length)
           notice = "Last project unavailable. Choose another folder.";
         redraw();
@@ -131,6 +156,9 @@ export function mount_hush() {
   }
   function reset() {
     messages = [];
+    session = null;
+    show_session = false;
+    transcript = "";
     clear_attachment();
     error = "";
     view = "compose";
@@ -149,8 +177,10 @@ export function mount_hush() {
       if (selected) {
         const changed = selected.path !== workspace.path;
         workspace = selected;
-        if (changed) reset();
-        else open();
+        if (changed) {
+          load_history();
+          reset();
+        } else open();
       }
     } catch (reason) {
       report(reason);
@@ -184,7 +214,7 @@ export function mount_hush() {
     attachment = null;
   }
   async function attach(file) {
-    if (!file || view !== "compose" || menu) return;
+    if (!file || view === "running" || menu) return;
     if (file.size > 5 * 1024 * 1024) {
       notice = "Choose a file smaller than 5 MB.";
       redraw();
@@ -318,8 +348,63 @@ export function mount_hush() {
       redraw();
     }
   }
+  function display_session() {
+    show_session = false;
+    transcript = session.turns
+      .map((turn) =>
+        [
+          `You: ${turn.text}`,
+          ...turn.steps.map((step) => `${step.state} · ${step.label}`),
+          `Hush: ${turn.reply}`,
+        ].join("\n")
+      )
+      .join("\n\n");
+    view = "result";
+  }
+
+  function save_turn(text, reply, result) {
+    session ??= { id: crypto.randomUUID(), turns: [] };
+    session.model = active_model;
+    session.turns.push({
+      text,
+      reply,
+      summary: result?.summary,
+      summary_error: result?.summary_error,
+      steps,
+      interrupted: !result,
+    });
+    other_sessions = [];
+    display_session();
+    history = [session, ...history.filter((item) => item.id !== session.id)].slice(0, 30);
+    session_scroll.offset = 0;
+    try {
+      localStorage.setItem(history_key(), JSON.stringify(history));
+    } catch {
+      notice = "History could not be saved on this device.";
+    }
+  }
+
+  function resume(entry) {
+    if (entry === session) {
+      show_session = false;
+      open("session");
+      return;
+    }
+    messages = [];
+    session = entry;
+    active_model = model = entry.model;
+    for (const turn of session.turns) {
+      messages.push(
+        { role: "user", content: turn.text },
+        { role: "assistant", content: turn.reply }
+      );
+    }
+    display_session();
+    open("session");
+  }
+
   async function run() {
-    if (menu || view === "running") return;
+    if (menu || choosing_project || view === "running") return;
     const text = prompt().value.trim();
     if (!text) {
       focus("prompt");
@@ -349,40 +434,60 @@ export function mount_hush() {
     const pending = [...messages, { role: "user", content }];
     active_model = model || models[0];
     activity = false;
+    steps = [];
+    live_log = "";
     started = Date.now();
     submitted = text;
+    other_sessions = history.filter((entry) => entry !== session);
+    session_scroll.offset = 0;
     view = "running";
     error = notice = "";
     set_value("prompt", "");
     redraw();
     try {
-      const context = !workspace.path
-        ? []
-        : [
-            {
-              role: "system",
-              content: `Workspace: ${workspace.name}. Branch: ${workspace.branch || "unknown"}. Only explicitly attached files are available. You cannot edit files or run commands.`,
-            },
-          ];
-      const result = await api.chat({ model: active_model, messages: [...context, ...pending] });
+      const request = {
+        model: active_model,
+        messages: pending,
+        summary: { text, previous: session?.turns.at(-1)?.summary },
+      };
+      const result = workspace.path
+        ? await api.agent({ ...request, project: workspace.path })
+        : await api.chat(request);
       const reply = result.choices[0].message.content;
       if (typeof reply !== "string") throw new Error("No text returned by the model.");
       messages = [...pending, { role: "assistant", content: reply }];
       clear_attachment();
-      view = "result";
-      history = [{ text, reply, model: active_model }, ...history].slice(0, 30);
-      try {
-        localStorage.setItem("hush.history", JSON.stringify(history));
-      } catch {
-        notice = "History could not be saved on this device.";
-      }
+      save_turn(text, reply, result);
     } catch (reason) {
-      view = previous;
-      set_value("prompt", [text, prompt().value].filter(Boolean).join("\n"));
-      if (!/abort/i.test(reason.message)) report(reason);
-      else notice = "Request stopped";
+      const stopped = /abort/i.test(reason.message);
+      if (steps.length) {
+        if (steps.at(-1).state === "running") steps.at(-1).state = "interrupted";
+        const reply = `${stopped ? "Stopped" : reason.message}. Changes may remain. Check the session log before continuing.\nLast action: ${steps.at(-1).label}`;
+        messages = [...pending, { role: "assistant", content: reply }];
+        clear_attachment();
+        save_turn(text, reply);
+      } else {
+        if (menu === "session") open();
+        view = previous;
+        set_value("prompt", [text, prompt().value].filter(Boolean).join("\n"));
+        if (!stopped) report(reason);
+        else notice = "Request stopped";
+      }
     }
-    focus("prompt");
+    if (steps.length) {
+      const project = workspace;
+      api
+        .workspace()
+        .then((updated) => {
+          if (workspace === project && updated.path === project.path) {
+            workspace.branch = updated.branch;
+            redraw();
+          }
+        })
+        .catch(report);
+    }
+    if (!menu) focus("prompt");
+    redraw();
   }
 
   function header(w) {
@@ -391,7 +496,7 @@ export function mount_hush() {
     if (!small) label("Hush", 45, 25, 16, white, 650);
     const start = small ? 49 : 99;
     box(start, 17, 1, 16, line, null, 0);
-    const max_name = Math.max(0, Math.min(140, w - start - 166));
+    const max_name = Math.max(0, Math.min(140, w - start - 130));
     const title = workspace.name;
     const width = label(title, start + 37, 25, 13, white, 500, max_name);
     const expanded = menu === "projects";
@@ -400,16 +505,72 @@ export function mount_hush() {
     icon("folder", start + 21, 25, 16, muted);
     icon(expanded ? "up" : "down", start + width + 50, 25, 13, expanded ? mint : muted);
     const branch = start + width + 78;
-    if (workspace.branch && branch + 68 < w - 90) {
+    if (workspace.branch && branch + 68 < w - 54) {
       icon("branch", branch, 25, 15, muted);
-      label(workspace.branch, branch + 14, 25, 12, muted, 400, w - branch - 106, true);
+      label(workspace.branch, branch + 14, 25, 12, muted, 400, w - branch - 70, true);
     }
     if (view !== "running" && !choosing_project) {
-      button("History", w - 79, 8, 34, 34, () => open("history"));
-      icon("history", w - 62, 25, 17, muted);
       button("More options", w - 43, 8, 34, 34, () => open("options"));
       icon("more", w - 26, 25, 18, muted, 4);
     }
+  }
+
+  function draw_sessions(w, top, height) {
+    const busy = view === "running";
+    box(12, top, w - 24, 1, line, null, 0);
+    icon("history", 28, top + 21, 16, muted);
+    label("Sessions", 44, top + 21, 13, muted, 600);
+    if (view === "result") {
+      button("New chat", w - 108, top + 5, 96, 32, reset);
+      icon("add", w - 92, top + 21, 15, mint);
+      label("New chat", w - 79, top + 21, 13, mint, 550);
+    }
+    if (height < 84) return;
+    if (!history.length && !busy) {
+      label("No sessions yet", 0, top + (height + 32) / 2, 14, muted, 450, w, false, "center");
+      return;
+    }
+    scroll_list(
+      session_scroll,
+      top + 40,
+      height - 48,
+      busy ? other_sessions.length + 1 : history.length,
+      36,
+      (index, y, start, visible) => {
+        if (busy && index === 0) {
+          button("View activity", 12, start, w - 30, visible, () => open("session"), "#203933");
+          label(submitted, 25, y + 18, 14, mint, 500, w - 145);
+          label("Working…", w - 111, y + 18, 12, mint, 500, 79, false, "right");
+          return;
+        }
+        const entry = busy ? other_sessions[index - 1] : history[index];
+        const selected = entry === session;
+        const title = entry.turns[0].text;
+        const count = entry.turns.length;
+        if (!busy)
+          button(
+            title,
+            12,
+            start,
+            w - 30,
+            visible,
+            () => resume(entry),
+            selected ? "#203933" : null
+          );
+        label(title, 25, y + 18, 14, selected ? mint : white, 500, w - 133);
+        label(
+          count === 1 ? "1 turn" : `${count} turns`,
+          w - 100,
+          y + 18,
+          12,
+          selected ? mint : muted,
+          450,
+          68,
+          false,
+          "right"
+        );
+      }
+    );
   }
 
   function draw_projects(w, h) {
@@ -456,16 +617,18 @@ export function mount_hush() {
     label(title, w - 92, h - 28, 13, color, 650, 48, false, "center");
   }
   function compose(w, h) {
+    const busy = view === "running";
+    const has_attachment = !busy && attachment;
     field(
       "prompt",
-      "What would you like to do?",
+      busy ? "Draft a follow-up…" : session ? "Ask a follow-up…" : "What would you like to do?",
       25,
       61,
       w - 50,
-      h - 122 - (attachment || notice || error ? 36 : 0),
+      h - 122 - (has_attachment || notice || error ? 36 : 0),
       15
     );
-    if (attachment && !error && !notice) {
+    if (has_attachment && !error && !notice) {
       const chip = Math.min(w - 50, 210, attachment.name.length * 8 + (attachment.image ? 76 : 44));
       button(
         "Remove attachment",
@@ -495,11 +658,11 @@ export function mount_hush() {
       label(attachment.name, 25 + offset, h - 79, 13, white, 450, chip - offset - 26);
       icon("close", 25 + chip - 14, h - 79, 14, muted);
     }
-    button("Attach file", 12, h - 45, 34, 34, pick_file, surface, line, 9);
-    icon("attach", 30, h - 28, 17);
+    if (!busy) button("Attach file", 12, h - 45, 34, 34, pick_file, surface, line, 9);
+    icon("attach", 30, h - 28, 17, busy ? muted : white);
     icon("layers", 72, h - 28, 16, muted);
     const width = label(
-      display_model(model) || "Auto",
+      display_model(busy ? active_model : model) || "Auto",
       87,
       h - 28,
       13,
@@ -507,94 +670,173 @@ export function mount_hush() {
       500,
       Math.min(240, w - 222)
     );
+    if (busy) {
+      primary(w, h, "Stop", () => api.stop().catch(report), "stop");
+      return;
+    }
     button("Choose model", 54, h - 45, width + 62, 34, () => open("models"), "#ffffff06", line, 9);
     icon("down", 100 + width, h - 28, 13, muted);
     primary(w, h, "Run", run);
   }
-  function running(w, h) {
-    const elapsed = Math.floor((Date.now() - started) / 1000);
-    label(submitted, 25, 73, 15, white, 550, w - 50);
-    icon("spinner", 34, 107, 18, mint, 2.5);
-    label("Waiting for response…", 53, 107, 14, white, 450, w - 133);
-    label(
-      `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`,
-      w - 68,
-      107,
-      13,
-      muted,
-      400,
-      56,
-      true
-    );
-    box(25, h - 97, w - 50, 1, line, null, 0);
-    button("Activity", 19, h - 93, w - 38, 34, () => {
-      activity = !activity;
+  function draw_session(w, h) {
+    const busy = view === "running";
+    const turn = session?.turns.at(-1);
+    const title = session?.turns[0].text || submitted;
+    button("Back to sessions", 10, 9, 34, 34, () => open());
+    icon("back", 27, 26, 17, muted);
+    label(title, 51, 26, 16, white, 600, w - 74);
+    box(14, 51, w - 28, 1, line, null, 0);
+    const bottom = h - 57;
+    if (busy) {
+      const elapsed = Math.floor((Date.now() - started) / 1000);
+      icon("spinner", 28, 77, 16, mint, 2.5);
+      label(
+        `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`,
+        46,
+        77,
+        13,
+        muted,
+        450,
+        55,
+        true
+      );
+      const latest = steps.at(-1);
+      label(
+        latest?.state === "running" ? latest.label : "Thinking…",
+        105,
+        77,
+        13,
+        white,
+        500,
+        w - 125
+      );
+      button("Toggle activity", 14, 101, w - 28, 32, () => {
+        activity = !activity;
+      });
+      label(activity ? "Activity" : "Prompt", 20, 117, 13, muted, 550);
+      label(
+        activity ? "Show prompt" : "Show activity",
+        w - 146,
+        117,
+        13,
+        mint,
+        500,
+        122,
+        false,
+        "right"
+      );
+      const log = field(
+        "activity",
+        "Waiting for tools…",
+        20,
+        141,
+        w - 40,
+        bottom - 145,
+        14,
+        "multiline",
+        true
+      );
+      const text = activity ? live_log : submitted;
+      if (log.value !== text) set_value("activity", text);
+      label(display_model(active_model), 20, h - 28, 13, muted, 450, w - 130);
+      primary(w, h, "Stop", () => api.stop().catch(report), "stop");
+      redraw();
+      return;
+    }
+    const summary_height = Math.min(92, Math.max(44, h - 256));
+    let divider = 51;
+    if (turn.summary) {
+      label("Summary", 20, 74, 13, mint, 600);
+      const summary = field("summary", "", 20, 92, w - 40, summary_height, 15, "multiline", true);
+      if (summary.value !== turn.summary) set_value("summary", turn.summary);
+      divider = 103 + summary_height;
+      box(14, divider, w - 28, 1, line, null, 0);
+    } else if (turn.interrupted || turn.summary_error) {
+      const reason = turn.interrupted
+        ? "Interrupted"
+        : `Summary unavailable: ${turn.summary_error}`;
+      label(reason, 20, 74, 13, "#ffada6", 500, w - 40);
+      divider = 92;
+    }
+    label(show_session ? "Session log" : "Latest response", 20, divider + 21, 13, muted, 550);
+    button("Toggle session log", w - 128, divider + 5, 114, 32, () => {
+      show_session = !show_session;
     });
-    icon(activity ? "down" : "next", 34, h - 76, 14);
     label(
-      activity ? `LiteLLM  →  ${display_model(active_model)}` : "Activity",
-      53,
-      h - 76,
+      show_session ? "Latest reply" : "Session log",
+      w - 128,
+      divider + 21,
       13,
-      white,
+      mint,
       500,
-      w - 78
+      105,
+      false,
+      "right"
     );
-    field("prompt", "Add instructions…", 20, h - 37, w - 128, 23);
-    primary(w, h, "Stop", () => api.stop().catch(report), "stop");
-    redraw();
-  }
-  function result(w, h) {
-    box(25, 61, 18, 18, mint, null, 9);
-    icon("check", 34, 70, 13, ink, 3);
-    label(display_model(active_model), 51, 70, 14, white, 600, w - 150);
-    button("New chat", w - 94, 55, 76, 30, reset);
-    label("New chat", w - 85, 70, 13, mint, 500);
+    const text = show_session ? transcript : turn.reply;
     const output = field(
       "answer",
-      "Model response",
-      25,
-      88,
-      w - 50,
-      h - 152 - (notice || error ? 36 : 0),
+      "",
+      20,
+      divider + 42,
+      w - 40,
+      bottom - divider - 46,
       14,
       "multiline",
       true
     );
-    if (output.value !== messages.at(-1).content) set_value("answer", messages.at(-1).content);
-    field("prompt", "Ask a follow-up…", 20, h - 37, w - 128, 23);
-    primary(w, h, "Run", run);
+    if (output.value !== text) set_value("answer", text);
+    box(14, bottom, w - 28, 1, line, null, 0);
+    const count = session.turns.length;
+    icon("layers", 28, h - 28, 16, muted);
+    label(display_model(session.model), 44, h - 28, 13, white, 500, w - 260);
+    label(
+      count === 1 ? "1 turn" : `${count} turns`,
+      w - 211,
+      h - 28,
+      12,
+      muted,
+      450,
+      76,
+      false,
+      "right"
+    );
+    button("Follow up", w - 119, h - 45, 105, 34, () => open(), mint, null, 9);
+    label("Follow up", w - 119, h - 28, 13, ink, 650, 105, false, "center");
   }
   function items() {
     switch (menu) {
-      case "options":
-        return [
-          ["New chat", reset],
+      case "options": {
+        const options = [
           ["Models", () => open("models")],
           ["Model spending", () => open("spend")],
           [
-            "Clear local history",
+            workspace.path ? "Clear project history" : "Clear local history",
             () => {
               history = [];
-              localStorage.removeItem("hush.history");
-              open();
+              localStorage.removeItem(history_key());
+              reset();
             },
           ],
         ];
-      case "history":
-        return history.map((entry) => [
-          entry.text,
-          () => {
-            reset();
-            active_model = entry.model;
-            model = entry.model;
-            messages = [
-              { role: "user", content: entry.text },
-              { role: "assistant", content: entry.reply },
-            ];
-            view = "result";
-          },
-        ]);
+        if (legacy.length) options.splice(2, 0, ["Earlier unassigned chats", () => open("legacy")]);
+        return options;
+      }
+      case "legacy":
+        return [
+          [
+            "Clear earlier chats",
+            () => {
+              localStorage.removeItem("hush.history");
+              legacy.length = 0;
+              open("options");
+            },
+          ],
+          ...legacy.map(({ text, reply, model }) => [
+            text,
+            () => resume({ id: crypto.randomUUID(), model, turns: [{ text, reply, steps: [] }] }),
+          ]),
+        ];
       case "spend":
         return spend.map((row) => [`${row.model}     $${Number(row.total_spend).toFixed(5)}`]);
     }
@@ -720,6 +962,7 @@ export function mount_hush() {
     });
   }
   function draw_menu(w, h) {
+    if (menu === "session") return draw_session(w, h);
     if (menu === "projects") return draw_projects(w, h);
     if (menu === "models") return draw_models(w, h);
     if (menu === "providers") return draw_providers(w, h);
@@ -835,21 +1078,14 @@ export function mount_hush() {
     }
     const list = items();
     const title = {
-      history: "History",
+      legacy: "Earlier unassigned chats",
       spend: "Model spending · Last 30 days",
       options: "Options",
     }[menu];
-    menu_header(w, title, menu === "spend" ? "options" : "");
+    menu_header(w, title, menu === "options" ? "" : "options");
     if (menu === "options")
       label(status, w - 202, 27, 12, status === "ready" ? mint : muted, 500, 143, false, "right");
-    if (!list.length)
-      label(
-        menu === "history" ? "No conversations yet" : "No spending recorded",
-        20,
-        109,
-        14,
-        muted
-      );
+    if (!list.length) label("No spending recorded", 20, 109, 14, muted);
     const pages = Math.ceil(list.length / 4);
     for (let i = 0; i < 4; i++) {
       const item = list[page * 4 + i];
@@ -862,7 +1098,7 @@ export function mount_hush() {
         20,
         y + row / 2,
         14,
-        menu === "options" && i === 3 ? "#ffada6" : white,
+        menu === "options" && i === list.length - 1 ? "#ffada6" : white,
         450,
         w - 64
       );
@@ -881,16 +1117,16 @@ export function mount_hush() {
     }
   }
   function draw(w, h) {
-    if (!menu) {
-      header(w);
-      box(12, 49, w - 24, h - 105, inset, line, 11);
-    }
+    const panel_height = Math.min(232, Math.max(164, h - 192));
     if (menu) draw_menu(w, h);
-    else if (view === "compose") compose(w, h);
-    else if (view === "running") running(w, h);
-    else result(w, h);
-    if (menu !== "account" && (error || notice)) {
-      const y = menu ? h - (menu === "connect" || menu === "add" ? 28 : 18) : h - 78;
+    else {
+      header(w);
+      box(12, 49, w - 24, panel_height - 105, inset, line, 11);
+      compose(w, panel_height);
+      draw_sessions(w, panel_height, h - panel_height);
+    }
+    if (menu !== "account" && menu !== "session" && (error || notice)) {
+      const y = menu ? h - (menu === "connect" || menu === "add" ? 28 : 18) : panel_height - 78;
       const width = w - (menu ? 145 : 56);
       label(error || notice, menu ? 18 : 25, y, 13, error ? "#ffadab" : mint, 450, width);
     }

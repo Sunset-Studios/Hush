@@ -30,6 +30,19 @@ macOS uses the monochrome `robotTemplate.png` for menu bar contrast. The
 header and other trays use `hush.png` from `desktop/icons/robot.svg`.
 The project dropdown lists folders from `projects.json` in Electron's user
 data directory, most recent first. Only **Add project** opens a native dialog.
+The main panel contains the editable composer and scrollable Sessions list.
+Selecting a row opens the session detail view with read-only summary, reply
+and log fields, or live activity for a running session. Sessions are stored
+in renderer local storage by project path. The gateway uses the prior summary,
+prompt text and final reply to update the summary without tools. The summary
+prompt and output stay outside the conversation history. Every new
+or resumed project turn uses `hush:gateway`
+with action `agent`; the main process checks the project against the current
+selection. `desktop/gateway_agent.js` owns the tool loop and reports activity
+through `hush:activity`. File tools use project-relative paths. The command
+tool launches a local shell with the project as its working directory.
+Hiding the panel keeps work running; navigation, window destruction, Stop
+and gateway shutdown cancel the run.
 
 [`app/hush.js`](../../app/hush.js) draws with Sundown's immediate-mode 2D
 widgets. Keep all panel UI in `#ui-canvas`, including inputs, icons, previews,

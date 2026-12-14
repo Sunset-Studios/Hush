@@ -133,6 +133,27 @@ function start_gateway() {
       if (!projects?.includes(input)) throw new Error("Unknown project.");
       return select_project(input);
     }
+    if (action === "agent") {
+      const project = projects?.[0];
+      if (!project || input.project !== project)
+        throw new Error("Select an available project first.");
+      const cancel = () => gateway.chat_controller?.abort();
+      event.sender.once("destroyed", cancel);
+      event.sender.once("did-start-navigation", cancel);
+      try {
+        return await gateway.invoke(
+          action,
+          input,
+          (progress) => {
+            if (!event.sender.isDestroyed()) event.sender.send("hush:activity", progress);
+          },
+          project
+        );
+      } finally {
+        event.sender.off("destroyed", cancel);
+        event.sender.off("did-start-navigation", cancel);
+      }
+    }
     if (action === "openAttachment")
       return open_attachment(BrowserWindow.fromWebContents(event.sender));
     if (action === "chatgptUsage") return shell.openExternal("https://chatgpt.com/settings/usage");

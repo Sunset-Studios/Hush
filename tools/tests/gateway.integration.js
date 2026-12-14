@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -72,6 +72,39 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     let body = "";
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body);
+    const last = input.messages.at(-1);
+    const calling = input.tools && last.role === "user";
+    const message = { role: "assistant", content: `echo: ${input.messages[0].content}` };
+    if (calling) {
+      message.content = null;
+      message.tool_calls = [
+        {
+          type: "function",
+          id: "call_write",
+          function: {
+            name: "write_file",
+            arguments: JSON.stringify({ path: "src/test.txt", content: "first" }),
+          },
+        },
+        {
+          type: "function",
+          id: "call_edit",
+          function: {
+            name: "edit_file",
+            arguments: JSON.stringify({
+              path: "src/test.txt",
+              old_text: "first",
+              new_text: "second",
+            }),
+          },
+        },
+      ];
+    } else if (input.tools) {
+      message.content = input.messages
+        .slice(-2)
+        .map((item) => `${item.tool_call_id}: ${item.content}`)
+        .join("\n");
+    }
     response.setHeader("Content-Type", "application/json");
     response.end(
       JSON.stringify({
@@ -82,8 +115,8 @@ test("Hush provisions a private gateway and routes a saved model after restart",
         choices: [
           {
             index: 0,
-            finish_reason: "stop",
-            message: { role: "assistant", content: `echo: ${input.messages[0].content}` },
+            finish_reason: calling ? "tool_calls" : "stop",
+            message,
           },
         ],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
@@ -113,6 +146,21 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     apiKey: "local-test",
     apiBase: `http://127.0.0.1:${provider.address().port}/v1`,
   });
+  const project = await mkdtemp(path.join(tmpdir(), "hush-project-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const events = [];
+  const answer = await gateway.invoke(
+    "agent",
+    { project, model: "test-router", messages: [{ role: "user", content: "Change the file" }] },
+    (event) => events.push(event.state),
+    project
+  );
+  assert.deepEqual(events, ["running", "done", "running", "done"]);
+  assert.equal(
+    answer.choices[0].message.content,
+    "call_write: File written.\ncall_edit: File edited."
+  );
+  assert.equal(await readFile(path.join(project, "src/test.txt"), "utf8"), "second");
   const original_fetch = globalThis.fetch;
   const discover = gateway.discover.bind(gateway);
   for (const [provider, expected] of [

@@ -107,7 +107,7 @@ export function create_widgets(draw) {
       height = canvas.clientHeight,
       scale = devicePixelRatio;
     w = tray ? width : Math.min(520, Math.max(1, width - 20));
-    h = tray ? height : 232;
+    h = tray ? height : Math.min(424, Math.max(284, height - 20));
     origin_x = Math.floor((width - w) / 2);
     origin_y = Math.floor((height - h) / 2);
     if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
@@ -311,9 +311,10 @@ export function create_widgets(draw) {
     "wheel",
     (event) => {
       if (event.ctrlKey) return;
-      if (!list) {
-        if (UI.scroll_input(event.offsetX - origin_x, event.offsetY - origin_y, event))
-          event.preventDefault();
+      const x = event.offsetX - origin_x;
+      const y = event.offsetY - origin_y;
+      if (!list || x < 0 || x >= w || y < list.top || y >= list.top + list.height) {
+        if (UI.scroll_input(x, y, event)) event.preventDefault();
         return;
       }
       event.preventDefault();
@@ -337,7 +338,7 @@ export function create_widgets(draw) {
       canvas.setPointerCapture(event.pointerId);
       return;
     }
-    if (!list || x < w - 18) return;
+    if (!list || x < w - 18 || x >= w) return;
     if (y < list.top || y > list.top + list.height) return;
     suppress_click = true;
     drag_offset = y >= list.y && y <= list.y + list.thumb ? y - list.y : list.thumb / 2;
