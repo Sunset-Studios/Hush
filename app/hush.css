@@ -4,76 +4,11 @@
   src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
 }
 
-html:has(.hush),
-body.hush {
-  background: transparent;
-  font-family: "Inter Variable", system-ui, sans-serif;
-}
-body.hush:not(.tray) {
-  background: #364661 url("./dusk.jpg") center / cover no-repeat;
-}
-.hush main {
-  position: relative;
-  width: min(520px, calc(100% - 24px));
-  height: 232px;
-  border-radius: 16px;
-  box-shadow:
-    0 22px 58px #04112280,
-    0 5px 16px #0005;
-}
-.hush.tray main {
+#ui-canvas {
+  position: fixed;
+  inset: 0;
   width: 100%;
   height: 100%;
-  box-shadow: none;
-}
-.hush canvas#ui-canvas {
-  inset: 0;
-  pointer-events: auto;
-}
-.hush textarea,
-.hush input {
-  position: absolute;
-  background: transparent;
-  resize: none;
   outline: none;
-  border: none;
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-  color: #f6f7fa;
-  caret-color: #92efc5;
-  font:
-    420 14px/1.5 "Inter Variable",
-    system-ui,
-    sans-serif;
-  scrollbar-width: thin;
-  scrollbar-color: #525e69 transparent;
-}
-.hush :is(textarea, input)::placeholder {
-  color: #929fb2;
-}
-.hush :is(textarea, input)::selection {
-  background: #34624f;
-}
-.hush input {
-  border-radius: 8px;
-  padding-inline: 11px;
-  background: #11161e;
-  box-shadow: inset 0 0 0 1px #3b4655;
-}
-.hush input[type="search"] {
-  padding-left: 34px;
-  background-color: transparent;
-  color-scheme: dark;
-}
-.hush input:focus {
-  box-shadow: inset 0 0 0 1px #70c8a5;
-}
-.hush textarea:read-only {
-  line-height: 1.55;
-}
-@media (max-width: 540px) {
-  .hush main {
-    width: calc(100% - 20px);
-  }
+  touch-action: none;
 }

@@ -1,4 +1,6 @@
 import * as UI from "../engine/src/ui/2d/immediate.js";
+import wallpaper_url from "./dusk.jpg";
+import robot_url from "../desktop/icons/hush.png";
 import "./hush.css";
 
 export const mint = "#92efc5";
@@ -10,7 +12,7 @@ export const inset = "#11161e";
 export const surface = "#232c38";
 const family = '"Inter Variable", system-ui, sans-serif';
 const paths = {
-  logo: "M2 10v4M7 6v12M12 3v18M17 6v12M22 10v4",
+  up: "M5 15l7-7 7 7",
   folder: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z",
   branch:
     "M6 8v8M6 13C6 10 18 15 18 9M6 2a3 3 0 1 0 .01 0M6 16a3 3 0 1 0 .01 0M18 3a3 3 0 1 0 .01 0",
@@ -37,41 +39,86 @@ const paths = {
 for (const key in paths) paths[key] = new Path2D(paths[key]);
 
 export function create_widgets(draw) {
-  document.getElementById("gpu-canvas").remove();
-  const panel = document.createElement("main");
+  const tray = new URLSearchParams(location.search).has("tray");
   const canvas = document.getElementById("ui-canvas");
-  document.body.append(panel);
-  panel.append(canvas);
   const ctx = canvas.getContext("2d");
   const input = UI.UIContext.input_state;
-  const controls = new Map();
-  const decorations = [];
+  const controls = UI.UIContext.input_field_state;
+  const robot = new Image();
+  robot.src = robot_url;
+  UI.bind_text_input(canvas, redraw);
+  let wallpaper = null,
+    origin_x = 0,
+    origin_y = 0,
+    w = 0,
+    h = 0;
   let frame = 0;
   let clicked = null;
-  let focus = null;
   let list = null;
   let drag_offset = null;
-  let scrollbar_click = false;
+  let suppress_click = false;
 
   function redraw() {
     if (!frame) frame = requestAnimationFrame(paint);
   }
 
+  const ready = Promise.all([
+    robot.decode().then(redraw),
+    document.fonts.load(`450 16px ${family}`).then(() => {
+      for (const field of UI.UIContext.text_input.visible) field.dirty = true;
+      redraw();
+    }),
+    !tray &&
+      fetch(wallpaper_url)
+        .then((response) => response.blob())
+        .then(createImageBitmap.bind(window))
+        .then((image) => {
+          wallpaper = image;
+          redraw();
+        }),
+  ]);
+
+  function backdrop(ctx) {
+    ctx.save();
+    const width = canvas.clientWidth,
+      height = canvas.clientHeight;
+    if (wallpaper) {
+      const zoom = Math.max(width / wallpaper.width, height / wallpaper.height);
+      const dw = wallpaper.width * zoom,
+        dh = wallpaper.height * zoom;
+      ctx.drawImage(wallpaper, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    } else {
+      ctx.fillStyle = "#364661";
+      ctx.fillRect(-origin_x, -origin_y, width, height);
+    }
+    ctx.shadowColor = "#04112299";
+    ctx.shadowBlur = 50 * devicePixelRatio;
+    ctx.shadowOffsetY = 18 * devicePixelRatio;
+    ctx.fillStyle = "#191f29";
+    ctx.beginPath();
+    ctx.roundRect(0, 0, w, h, 16);
+    ctx.fill();
+    ctx.restore();
+  }
+
   function paint() {
     frame = 0;
-    const w = panel.clientWidth,
-      h = panel.clientHeight,
+    const width = canvas.clientWidth,
+      height = canvas.clientHeight,
       scale = devicePixelRatio;
-    if (canvas.width !== Math.round(w * scale)) canvas.width = Math.round(w * scale);
-    if (canvas.height !== Math.round(h * scale)) canvas.height = Math.round(h * scale);
+    w = tray ? width : Math.min(520, Math.max(1, width - 20));
+    h = tray ? height : 232;
+    origin_x = Math.floor((width - w) / 2);
+    origin_y = Math.floor((height - h) / 2);
+    if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
+    if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    ctx.clearRect(0, 0, width, height);
+    ctx.translate(origin_x, origin_y);
     canvas.style.cursor = "";
-    canvas.title = "";
-    decorations.length = 0;
     list = null;
-    for (const field of controls.values()) field.used = false;
     UI.reset_ui(w, h);
+    if (!tray) UI.push_draw_command(backdrop);
     UI.panel(
       {
         x: 0,
@@ -86,10 +133,6 @@ export function create_widgets(draw) {
       () => draw(w, h)
     );
     UI.flush_ui(ctx);
-    for (const decorate of decorations) decorate(ctx);
-    for (const field of controls.values()) field.hidden = !field.used;
-    if (focus && controls.get(focus)?.used) controls.get(focus).focus();
-    focus = null;
     input.clicked = false;
     if (clicked) {
       const action = clicked;
@@ -118,7 +161,7 @@ export function create_widgets(draw) {
     size = 13,
     color = white,
     weight = 450,
-    width = panel.clientWidth - x,
+    width = w - x,
     mono = false,
     align = "left"
   ) {
@@ -156,7 +199,6 @@ export function create_widgets(draw) {
     const hit = UI.button("", style);
     if (hit.hovered) {
       canvas.style.cursor = "pointer";
-      canvas.title = title;
       style.background_color =
         fill === white
           ? "#dae0e8"
@@ -172,7 +214,11 @@ export function create_widgets(draw) {
   }
 
   function icon(name, x, y, size = 24, color = white, weight = 1.85) {
-    decorations.push((ctx) => {
+    UI.push_draw_command((ctx) => {
+      if (name === "logo") {
+        if (robot.naturalWidth) ctx.drawImage(robot, x - size / 2, y - size / 2, size, size);
+        return;
+      }
       ctx.save();
       ctx.translate(x, y);
       if (name === "spinner") ctx.rotate(performance.now() / 200);
@@ -186,25 +232,61 @@ export function create_widgets(draw) {
     });
   }
 
-  // Native editing preserves IME, selection, undo and password masking inside the immediate layout.
-  function field(id, placeholder, x, y, width, height, size = 14, type = "textarea") {
-    let el = controls.get(id);
-    if (!el) {
-      el = document.createElement(type === "textarea" ? "textarea" : "input");
-      if (type !== "textarea") el.type = type;
-      el.autocomplete = "off";
-      el.spellcheck = false;
-      controls.set(id, el);
-      panel.append(el);
+  function field(
+    id,
+    placeholder,
+    x,
+    y,
+    width,
+    height,
+    size = 14,
+    type = "multiline",
+    read_only = false,
+    on_change = null
+  ) {
+    const multiline = type === "multiline",
+      search = type === "search";
+    const state = UI.input(id, {
+      text_edit: true,
+      read_only,
+      on_change,
+      action_width: search && controls[id]?.value ? 30 : 0,
+      x,
+      y,
+      width,
+      height,
+      origin_x,
+      origin_y,
+      multiline,
+      secret: type === "password",
+      placeholder,
+      font: `420 ${size}px ${family}`,
+      line_height: Math.round(size * 1.5),
+      padding_left: multiline ? 0 : search ? 34 : 11,
+      padding_right: multiline ? 5 : search ? 32 : 11,
+      background_color: multiline ? null : inset,
+      corner_radius: 8,
+      border: multiline ? null : "1px solid #3b4655",
+      focus_border: multiline ? null : "1px solid #70c8a5",
+      text_color: white,
+      placeholder_color: "#929fb2",
+      cursor_color: mint,
+      selection_color: "#34624f",
+      scroll_color: "#657283",
+    });
+    if (state.hovered) canvas.style.cursor = "text";
+    if (search && state.value) {
+      button("Clear search", x + width - 30, y + 3, 27, height - 6, () => {
+        UI.set_input_value(id, "");
+        on_change?.("");
+        UI.focus_input(id);
+      });
+      icon("close", x + width - 16, y + height / 2, 13, muted);
     }
-    el.used = true;
-    el.placeholder = placeholder;
-    el.setAttribute("aria-label", placeholder);
-    el.style.cssText = `left:${x}px;top:${y}px;width:${width}px;height:${height}px;font-size:${size}px`;
-    return el;
+    return state;
   }
   function scroll_list(state, top, height, count, row_height, draw_row) {
-    const width = panel.clientWidth;
+    const width = w;
     const limit = Math.max(0, count * row_height - height);
     state.offset = Math.max(0, Math.min(limit, state.offset));
     const first = Math.floor(state.offset / row_height);
@@ -225,10 +307,15 @@ export function create_widgets(draw) {
     box(width - 11, y, 4, thumb, drag_offset === null ? "#718090" : muted, null, 2);
   }
 
-  panel.addEventListener(
+  canvas.addEventListener(
     "wheel",
     (event) => {
-      if (!list || event.ctrlKey) return;
+      if (event.ctrlKey) return;
+      if (!list) {
+        if (UI.scroll_input(event.offsetX - origin_x, event.offsetY - origin_y, event))
+          event.preventDefault();
+        return;
+      }
       event.preventDefault();
       const unit =
         event.deltaMode === 1 ? list.row_height : event.deltaMode === 2 ? list.height : 1;
@@ -241,11 +328,18 @@ export function create_widgets(draw) {
     { passive: false }
   );
   canvas.onpointerdown = (event) => {
-    scrollbar_click = false;
-    if (!list || event.button !== 0 || event.offsetX < panel.clientWidth - 18) return;
-    const y = event.offsetY;
+    suppress_click = false;
+    if (event.button !== 0) return;
+    const x = event.offsetX - origin_x,
+      y = event.offsetY - origin_y;
+    if (UI.input_pointer_down(x, y, event.shiftKey)) {
+      suppress_click = true;
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (!list || x < w - 18) return;
     if (y < list.top || y > list.top + list.height) return;
-    scrollbar_click = true;
+    suppress_click = true;
     drag_offset = y >= list.y && y <= list.y + list.thumb ? y - list.y : list.thumb / 2;
     canvas.setPointerCapture(event.pointerId);
     pointer(event);
@@ -255,11 +349,12 @@ export function create_widgets(draw) {
     redraw();
   };
   function pointer(event) {
+    input.x = event.offsetX - origin_x;
+    input.y = event.offsetY - origin_y;
+    UI.input_pointer_move(input.x, input.y);
     if (list && drag_offset !== null) {
-      list.state.offset = (event.offsetY - list.top - drag_offset) / list.ratio;
+      list.state.offset = (input.y - list.top - drag_offset) / list.ratio;
     }
-    input.x = event.offsetX;
-    input.y = event.offsetY;
     redraw();
   }
   canvas.onpointermove = pointer;
@@ -268,8 +363,8 @@ export function create_widgets(draw) {
     redraw();
   };
   canvas.onclick = (event) => {
-    if (scrollbar_click) {
-      scrollbar_click = false;
+    if (suppress_click) {
+      suppress_click = false;
       return;
     }
     pointer(event);
@@ -278,7 +373,7 @@ export function create_widgets(draw) {
     paint();
   };
   window.addEventListener("resize", redraw);
-  document.fonts.load(`450 16px ${family}`).then(redraw);
+  canvas.focus();
   redraw();
   return {
     box,
@@ -288,11 +383,10 @@ export function create_widgets(draw) {
     field,
     scroll_list,
     controls,
+    ready,
     redraw,
-    focus: (id) => {
-      focus = id;
-      redraw();
-    },
-    decorate: (fn) => decorations.push(fn),
+    focus: UI.focus_input,
+    set_value: UI.set_input_value,
+    decorate: UI.push_draw_command,
   };
 }

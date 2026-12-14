@@ -1,70 +1,82 @@
-const catalogs = {
-  gemini: {
-    url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
-    headers: (key) => ({ "x-goog-api-key": key }),
-    models: (page) =>
-      page.models
-        ?.filter(
-          (model) =>
-            model.supportedGenerationMethods?.includes("generateContent") &&
-            !/(?:^|-)(?:tts|image|live|embedding|robotics-er)(?:-|$)/i.test(model.name)
-        )
-        .map((model) => model.name.replace(/^models\//, "")),
-    cursor: (page) => page.nextPageToken,
-    parameter: "pageToken",
-  },
-  openai: {
-    url: "https://api.openai.com/v1/models",
-    headers: (key) => ({ Authorization: `Bearer ${key}` }),
-    models: (page) =>
-      page.data
-        ?.map((model) => model.id)
-        .filter(
-          (id) =>
-            /^(?:ft:)?(?:gpt-|chatgpt-|o\d)/.test(id) &&
-            !/(?:^|-)(?:audio|realtime|transcribe|tts|image|embedding|moderation|codex|deep-research|search|instruct|pro)(?:-|$)/.test(
-              id
-            )
-        ),
-  },
-  anthropic: {
-    url: "https://api.anthropic.com/v1/models?limit=1000",
-    headers: (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
-    models: (page) => page.data?.map((model) => model.id),
-    cursor: (page) => page.has_more && page.last_id,
-    parameter: "after",
-  },
-};
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
 
-export async function discover_models(provider, key, signal) {
-  if (!Object.hasOwn(catalogs, provider)) throw new Error("Unknown model provider.");
-  if (!key || /\s/.test(key)) throw new Error("Enter a valid API key.");
-  const catalog = catalogs[provider];
-  const url = new URL(catalog.url);
+export function chat_models(provider, ids) {
   const models = new Set();
-  const cursors = new Set();
-  const options = {
-    headers: catalog.headers(key),
-    redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-  };
-  while (true) {
-    const response = await fetch(url, options).catch(() => {
-      throw new Error("Could not reach the provider. Check your connection.");
-    });
-    if ([400, 401, 403].includes(response.status))
-      throw new Error("Check your API key and model list permissions.");
-    if (!response.ok) throw new Error(`Model discovery failed (HTTP ${response.status}).`);
-    const page = await response.json();
-    for (const id of catalog.models(page) ?? []) {
-      if (id && !id.includes("*")) models.add(id);
-    }
-    const cursor = catalog.cursor?.(page);
-    if (!cursor) break;
-    if (cursors.has(cursor)) throw new Error("Provider returned a repeated page.");
-    cursors.add(cursor);
-    url.searchParams.set(catalog.parameter, cursor);
+  const prefix = `${provider}/`;
+  for (const value of ids) {
+    const id = value.startsWith(prefix) ? value.slice(prefix.length) : value;
+    if (!id || /[\s*]/.test(id)) continue;
+    if (
+      provider === "openai" &&
+      (!/^(?:ft:)?(?:gpt-|chatgpt-|o\d)/.test(id) ||
+        /(?:^|-)(?:audio|realtime|transcribe|tts|image|embedding|moderation|codex|deep-research|search|instruct|pro)(?:-|$)/.test(
+          id
+        ))
+    )
+      continue;
+    if (
+      provider === "gemini" &&
+      (!/^(gemini-|gemma-)/.test(id) ||
+        /(?:^|-)(?:tts|image|live|embedding|robotics-er|audio)(?:-|$)/i.test(id))
+    )
+      continue;
+    models.add(prefix + id);
   }
-  if (!models.size) throw new Error("No compatible chat models found for this key.");
-  return [...models].map((id) => `${provider}/${id}`);
+  if (!models.size) throw new Error("No compatible chat models found in LiteLLM.");
+  return [...models];
+}
+
+// Keep API keys out of process arguments and provider diagnostics out of the UI.
+export async function discover_models(python, request, signal, token_dir, on_code) {
+  const script = await readFile(new URL("./gateway_providers.py", import.meta.url), "utf8");
+  const login = request.provider === "chatgpt";
+  const env = {
+    ...process.env,
+    LITELLM_LOCAL_MODEL_COST_MAP: "True",
+    LITELLM_TELEMETRY: "False",
+    CHATGPT_TOKEN_DIR: token_dir,
+    CHATGPT_AUTH_FILE: "pending.json",
+  };
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      python,
+      ["-I", "-u", "-c", script],
+      {
+        env,
+        signal,
+        timeout: login ? 960000 : 45000,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        if (signal.aborted) return reject(new Error("Operation aborted."));
+        const line = stdout?.split(/\r?\n/).find((line) => line.startsWith("HUSH_MODELS "));
+        if (error || !line)
+          return reject(
+            new Error(
+              login
+                ? "LiteLLM sign-in failed. Check ChatGPT device code permissions."
+                : "LiteLLM discovery failed. Check your key and model access."
+            )
+          );
+        try {
+          resolve(chat_models(request.provider, JSON.parse(line.slice("HUSH_MODELS ".length))));
+        } catch (reason) {
+          reject(reason);
+        }
+      }
+    );
+    if (login) {
+      createInterface({ input: child.stdout }).on("line", (line) => {
+        const code = /^2\) Enter code: ([A-Za-z0-9-]{4,32})$/.exec(line);
+        if (code && !signal.aborted) on_code?.(code[1]);
+      });
+    }
+    child.stdin.on("error", (error) => {
+      if (error.code !== "EPIPE") reject(error);
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
 }

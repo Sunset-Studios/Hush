@@ -9,9 +9,13 @@ contextBridge.exposeInMainWorld("hush", {
   connectAccount: (provider) => invoke("connectAccount", provider),
   disconnectAccount: (provider) => invoke("disconnectAccount", provider),
   chatgptUsage: () => invoke("chatgptUsage"),
+  chatgptLogin: () => invoke("chatgptLogin"),
+  onDeviceCode: (callback) => ipcRenderer.on("hush:device-code", (_, code) => callback(code)),
   spend: () => invoke("spend"),
   chat: (request) => invoke("chat", request),
   stop: () => invoke("stop"),
   workspace: () => invoke("workspace"),
+  selectProject: (folder) => invoke("selectProject", folder),
   openFolder: () => invoke("openFolder"),
+  openAttachment: () => invoke("openAttachment"),
 });

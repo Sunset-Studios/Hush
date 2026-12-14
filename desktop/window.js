@@ -4,6 +4,7 @@ import path from "node:path";
 export function create_app_window(url, options, web_preferences) {
   const window = new BrowserWindow({
     title: "Hush",
+    icon: path.join(app.getAppPath(), "desktop/icons/icon.png"),
     ...options,
     webPreferences: {
       preload: path.join(app.getAppPath(), "desktop/gateway_preload.cjs"),

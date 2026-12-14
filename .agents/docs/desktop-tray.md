@@ -26,9 +26,18 @@ with `?tray=1` to fill the popup. Width and height in `desktop/config.js` are
 device-independent pixels. Set `icon` to an app-relative image path (if you
 change the path, include the new file in `build.files` in `package.json`).
 `open_label` and `quit_label` set the text of the native tray menu.
+macOS uses the monochrome `robotTemplate.png` for menu bar contrast. The
+header and other trays use `hush.png` from `desktop/icons/robot.svg`.
+The project dropdown lists folders from `projects.json` in Electron's user
+data directory, most recent first. Only **Add project** opens a native dialog.
 
-[`app/hush.js`](../../app/hush.js) draws with Sundown's
-immediate-mode 2D widgets. It uses Canvas 2D and redraws on demand, without
+[`app/hush.js`](../../app/hush.js) draws with Sundown's immediate-mode 2D
+widgets. Keep all panel UI in `#ui-canvas`, including inputs, icons, previews,
+and the browser backdrop. Use `UI.input` with `text_edit: true` for editable
+text. `immediate.js` stores named fields in `UIContext.input_field_state`
+and manages focus, selection and idle caret redraws through `UIContext.text_input`.
+`EditContext` supplies composition events without an HTML input. File selection
+uses the desktop dialog or the browser file picker. The panel redraws on demand, without
 starting a scene or requesting a WebGPU device. You can preview it in a browser
 with `npm run dev`. The sandboxed renderer uses the gateway preload bridge
 for desktop-only features.

@@ -49,7 +49,8 @@ with configuration guidance rather than assuming a sample application exists.
 
 `npm run smoke:app` exercises the Hush composer in isolation without starting
 the gateway. The Canvas 2D panel redraws on demand, so Hush requests each frame
-after font readiness and checks the prompt is visible before reporting completion.
+after asset readiness and checks that the composer has laid out its text and
+the canvas is the only element in the page body before reporting completion.
 The WebGPU readiness requirements below apply to 3D applications.
 
 Timeouts are **per scene**, in milliseconds, covering startup, assets and rendering

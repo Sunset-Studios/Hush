@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
 import path from "node:path";
+import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tray_config } from "./config.js";
@@ -22,10 +23,30 @@ let main_window = null;
 let smoke_session = null;
 let gateway = null;
 let quitting = false;
-let workspace = app.isPackaged ? null : app.getAppPath();
+const projects_file = path.join(app.getPath("userData"), "projects.json");
+let projects;
 
-async function describe_workspace() {
-  if (!workspace) return { name: "Open folder", branch: "" };
+async function load_projects() {
+  try {
+    const paths = JSON.parse(await readFile(projects_file, "utf8"));
+    if (
+      !Array.isArray(paths) ||
+      !paths.every((item) => typeof item === "string" && path.isAbsolute(item))
+    )
+      throw new Error("Invalid saved project list.");
+    return paths;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return app.isPackaged ? [] : [app.getAppPath()];
+  }
+}
+
+// The most recently selected folder is first. Only the native picker can add paths.
+async function describe_workspace(paths) {
+  const folders = paths.map((folder) => ({ path: folder, name: path.basename(folder) || folder }));
+  const workspace = paths[0];
+  if (!workspace || !(await project_available(workspace)))
+    return { name: "Projects", branch: "", projects: folders, path: null };
   let branch = "";
   try {
     const result = await promisify(execFile)("git", ["branch", "--show-current"], {
@@ -37,28 +58,97 @@ async function describe_workspace() {
   } catch (error) {
     if (error.code !== 128 && error.code !== "ENOENT") throw error;
   }
-  return { name: path.basename(workspace), branch };
+  return {
+    name: folders[0].name,
+    branch,
+    projects: folders,
+    path: workspace,
+  };
+}
+
+async function project_available(folder) {
+  try {
+    return (await stat(folder)).isDirectory();
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) return false;
+    throw error;
+  }
+}
+
+async function select_project(folder) {
+  const paths = [folder, ...projects.filter((item) => item !== folder)];
+  const result = await describe_workspace(paths);
+  if (!result.path) throw new Error("Project unavailable. Choose another folder.");
+  if (folder !== projects[0]) {
+    await writeFile(`${projects_file}.tmp`, JSON.stringify(paths), { mode: 0o600 });
+    await rename(`${projects_file}.tmp`, projects_file);
+    projects = paths;
+  }
+  return result;
+}
+
+async function open_attachment(parent) {
+  const result = await dialog.showOpenDialog(parent, { properties: ["openFile"] });
+  if (result.canceled) return null;
+  const filename = result.filePaths[0];
+  const file = await open(filename, "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > 5 * 1024 * 1024) throw new Error("Choose a file up to 5 MB.");
+    const bytes = new Uint8Array(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) throw new Error("Attachment changed while reading.");
+      offset += bytesRead;
+    }
+    const images = {
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".webp": "image/webp",
+    };
+    return {
+      name: path.basename(filename),
+      bytes,
+      type: images[path.extname(filename).toLowerCase()] ?? "text/plain",
+    };
+  } finally {
+    await file.close();
+  }
 }
 
 function start_gateway() {
-  gateway = new Gateway(path.join(app.getPath("userData"), "gateway"), {
-    safeStorage,
-    open_browser: (url) => shell.openExternal(url),
-  });
+  gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
       throw new Error("Invalid Hush caller");
     }
-    if (action === "workspace") return describe_workspace();
+    if (action === "workspace") {
+      projects ??= await load_projects();
+      return describe_workspace(projects);
+    }
+    if (action === "selectProject") {
+      if (!projects?.includes(input)) throw new Error("Unknown project.");
+      return select_project(input);
+    }
+    if (action === "openAttachment")
+      return open_attachment(BrowserWindow.fromWebContents(event.sender));
     if (action === "chatgptUsage") return shell.openExternal("https://chatgpt.com/settings/usage");
+    if (action === "chatgptLogin")
+      return shell.openExternal("https://auth.openai.com/codex/device");
+    if (action === "connectAccount")
+      return gateway.invoke(action, input, (code) => {
+        if (!event.sender.isDestroyed()) event.sender.send("hush:device-code", code);
+      });
     if (action === "openFolder") {
+      projects ??= await load_projects();
       const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
         properties: ["openDirectory"],
       });
       if (result.canceled) return null;
-      workspace = result.filePaths[0];
-      return describe_workspace();
+      return select_project(result.filePaths[0]);
     }
     return gateway.invoke(action, input);
   });

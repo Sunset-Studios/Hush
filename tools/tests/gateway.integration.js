@@ -1,14 +1,70 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Gateway } from "../../desktop/gateway.js";
 
 test("Hush provisions a private gateway and routes a saved model after restart", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "hush test-"));
+  let catalog = ["gpt-4o-mini"];
   const provider = createServer(async (request, response) => {
+    if (request.url.startsWith("/v1/models") && request.headers["anthropic-version"]) {
+      assert.equal(request.headers["x-api-key"], "local-test");
+      const next = request.url.includes("after_id=claude-a");
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify({
+          data: [{ id: next ? "claude-b" : "claude-a" }],
+          has_more: !next,
+          last_id: "claude-a",
+        })
+      );
+      return;
+    }
+    if (request.url.startsWith("/v1beta/models")) {
+      assert.equal(request.headers["x-goog-api-key"], "local-test");
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify({
+          models: [{ name: "models/gemini-flash" }, { name: "models/gemini-embedding-2" }],
+        })
+      );
+      return;
+    }
+    if (request.url === "/v1/models") {
+      assert.match(request.headers.authorization, /^Bearer local-test/);
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ data: catalog.map((id) => ({ id })) }));
+      return;
+    }
+    if (request.url === "/responses") {
+      assert.equal(request.headers.authorization, "Bearer local-subscription");
+      const result = {
+        id: "resp_1",
+        object: "response",
+        created_at: Math.floor(Date.now() / 1000),
+        status: "completed",
+        model: "gpt-6.1-sol",
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            id: "msg_1",
+            status: "completed",
+            content: [{ type: "output_text", text: "subscription", annotations: [] }],
+          },
+        ],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      };
+      response.setHeader("Content-Type", "text/event-stream");
+      response.end(
+        `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: result })}\n\n`
+      );
+      return;
+    }
     if (request.url !== "/v1/chat/completions" || request.method !== "POST") {
       response.writeHead(404).end();
       return;
@@ -19,7 +75,7 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     response.setHeader("Content-Type", "application/json");
     response.end(
       JSON.stringify({
-        id: "chatcmpl-local",
+        id: `chatcmpl-local-${input.model}`,
         object: "chat.completion",
         created: Math.floor(Date.now() / 1000),
         model: input.model,
@@ -35,6 +91,12 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     );
   });
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${provider.address().port}`;
+  const launch = Gateway.prototype.launch;
+  t.mock.method(Gateway.prototype, "launch", function (label, command, args, env) {
+    if (label === "LiteLLM") env.CHATGPT_API_BASE = base;
+    return launch.call(this, label, command, args, env);
+  });
   let gateway = new Gateway(root);
   t.after(async () => {
     provider.close();
@@ -52,11 +114,31 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     apiBase: `http://127.0.0.1:${provider.address().port}/v1`,
   });
   const original_fetch = globalThis.fetch;
-  let catalog = ["gpt-4o-mini"];
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (String(url) === "https://api.openai.com/v1/models") {
-      return Response.json({ data: catalog.map((id) => ({ id })) });
+  const discover = gateway.discover.bind(gateway);
+  for (const [provider, expected] of [
+    ["gemini", ["gemini/gemini-flash"]],
+    ["anthropic", ["anthropic/claude-a", "anthropic/claude-b"]],
+  ]) {
+    assert.deepEqual(
+      await discover({ provider, key: "local-test", base }, gateway.controller.signal),
+      expected
+    );
+  }
+  gateway.discover = async (request, signal, on_code) => {
+    if (request.provider === "chatgpt") {
+      await writeFile(
+        path.join(gateway.token_dir, "pending.json"),
+        JSON.stringify({
+          access_token: "local-subscription",
+          refresh_token: "local-refresh",
+          account_id: "local-account",
+          expires_at: Date.now() / 1000 + 3600,
+        })
+      );
     }
+    return discover({ ...request, base }, signal, on_code);
+  };
+  t.mock.method(globalThis, "fetch", async (url, options) => {
     if (options?.body && String(url).includes("/model/")) {
       const body = JSON.parse(options.body);
       if (body.model_name === "openai/*") {
@@ -70,10 +152,21 @@ test("Hush provisions a private gateway and routes a saved model after restart",
   assert.ok((await gateway.invoke("models")).data.some((item) => item.id === "openai/gpt-4o-mini"));
   catalog = ["gpt-4o", "gpt-4o-mini"];
   await gateway.invoke("registerProvider", { provider: "openai", apiKey: "local-test-2" });
+  const subscription = await gateway.invoke("connectAccount", "openai");
+  assert.ok(subscription.includes("chatgpt/gpt-6.1-sol"));
   await gateway.stop();
   gateway = new Gateway(root);
   await gateway.start();
   assert.equal(gateway.state, "ready", gateway.error);
+  assert.ok(
+    (await gateway.invoke("models")).data.some((item) => item.id === "chatgpt/gpt-6.1-sol")
+  );
+  const chat = await gateway.invoke("chat", {
+    model: "chatgpt/gpt-6.1-sol",
+    messages: [{ role: "user", content: "test" }],
+  });
+  assert.equal(chat.choices[0].message.content, "subscription");
+  await gateway.invoke("disconnectAccount", "openai");
   const models = await gateway.invoke("models");
   assert.ok(models.data.some((model) => model.id === "test-router"));
   assert.deepEqual(models.data.map((item) => item.id).sort(), [
@@ -91,5 +184,18 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     messages: [{ role: "user", content: "hello" }],
   });
   assert.equal(result.choices[0].message.content, "echo: hello");
-  await gateway.invoke("spend");
+  const deadline = Date.now() + 30000;
+  let spend = await gateway.invoke("spend");
+  while (spend.length < 3 && Date.now() < deadline) {
+    await delay(1000);
+    spend = await gateway.invoke("spend");
+  }
+  assert.ok(
+    spend.some((row) => row.model.includes("gpt-6.1-sol") && Number(row.total_spend) === 0),
+    JSON.stringify(spend)
+  );
+  assert.ok(
+    spend.some((row) => row.model.includes("gpt-4o") && Number(row.total_spend) > 0),
+    JSON.stringify(spend)
+  );
 });

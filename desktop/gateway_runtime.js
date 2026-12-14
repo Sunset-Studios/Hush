@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, writeFile, rm } from "node:fs/promises";
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { pipeline } from "node:stream/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -34,59 +33,6 @@ const targets = {
 const windows = process.platform === "win32";
 const platform = `${process.platform}-${process.arch}`;
 const digest = (data) => createHash("sha256").update(data).digest("hex");
-
-// Pinned antigravity-acp distribution from the Agent Client Protocol registry.
-const agy_version = "1.5.29-4984632496750592";
-const agy_targets = {
-  "darwin-arm64": [
-    "darwin-arm/cli_mac_arm64.tar.gz",
-    "66fd36a9d337ab7328d1c5fc617724c2bc1e4cd42918c4cb59dcaa8e4c26e664",
-  ],
-  "darwin-x64": [
-    "darwin-x64/cli_mac_x64.tar.gz",
-    "3a7daf4897fca675e52cba96a81a94feb8f62d78812b22c27d80621f3acecf5d",
-  ],
-  "linux-arm64": [
-    "linux-arm/cli_linux_arm64.tar.gz",
-    "b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20",
-  ],
-  "linux-x64": [
-    "linux-x64/cli_linux_x64.tar.gz",
-    "617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555",
-  ],
-  "win32-x64": [
-    "windows-x64/cli_windows_x64.exe",
-    "1e6bc614f11310a6c6e9c6d643d3309f071d7d9f099e7e24c9007f0fea59e88c",
-  ],
-};
-
-export async function prepare_antigravity(root, signal) {
-  if (!agy_targets[platform]) throw new Error(`Unsupported Gemini runtime: ${platform}`);
-  const [file, checksum] = agy_targets[platform];
-  const destination = path.join(
-    root,
-    `antigravity-${platform}-${agy_version}${windows ? ".exe" : ""}`
-  );
-  if (existsSync(destination)) return destination;
-  const temp = await mkdtemp(path.join(root, "antigravity-"));
-  try {
-    const archive = path.join(temp, path.basename(file));
-    const response = await fetch(
-      `https://storage.googleapis.com/antigravity-public/antigravity-cli/${agy_version}/${file}`,
-      { signal }
-    );
-    if (!response.ok) throw new Error(`Gemini runtime download failed: HTTP ${response.status}`);
-    await pipeline(response.body, createWriteStream(archive), { signal });
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(archive, { signal })) hash.update(chunk);
-    if (hash.digest("hex") !== checksum) throw new Error("Gemini runtime checksum mismatch.");
-    if (!windows) await run("tar", ["-xf", archive, "antigravity"], { cwd: temp, signal });
-    await rename(windows ? archive : path.join(temp, "antigravity"), destination);
-    return destination;
-  } finally {
-    await rm(temp, { recursive: true, force: true });
-  }
-}
 
 export function postgres_binary(name) {
   const root = path.resolve(import.meta.dirname, "..").replace(/app\.asar$/, "app.asar.unpacked");

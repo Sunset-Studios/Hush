@@ -187,7 +187,19 @@ export const UIContext = {
    * Global state storage for input fields.
    * Keys are given by the input field's provided name.
    */
-  input_field_state: {},
+  input_field_state: Object.create(null),
+  text_input: {
+    blink_timer: null,
+    blink_due: Infinity,
+    next_blink: Infinity,
+    canvas: null,
+    redraw: null,
+    active: null,
+    pending_focus: null,
+    selecting: null,
+    drag_offset: null,
+    visible: [],
+  },
   /**
    * Global canvas size.
    */
@@ -252,7 +264,7 @@ function get_current_z_order() {
   return container?.z_order ?? 0;
 }
 
-function push_draw_command(draw, config = {}, inherited_z_order = get_current_z_order()) {
+export function push_draw_command(draw, config = {}, inherited_z_order = get_current_z_order()) {
   const command = {
     draw,
     z_order: resolve_z_order(config, inherited_z_order),
@@ -708,6 +720,13 @@ function wrap_text(text, font, max_width) {
  * Call at the start of every frame to clear the previous UI state.
  */
 export function reset_ui(canvas_width = 0, canvas_height = 0) {
+  const visible = UIContext.text_input.visible;
+  for (let i = 0; i < visible.length; i++) visible[i].used = false;
+  visible.length = 0;
+  reset_frame_buffers(canvas_width, canvas_height);
+}
+
+function reset_frame_buffers(canvas_width, canvas_height) {
   UIContext.draw_commands = [];
   UIContext.draw_command_order = 0;
   UIContext.layout_allocator.reset();
@@ -724,6 +743,11 @@ export function reset_ui(canvas_width = 0, canvas_height = 0) {
  */
 export function flush_ui(ctx) {
   profile_scope("flush_ui", () => {
+    const editing = UIContext.text_input;
+    if (editing.active && !editing.active.used) activate_input(null);
+    editing.pending_focus = null;
+    if (!editing.selecting?.used) editing.selecting = null;
+    editing.next_blink = Infinity;
     UIContext.draw_commands.sort((a, b) => {
       const z_delta = (a?.z_order ?? 0) - (b?.z_order ?? 0);
       return z_delta !== 0 ? z_delta : (a?.order ?? 0) - (b?.order ?? 0);
@@ -737,10 +761,18 @@ export function flush_ui(ctx) {
         command.draw(ctx);
       }
     }
+    if (editing.next_blink !== editing.blink_due) {
+      clearTimeout(editing.blink_timer);
+      editing.blink_due = editing.next_blink;
+      editing.blink_timer =
+        editing.blink_due === Infinity
+          ? null
+          : setTimeout(redraw_caret, Math.ceil(editing.blink_due - performance.now()));
+    }
     UIContext.draw_commands.length = 0;
 
     const canvas = Renderer.get()?.canvas_ui ?? ctx.canvas;
-    reset_ui(canvas.width, canvas.height);
+    reset_frame_buffers(canvas.width, canvas.height);
   });
 }
 
@@ -1959,13 +1991,570 @@ export function image(config = {}) {
   return element_handle_input(x, y, width, height, config, container);
 }
 
+const graphemes = new Intl.Segmenter();
+const blink_interval = 500;
+
+function redraw_caret() {
+  const editing = UIContext.text_input;
+  editing.blink_timer = null;
+  editing.blink_due = Infinity;
+  editing.redraw?.();
+}
+
+function reset_caret_focus() {
+  const editing = UIContext.text_input;
+  if (editing.active) editing.active.blink_start = performance.now();
+  editing.redraw?.();
+}
+
+// Continuous renderers sample the clock; idle canvases wake only at the next transition.
+function caret_visible(field) {
+  const editing = UIContext.text_input;
+  if (editing.canvas && (!editing.canvas.matches(":focus") || document.hidden)) return false;
+  const now = performance.now();
+  field.blink_start ??= now;
+  const phase = Math.floor((now - field.blink_start) / blink_interval);
+  if (editing.redraw) {
+    const due = field.blink_start + (phase + 1) * blink_interval;
+    editing.next_blink = Math.min(editing.next_blink, due);
+  }
+  return phase % 2 === 0;
+}
+
+function create_input_state(name, config) {
+  const value = config.value ?? "";
+  return {
+    name,
+    value,
+    is_focused: false,
+    used: false,
+    composing: false,
+    anchor: value.length,
+    caret: value.length,
+    start: value.length,
+    end: value.length,
+    scroll_x: 0,
+    scroll_y: 0,
+    undo: [],
+    redo: [],
+    rows: [],
+    boundaries: [],
+    dirty: true,
+    reveal: true,
+    context: null,
+    config: null,
+  };
+}
+
+function sync_input(field) {
+  const edit = field.context;
+  if (!edit || field.composing) return;
+  if (edit.text !== field.value) edit.updateText(0, edit.text.length, field.value);
+  if (edit.selectionStart !== field.start || edit.selectionEnd !== field.end)
+    edit.updateSelection(field.start, field.end);
+}
+
+function select_input(field, caret, anchor = caret) {
+  field.blink_start = performance.now();
+  field.caret = clamp(caret, 0, field.value.length);
+  field.anchor = clamp(anchor, 0, field.value.length);
+  field.start = Math.min(field.anchor, field.caret);
+  field.end = Math.max(field.anchor, field.caret);
+  field.reveal = true;
+  sync_input(field);
+  UIContext.text_input.redraw?.();
+}
+
+export function set_input_value(name, value) {
+  const field = UIContext.input_field_state[name];
+  if (!field) return;
+  field.value = value;
+  if (!field.rows) return;
+  field.undo.length = field.redo.length = 0;
+  field.dirty = true;
+  field.scroll_x = field.scroll_y = 0;
+  select_input(field, field.read_only ? 0 : value.length);
+}
+
+function save_input_edit(field, stack) {
+  if (stack.length >= 60) stack.shift();
+  stack.push({ value: field.value, caret: field.caret, anchor: field.anchor });
+}
+
+function change_input(field, value, caret, anchor) {
+  field.value = value;
+  field.dirty = true;
+  select_input(field, caret, anchor);
+  field.config.on_change?.(value);
+}
+
+function restore_input(field, from, to) {
+  if (field.read_only || !from.length) return;
+  save_input_edit(field, to);
+  const state = from.pop();
+  change_input(field, state.value, state.caret, state.anchor);
+}
+
+function replace_input(field, text, start = field.start, end = field.end, caret, anchor) {
+  if (field.read_only) return;
+  text = text.replace(/\r\n?/g, "\n");
+  if (!field.multiline) text = text.replace(/\n/g, "");
+  if (!text && start === end) return;
+  if (!field.composing && !field.secret) save_input_edit(field, field.undo);
+  field.redo.length = 0;
+  change_input(
+    field,
+    field.value.slice(0, start) + text + field.value.slice(end),
+    caret ?? start + text.length,
+    anchor
+  );
+}
+
+function bind_composition(field) {
+  const edit = (field.context = new EditContext());
+  edit.addEventListener("compositionstart", () => {
+    save_input_edit(field, field.undo);
+    field.composing = true;
+  });
+  edit.addEventListener("compositionend", () => {
+    field.composing = false;
+    sync_input(field);
+  });
+  edit.addEventListener("textupdate", (event) => {
+    if (UIContext.text_input.active !== field || field.read_only) return;
+    replace_input(
+      field,
+      event.text,
+      event.updateRangeStart,
+      event.updateRangeEnd,
+      event.selectionEnd,
+      event.selectionStart
+    );
+  });
+}
+
+function activate_input(field) {
+  const editing = UIContext.text_input;
+  if (editing.active === field) return;
+  if (editing.active) {
+    editing.active.is_focused = false;
+    editing.active.composing = false;
+  }
+  editing.active = field;
+  if (field) {
+    field.is_focused = true;
+    field.blink_start = performance.now();
+  }
+  const canvas = editing.canvas;
+  if (canvas && "EditContext" in globalThis) {
+    if (field && !field.context && !field.secret && !field.read_only) bind_composition(field);
+    canvas.editContext = field?.context ?? null;
+    if (field) sync_input(field);
+  }
+  if (field) canvas?.focus({ preventScroll: true });
+  editing.redraw?.();
+}
+
+export function focus_input(name) {
+  UIContext.text_input.pending_focus = name;
+  UIContext.text_input.redraw?.();
+}
+
+// Keep the last layout available between frames for canvas keyboard and pointer events.
+function layout_input(field, x, y, width, height, config) {
+  const editing = UIContext.text_input;
+  if (
+    field.width !== width ||
+    field.config?.font !== config.font ||
+    field.secret !== config.secret ||
+    field.multiline !== config.multiline
+  )
+    field.dirty = true;
+  if (field.height !== height) field.reveal = true;
+  field.config = config;
+  field.x = x;
+  field.y = y;
+  field.width = width;
+  field.height = height;
+  field.multiline = config.multiline;
+  field.secret = config.secret;
+  field.read_only = config.read_only;
+  field.left = x + (config.padding_left ?? 0);
+  field.line_height = config.line_height ?? 20;
+  field.top = y + (field.multiline ? 0 : (height - field.line_height) / 2);
+  field.inner_width = width - (config.padding_left ?? 0) - (config.padding_right ?? 0);
+  field.used = true;
+  editing.visible.push(field);
+  if (editing.pending_focus === field.name) activate_input(field);
+  if (field.is_focused && config.focus_border) config.border = config.focus_border;
+}
+
+// Cache grapheme boundaries and line breaks until the text or available width changes.
+function wrap_input(field) {
+  const ctx = field.ctx;
+  ctx.font = field.config.font;
+  const text = field.value;
+  field.display = field.secret ? "•".repeat(text.length) : text;
+  field.rows.length = 0;
+  field.boundaries.length = 0;
+  field.boundaries.push(0);
+  let start = 0,
+    last_space = 0,
+    width = 0;
+  for (const { segment, index } of graphemes.segment(text)) {
+    field.boundaries.push(index + segment.length);
+    if (!field.multiline) continue;
+    if (segment === "\n") {
+      field.rows.push({ start, end: index });
+      start = index + 1;
+      width = 0;
+      continue;
+    }
+    const advance = ctx.measureText(segment).width;
+    if (index > start && width + advance > field.inner_width) {
+      const end = last_space > start ? last_space : index;
+      field.rows.push({ start, end });
+      start = end;
+      width = ctx.measureText(text.slice(start, index)).width;
+    }
+    width += advance;
+    if (/\s/.test(segment)) last_space = index + segment.length;
+  }
+  field.rows.push({ start, end: text.length });
+  field.dirty = false;
+}
+
+function input_row(field, index) {
+  let low = 0,
+    high = field.rows.length;
+  while (low + 1 < high) {
+    const mid = (low + high) >> 1;
+    if (field.rows[mid].start <= index) low = mid;
+    else high = mid;
+  }
+  return low;
+}
+
+function input_advance(field, row, index) {
+  field.ctx.font = field.config.font;
+  return field.ctx.measureText(field.display.slice(row.start, Math.min(row.end, index))).width;
+}
+
+function input_neighbor(field, index, direction) {
+  const bounds = field.boundaries;
+  let low = 0,
+    high = bounds.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (bounds[mid] < index || (direction > 0 && bounds[mid] === index)) low = mid + 1;
+    else high = mid;
+  }
+  return bounds[clamp(direction < 0 ? low - 1 : low, 0, bounds.length - 1)];
+}
+
+function input_index(field, line, x) {
+  const row = field.rows[line];
+  let low = row.start,
+    high = row.end;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (input_advance(field, row, mid) < x) low = mid + 1;
+    else high = mid;
+  }
+  if (low === row.start) return row.start;
+  const before = input_neighbor(field, low, -1);
+  const after = input_neighbor(field, before, 1);
+  return x < (input_advance(field, row, before) + input_advance(field, row, after)) / 2
+    ? before
+    : after;
+}
+
+function input_key(field, event) {
+  const { key, shiftKey: shift, metaKey: meta, ctrlKey: ctrl } = event;
+  if (event.isComposing || field.composing) return false;
+  if (field.dirty) wrap_input(field);
+  if (meta || ctrl) {
+    switch (key.toLowerCase()) {
+      case "a":
+        select_input(field, field.value.length, 0);
+        return true;
+      case "z":
+        restore_input(field, shift ? field.redo : field.undo, shift ? field.undo : field.redo);
+        return true;
+      case "y":
+        restore_input(field, field.redo, field.undo);
+        return true;
+    }
+  }
+  const line = input_row(field, field.caret),
+    row = field.rows[line];
+  let next = field.caret;
+  switch (key) {
+    case "ArrowLeft":
+    case "ArrowRight":
+    case "Backspace":
+    case "Delete": {
+      const deleting = key === "Backspace" || key === "Delete";
+      const backward = key === "ArrowLeft" || key === "Backspace";
+      if ((deleting || !shift) && field.start !== field.end)
+        next = backward ? field.start : field.end;
+      else if (meta) next = backward ? row.start : row.end;
+      else if (ctrl || event.altKey) {
+        if (backward) {
+          while (next > 0 && /\s/.test(field.value[next - 1])) next--;
+          while (next > 0 && !/\s/.test(field.value[next - 1])) next--;
+        } else {
+          while (next < field.value.length && /\s/.test(field.value[next])) next++;
+          while (next < field.value.length && !/\s/.test(field.value[next])) next++;
+        }
+      } else next = input_neighbor(field, next, backward ? -1 : 1);
+      if (deleting) {
+        replace_input(field, "", Math.min(field.start, next), Math.max(field.end, next));
+        return true;
+      }
+      break;
+    }
+    case "ArrowUp":
+    case "ArrowDown": {
+      const dest = line + (key === "ArrowUp" ? -1 : 1);
+      next =
+        dest < 0
+          ? 0
+          : dest >= field.rows.length
+            ? field.value.length
+            : input_index(field, dest, input_advance(field, row, field.caret));
+      break;
+    }
+    case "Home":
+      next = meta || ctrl ? 0 : row.start;
+      break;
+    case "End":
+      next = meta || ctrl ? field.value.length : row.end;
+      break;
+    case "Enter":
+      if (shift && field.multiline) replace_input(field, "\n");
+      return true;
+    default:
+      if (field.context || meta || ctrl || key.length !== 1) return false;
+      replace_input(field, key);
+      return true;
+  }
+  select_input(field, next, shift ? field.anchor : next);
+  return true;
+}
+
+function input_at(x, y) {
+  const fields = UIContext.text_input.visible;
+  for (let i = fields.length - 1; i >= 0; i--) {
+    const field = fields[i];
+    if (x >= field.x && x < field.x + field.width && y >= field.y && y < field.y + field.height)
+      return field;
+  }
+}
+
+function point_input(field, x, y, extend) {
+  if (field.dirty) wrap_input(field);
+  const line = clamp(
+    Math.floor((y - field.top + field.scroll_y) / field.line_height),
+    0,
+    field.rows.length - 1
+  );
+  const index = input_index(field, line, x - field.left + field.scroll_x);
+  select_input(field, index, extend ? field.anchor : index);
+}
+
+export function input_pointer_down(x, y, extend) {
+  const field = input_at(x, y);
+  if (!field) return false;
+  activate_input(field);
+  if (x >= field.x + field.width - (field.config.action_width ?? 0)) return false;
+  const editing = UIContext.text_input;
+  editing.selecting = field;
+  if (field.thumb_height && x >= field.x + field.width - 10) {
+    editing.drag_offset =
+      y >= field.thumb_y && y <= field.thumb_y + field.thumb_height
+        ? y - field.thumb_y
+        : field.thumb_height / 2;
+    input_pointer_move(x, y);
+  } else {
+    editing.drag_offset = null;
+    point_input(field, x, y, extend);
+  }
+  return true;
+}
+
+export function input_pointer_move(x, y) {
+  const editing = UIContext.text_input;
+  const field = editing.selecting;
+  if (!field) return;
+  if (editing.drag_offset === null) point_input(field, x, y, true);
+  else field.scroll_y = (y - field.y - editing.drag_offset) / field.thumb_ratio;
+  editing.redraw?.();
+}
+
+export function scroll_input(x, y, event) {
+  const field = input_at(x, y);
+  if (!field?.multiline) return false;
+  field.scroll_y +=
+    event.deltaY *
+    (event.deltaMode === 1 ? field.line_height : event.deltaMode === 2 ? field.height : 1);
+  UIContext.text_input.redraw?.();
+  return true;
+}
+
+function handle_input_key(event) {
+  const { active, visible } = UIContext.text_input;
+  if (event.key === "Tab") {
+    if (!visible.length) return;
+    event.preventDefault();
+    const step = event.shiftKey ? -1 : 1;
+    let index = visible.indexOf(active);
+    for (let i = 0; i < visible.length; i++) {
+      index = (index + step + visible.length) % visible.length;
+      if (!visible[index].read_only) {
+        activate_input(visible[index]);
+        break;
+      }
+    }
+  } else if (active && input_key(active, event)) event.preventDefault();
+}
+
+function handle_input_clipboard(event) {
+  const field = UIContext.text_input.active;
+  if (!field) return;
+  if (event.type === "paste") {
+    if (event.clipboardData.files.length) return;
+    event.preventDefault();
+    replace_input(field, event.clipboardData.getData("text/plain"));
+  } else if (field.start !== field.end) {
+    event.preventDefault();
+    if (!field.secret)
+      event.clipboardData.setData("text/plain", field.value.slice(field.start, field.end));
+    if (event.type === "cut") replace_input(field, "");
+  }
+}
+
+function select_input_word(event) {
+  const field = UIContext.text_input.active;
+  if (
+    !field ||
+    input_at(
+      event.offsetX - (field.config.origin_x ?? 0),
+      event.offsetY - (field.config.origin_y ?? 0)
+    ) !== field
+  )
+    return;
+  const index = field.caret;
+  select_input(
+    field,
+    index + field.value.slice(index).match(/^\S*/)[0].length,
+    index - field.value.slice(0, index).match(/\S*$/)[0].length
+  );
+}
+
+function release_input_pointer() {
+  UIContext.text_input.selecting = null;
+  UIContext.text_input.drag_offset = null;
+}
+
+// Bind once per canvas. Pointer coordinates are forwarded in UI layout space by the host.
+export function bind_text_input(canvas, redraw) {
+  const editing = UIContext.text_input;
+  editing.canvas = canvas;
+  editing.redraw = redraw;
+  canvas.addEventListener("focus", reset_caret_focus);
+  canvas.addEventListener("blur", reset_caret_focus);
+  document.addEventListener("visibilitychange", reset_caret_focus);
+  canvas.addEventListener("keydown", handle_input_key);
+  canvas.addEventListener("dblclick", select_input_word);
+  canvas.addEventListener("lostpointercapture", release_input_pointer);
+  for (const type of ["copy", "cut", "paste"])
+    canvas.addEventListener(type, handle_input_clipboard);
+}
+
+function draw_input(field, ctx) {
+  field.ctx = ctx;
+  const config = field.config;
+  ctx.font = config.font;
+  ctx.textBaseline = middle;
+  ctx.textAlign = left;
+  if (field.dirty) wrap_input(field);
+  const line = input_row(field, field.caret);
+  const height = field.line_height;
+  const offset = input_advance(field, field.rows[line], field.caret);
+  if (field.reveal) {
+    field.scroll_y = Math.min(
+      line * height,
+      Math.max(field.scroll_y, (line + 1) * height - field.height)
+    );
+    field.scroll_x = field.multiline
+      ? 0
+      : Math.min(offset, Math.max(field.scroll_x, offset - field.inner_width + 2));
+    field.reveal = false;
+  }
+  const total = field.rows.length * height;
+  field.scroll_y = Math.max(0, Math.min(field.scroll_y, total - field.height));
+  const x = field.left - field.scroll_x,
+    y = field.top - field.scroll_y;
+  ctx.beginPath();
+  ctx.rect(field.left, field.y, field.inner_width, field.height);
+  ctx.clip();
+  if (!field.value) {
+    ctx.fillStyle = config.placeholder_color ?? "#999";
+    ctx.fillText(config.placeholder ?? "", field.left, field.top + height / 2);
+  }
+  const end = Math.min(field.rows.length, Math.ceil((field.scroll_y + field.height) / height));
+  for (let i = Math.floor(field.scroll_y / height); i < end; i++) {
+    const row = field.rows[i],
+      top = y + i * height;
+    if (
+      field.is_focused &&
+      field.start !== field.end &&
+      field.start <= row.end &&
+      field.end > row.start
+    ) {
+      const a = input_advance(field, row, Math.max(row.start, field.start));
+      ctx.fillStyle = config.selection_color ?? "#34624f";
+      ctx.fillRect(x + a, top, Math.max(2, input_advance(field, row, field.end) - a), height);
+    }
+    ctx.fillStyle = config.text_color ?? "#fff";
+    ctx.fillText(field.display.slice(row.start, row.end), x, top + height / 2);
+  }
+  const caret_x = x + offset,
+    caret_y = y + line * height;
+  if (field.is_focused && !field.read_only && field.start === field.end && caret_visible(field)) {
+    ctx.fillStyle = config.cursor_color ?? "#fff";
+    ctx.fillRect(Math.floor(caret_x), caret_y + 2, 1.25, height - 4);
+  }
+  if (field.context && field.is_focused) {
+    const selection = (field.selection_bounds ??= new DOMRect());
+    selection.x = caret_x + (config.origin_x ?? 0);
+    selection.y = caret_y + (config.origin_y ?? 0);
+    selection.width = 1;
+    selection.height = height;
+    field.context.updateSelectionBounds(selection);
+    const control = (field.control_bounds ??= new DOMRect());
+    control.x = field.x + (config.origin_x ?? 0);
+    control.y = field.y + (config.origin_y ?? 0);
+    control.width = field.width;
+    control.height = field.height;
+    field.context.updateControlBounds(control);
+  }
+  field.thumb_height = 0;
+  if (total > field.height && field.multiline) {
+    field.thumb_height = Math.max(8, (field.height * field.height) / total);
+    field.thumb_ratio = (field.height - field.thumb_height) / (total - field.height);
+    field.thumb_y = field.y + field.scroll_y * field.thumb_ratio;
+    ctx.fillStyle = config.scroll_color ?? "#657283";
+    ctx.fillRect(field.left + field.inner_width - 3, field.thumb_y, 3, field.thumb_height);
+  }
+}
+
 /**
  * Input field widget.
  *
- * Supports a simple text input.
- * (Focus is activated when the input is clicked. Keyboard events are processed
- * from the global keyboardEvents array. In a full implementation you might hook
- * into a real keyboard input system.)
+ * Set text_edit for canvas editing with bind_text_input, or use the default
+ * InputProvider keyboard queue. UIContext owns both forms of named state.
  *
  * @param {string} name - A unique name to use for storing persistent input state.
  * @param {object} config - Configuration for appearance and initial value.
@@ -1973,16 +2562,21 @@ export function image(config = {}) {
  *   placeholder_color: Optional color override for the placeholder text.
  *   blur_on_click_away: Remove focus when a click lands outside the field.
  *
- * @returns {object} The updated state { value, isFocused }.
+ * @returns {object} The updated state including value and is_focused.
  */
 export function input(name, config = {}) {
   config.widget_id = UIContext.get_unique_id();
 
-  if (!UIContext.input_field_state[name]) {
-    UIContext.input_field_state[name] = {
-      value: config.value || "",
-      is_focused: false,
-    };
+  if (
+    !UIContext.input_field_state[name] ||
+    (config.text_edit && !UIContext.input_field_state[name].rows)
+  ) {
+    UIContext.input_field_state[name] = config.text_edit
+      ? create_input_state(name, config)
+      : {
+          value: config.value || "",
+          is_focused: false,
+        };
   }
 
   const field_state = UIContext.input_field_state[name];
@@ -2037,6 +2631,23 @@ export function input(name, config = {}) {
 
   const font = config.font || "14px sans-serif";
 
+  if (config.text_edit) {
+    config.font = font;
+    layout_input(field_state, x, y, width, height, config);
+    field_state.hovered = is_input_within(x, y, width, height);
+    push_draw_command(
+      (ctx) => {
+        ctx.save();
+        base_draw(ctx, x, y, width, height, config);
+        draw_input(field_state, ctx);
+        ctx.restore();
+      },
+      config,
+      container.z_order
+    );
+    return field_state;
+  }
+
   // Hit testing: clicks can focus the field or optionally blur it when they land elsewhere.
   const hovered =
     input_state.x >= x &&
@@ -2046,11 +2657,13 @@ export function input(name, config = {}) {
   if (input_state.clicked) {
     if (hovered) {
       field_state.is_focused = true;
+      field_state.blink_start = performance.now();
     } else if (config.blur_on_click_away) {
       field_state.is_focused = false;
     }
   }
 
+  if (!field_state.is_focused) field_state.blink_start = null;
   if (field_state.is_focused) {
     const now = performance.now();
     const repeat_delay = config.repeat_delay || 500;
@@ -2091,6 +2704,7 @@ export function input(name, config = {}) {
       if (action_callback) {
         if (key.first || (key.held && now - key.last_change_time >= repeat_delay)) {
           action_callback();
+          field_state.blink_start = now;
           key.consumed = true;
         }
       }
@@ -2120,7 +2734,7 @@ export function input(name, config = {}) {
       const text_y = y + height / 2;
       ctx.fillText(display_text, text_x, text_y);
 
-      if (field_state.is_focused) {
+      if (field_state.is_focused && caret_visible(field_state)) {
         const text_metrics = ctx.measureText(field_state.value);
         const caret_x = text_x + text_metrics.width;
         ctx.beginPath();

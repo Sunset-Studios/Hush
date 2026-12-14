@@ -8,10 +8,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { postgres_binary, prepare_runtime } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
-import { AccountRoutes } from "./gateway_accounts.js";
 
 const run = promisify(execFile);
 const host = "127.0.0.1";
+const catalog_interval = 6 * 60 * 60 * 1000;
+const chatgpt_id = /^chatgpt\/[\w.-]+$/;
 const secret = () => randomBytes(32).toString("hex");
 
 async function free_port() {
@@ -40,10 +41,13 @@ async function stop_child(child) {
 export class Gateway {
   controller = new AbortController();
   state = "starting";
+  catalog_due = 0;
+  catalog_refresh = null;
+  chatgpt_models = null;
 
-  constructor(root, desktop) {
+  constructor(root) {
     this.root = root;
-    this.accounts = new AccountRoutes(root, this.controller.signal, desktop);
+    this.token_dir = path.join(root, "chatgpt");
   }
 
   async start() {
@@ -116,6 +120,8 @@ export class Gateway {
     this.keys = JSON.parse(await readFile(credentials, "utf8"));
     this.state = "preparing runtime";
     const python = await prepare_runtime(root, signal);
+    this.python = python;
+    await mkdir(this.token_dir, { recursive: true, mode: 0o700 });
     this.state = "starting PostgreSQL";
     if (!existsSync(data)) {
       const pending = path.join(root, "postgres.init");
@@ -175,12 +181,16 @@ export class Gateway {
       ],
       {
         ...process.env,
+        CHATGPT_TOKEN_DIR: this.token_dir,
+        CHATGPT_AUTH_FILE: "auth.json",
+        CHATGPT_API_BASE: undefined,
+        OPENAI_CHATGPT_API_BASE: undefined,
         PATH: `${path.dirname(python)}${path.delimiter}${process.env.PATH}`,
         DATABASE_URL: `postgresql://hush:${this.keys.password}@${host}:${port}/postgres`,
         LITELLM_MASTER_KEY: this.keys.master,
         LITELLM_SALT_KEY: this.keys.salt,
         STORE_MODEL_IN_DB: "True",
-        LITELLM_LOCAL_MODEL_COST_MAP: "True",
+        LITELLM_LOCAL_MODEL_COST_MAP: "False",
         LITELLM_TELEMETRY: "False",
       }
     );
@@ -237,8 +247,87 @@ export class Gateway {
     }
   }
 
+  // The proxy loads its own validated pricing map at startup. Keep discovery
+  // on that same revision, including for accounts connected by older builds.
+  async refresh_catalog() {
+    const cache = path.join(this.root, "chatgpt-models.json");
+    try {
+      const source = await this.request("/model/cost_map/source", undefined, this.keys.master);
+      let due = Date.parse(source.loaded_at) + catalog_interval;
+      if (source.source !== "remote" || !Number.isFinite(due) || Date.now() >= due) {
+        await this.request("/reload/model_cost_map", {}, this.keys.master, 15000);
+        due = Date.now() + catalog_interval;
+      }
+      const map = await this.request("/public/litellm_model_cost_map?catalog_only=true");
+      const today = new Date().toISOString().slice(0, 10);
+      const ids = Object.keys(map).filter((id) => {
+        const info = map[id];
+        return (
+          chatgpt_id.test(id) &&
+          info.litellm_provider === "chatgpt" &&
+          info.supported_endpoints?.includes("/v1/chat/completions") &&
+          (!info.deprecation_date || info.deprecation_date > today)
+        );
+      });
+      if (!ids.length) throw new Error("LiteLLM returned no supported ChatGPT models.");
+      this.chatgpt_models = ids;
+      await writeFile(`${cache}.tmp`, JSON.stringify(ids), { mode: 0o600 });
+      await rename(`${cache}.tmp`, cache);
+      this.catalog_due = due;
+    } catch (error) {
+      this.controller.signal.throwIfAborted();
+      console.warn("Hush: keeping last ChatGPT catalog:", error.message);
+      this.catalog_due = Date.now() + 60000;
+      if (this.chatgpt_models || !existsSync(cache)) return;
+      try {
+        const ids = JSON.parse(await readFile(cache, "utf8"));
+        if (
+          Array.isArray(ids) &&
+          ids.length &&
+          ids.every((id) => typeof id === "string" && chatgpt_id.test(id))
+        )
+          this.chatgpt_models = ids;
+      } catch (cache_error) {
+        console.warn("Hush: using ChatGPT sign-in catalog:", cache_error.message);
+      }
+    }
+  }
+
+  async list_models() {
+    const deployments = await this.deployments();
+    const account = deployments.find(
+      (item) => item.model_name === "chatgpt/*" && item.model_info.hush_models
+    );
+    if (account && Date.now() >= this.catalog_due) {
+      this.catalog_refresh ??= this.refresh_catalog().finally(() => {
+        this.catalog_refresh = null;
+      });
+      await this.catalog_refresh;
+    }
+    const names = new Set(
+      deployments.flatMap((item) =>
+        item === account && this.chatgpt_models
+          ? this.chatgpt_models
+          : (item.model_info.hush_models ?? [item.model_name])
+      )
+    );
+    return { object: "list", data: Array.from(names, (id) => ({ id, object: "model" })) };
+  }
+
+  discover(request, signal, on_code) {
+    return discover_models(this.python, request, signal, this.token_dir, on_code);
+  }
+
   async register_provider({ provider, apiKey }) {
-    const ids = await discover_models(provider, apiKey, this.controller.signal);
+    if (!["openai", "gemini", "anthropic"].includes(provider))
+      throw new Error("Unknown model provider.");
+    if (typeof apiKey !== "string" || !apiKey || /\s/.test(apiKey))
+      throw new Error("Enter a valid API key.");
+    const ids = await this.discover({ provider, key: apiKey }, this.controller.signal);
+    return this.save_provider(provider, ids, apiKey);
+  }
+
+  async save_provider(provider, ids, apiKey) {
     const name = `${provider}/*`;
     const existing = (await this.deployments()).find((item) => item.model_name === name);
     if (existing && !existing.model_info.hush_models)
@@ -263,32 +352,61 @@ export class Gateway {
     return ids;
   }
 
-  async invoke(action, input) {
+  async configure_chatgpt(connect, on_code) {
+    if (this.configuring || this.chat_controller) throw new Error("Another request is running.");
+    this.configuring = new AbortController();
+    const signal = AbortSignal.any([this.controller.signal, this.configuring.signal]);
+    const pending = path.join(this.token_dir, "pending.json");
+    const auth = path.join(this.token_dir, "auth.json");
+    try {
+      await rm(pending, { force: true });
+      if (!connect) {
+        const existing = (await this.deployments()).find(
+          (item) => item.model_name === "chatgpt/*" && item.model_info.hush_models
+        );
+        if (existing)
+          await this.request("/model/delete", { id: existing.model_info.id }, this.keys.master);
+        await rm(auth, { force: true });
+        return;
+      }
+      const ids = await this.discover({ provider: "chatgpt" }, signal, on_code);
+      signal.throwIfAborted();
+      const previous = existsSync(auth) ? await readFile(auth) : null;
+      await rename(pending, auth);
+      try {
+        return await this.save_provider("chatgpt", ids);
+      } catch (error) {
+        if (previous) await writeFile(auth, previous, { mode: 0o600 });
+        else await rm(auth, { force: true });
+        throw error;
+      }
+    } finally {
+      this.configuring = null;
+      await rm(pending, { force: true });
+    }
+  }
+
+  async invoke(action, input, on_code) {
     if (action === "status") return { state: this.state, error: this.error };
     if (this.state !== "ready") throw new Error(`Hush gateway: ${this.state}`);
     switch (action) {
-      case "models": {
-        const names = new Set(
-          (await this.deployments()).flatMap(
-            (item) => item.model_info.hush_models ?? [item.model_name]
-          )
-        );
-        const data = Array.from(names, (id) => ({ id, object: "model" }));
-        data.push(...(await this.accounts.models()));
-        return { object: "list", data };
-      }
+      case "models":
+        return this.list_models();
       case "connectAccount":
       case "disconnectAccount":
-        if (this.chat_controller) throw new Error("Wait for the current chat to finish.");
-        return this.accounts.configure(input, action === "connectAccount");
+        if (input !== "openai") throw new Error("Use an API key for this provider.");
+        return this.configure_chatgpt(action === "connectAccount", on_code);
       case "registerProvider":
         return this.register_provider(input);
       case "spend":
-        return this.request("/global/spend/models", undefined, this.keys.master);
+        return this.request("/global/spend/models?limit=1000", undefined, this.keys.master);
       case "addModel": {
         const { name, model, apiKey, apiBase } = input;
         if (!name || !model) throw new Error("Model name and provider/model required");
-        if (name.startsWith("account/")) throw new Error("Reserved account alias.");
+        if (/^(account|chatgpt)\//i.test(name) || /^(account|chatgpt)\//i.test(model))
+          throw new Error("Use OpenAI → Account for ChatGPT.");
+        if (/^(openai|anthropic|gemini)\//i.test(model) && !apiKey && !apiBase)
+          throw new Error("Enter an API key or a local endpoint.");
         await this.request(
           "/model/new",
           { model_name: name, litellm_params: { model, api_key: apiKey, api_base: apiBase } },
@@ -298,20 +416,15 @@ export class Gateway {
       }
       case "stop":
         this.chat_controller?.abort();
-        this.accounts.configuring?.abort();
+        this.configuring?.abort();
         return;
       case "chat": {
-        if (this.accounts.configuring) throw new Error("Finish connecting your account first.");
+        if (this.configuring) throw new Error("Finish connecting your account first.");
+        if (input.model.startsWith("account/"))
+          throw new Error("Reconnect this model through LiteLLM.");
         if (this.chat_controller) throw new Error("A request is already running");
         this.chat_controller = new AbortController();
         try {
-          if (input.model.startsWith("account/")) {
-            return await this.accounts.chat(
-              input.model,
-              input.messages,
-              this.chat_controller.signal
-            );
-          }
           return await this.request(
             "/v1/chat/completions",
             {

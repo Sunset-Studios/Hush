@@ -1,8 +1,9 @@
 # Hush
 
 Hush is a compact desktop AI assistant built with Electron and Sundown's
-immediate-mode UI. Run `npm install` and `npm run devtop` to start Hush in
-the menu bar or system tray. Click the waveform icon to open the panel
+immediate-mode UI. The panel, text editors, and previews render on a single
+Canvas 2D surface. Run `npm install` and `npm run devtop` to start Hush in
+the menu bar or system tray. Click the robot icon to open the panel
 (on Linux, choose **Open panel**). Click away or press Escape to hide it
 and keep your work. Use **Quit** in the tray menu to exit.
 
@@ -17,35 +18,38 @@ Browser-only `npm run dev` and smoke tests skip them.
 
 Open **Auto → Add provider** and choose **Gemini**, **OpenAI** or **Anthropic**.
 
-- **OpenAI → Account:** Select **Continue with ChatGPT**, authorize
-  [plan usage](https://developers.openai.com/siwc/token-sharing-open-source)
-  in your browser, then reopen Hush and choose a ChatGPT model. Eligible
-  plans only. Previous Codex connections require a fresh sign-in.
-- **Gemini → Account:** Select **Continue with Google**. Hush downloads and
-  verifies the official [Antigravity ACP runtime](https://antigravity.google/docs/ide/extensions/acp/)
-  on first use and reuses it locally. Complete personal Google sign-in and
-  reopen Hush. This route uses the first available Gemini model for text
-  and text files.
-- **Anthropic:** Claude is available by API key only. Previous Claude Code
-  connections are inactive.
+- **OpenAI → Account:** Enable device code login in ChatGPT security settings
+  or ask your workspace admin. Select **Continue with ChatGPT**, then **Open
+  ChatGPT** and enter the displayed code at `auth.openai.com`. Reopen Hush
+  and choose a model your plan supports. [LiteLLM OAuth](https://docs.litellm.ai/docs/providers/chatgpt)
+  requires a plan with Codex access, but no Codex installation. Previous
+  direct connections require a fresh sign-in.
+  Hush checks LiteLLM’s live catalog at startup and when you open the picker
+  after six hours. New ChatGPT models appear without signing in again.
+  The list reflects LiteLLM support; availability depends on your plan.
+- **Gemini and Anthropic:** Use Google AI Studio and Anthropic API keys.
+  LiteLLM has no equivalent standalone personal subscription login for these
+  providers. Previous Antigravity routes are inactive.
 - **API key:** Paste the provider API key and press **Sync**. Select a chat
   model from the filtered results. Scroll with the mouse wheel, trackpad, or
   scrollbar. Clear the search to see all providers. Sync again with a key to
   refresh that provider's catalog and replace its credentials. For a local
   endpoint, choose **Custom or local model** and enter its routing details.
 
-Account requests use provider plan limits outside LiteLLM’s API spending
-report. Hush encrypts ChatGPT credentials with Electron’s OS-backed
-`safeStorage` and refreshes them locally. **Disconnect** revokes the
-ChatGPT refresh token and removes the local session. Review access and
-limits in [ChatGPT Usage](https://chatgpt.com/settings/usage). Google credentials
-remain with Antigravity; disconnecting removes its route from Hush.
+All chats go through the local LiteLLM proxy. LiteLLM tracks ChatGPT tokens
+but reports $0 in API spend for subscription usage. Check plan limits in
+[ChatGPT Usage](https://chatgpt.com/settings/usage). LiteLLM stores and refreshes
+one login in `gateway/chatgpt/auth.json` (a private, unencrypted token file).
+**Disconnect** removes this file and its deployment. To revoke a session,
+sign it out in ChatGPT security settings.
 
 ## Chat
 
 Auto uses the first available model. Press Enter to run or Shift+Enter for a new
 line. Attach a text file or image with the paperclip, drag and drop, or paste an
-image. Folder selection shares the workspace name and branch, not its contents.
+image. Open the project dropdown and choose **Add project** to save a folder.
+Hush remembers the last selection and shares only the project name and Git
+branch with the model, not the folder contents.
 Hush currently chats with the model; it cannot edit files or run tests.
 
 History stores the last 30 prompt/reply pairs locally. Use **…** for a new

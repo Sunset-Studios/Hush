@@ -1,59 +1,135 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { discover_models } from "../../desktop/gateway_providers.js";
+import { Gateway } from "../../desktop/gateway.js";
+import { chat_models } from "../../desktop/gateway_providers.js";
 
-const signal = new AbortController().signal;
-
-test("Gemini follows page tokens and skips embedding-only models", async (t) => {
-  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
-    assert.equal(url.origin, "https://generativelanguage.googleapis.com");
-    assert.equal(headers["x-goog-api-key"], "test");
-    const token = url.searchParams.get("pageToken");
-    return Response.json({
-      models: [
-        { name: "models/embed", supportedGenerationMethods: ["embedContent"] },
-        {
-          name: `models/gemini-${token || "flash"}`,
-          supportedGenerationMethods: ["generateContent"],
-        },
-      ],
-      nextPageToken: token ? undefined : "pro",
-    });
-  });
-  assert.deepEqual(await discover_models("gemini", "test", signal), [
-    "gemini/gemini-flash",
-    "gemini/gemini-pro",
-  ]);
+test("existing ChatGPT logins pick up new LiteLLM models and retain them offline", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "hush-catalog-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const deployments = [
+    { model_name: "chatgpt/*", model_info: { hush_models: ["chatgpt/old"] } },
+    { model_name: "openai/*", model_info: { hush_models: ["openai/gpt-4o"] } },
+  ];
+  const gateway = new Gateway(root);
+  gateway.keys = { master: "test" };
+  gateway.deployments = async () => deployments;
+  const chat = { litellm_provider: "chatgpt", supported_endpoints: ["/v1/chat/completions"] };
+  let reloads = 0;
+  gateway.request = async (route) => {
+    if (route === "/model/cost_map/source") return { source: "local" };
+    if (route === "/reload/model_cost_map") {
+      reloads++;
+      return;
+    }
+    assert.equal(route, "/public/litellm_model_cost_map?catalog_only=true");
+    return {
+      "chatgpt/gpt-6.3-astra": chat,
+      "chatgpt/retired": { ...chat, deprecation_date: "2025-01-01" },
+      "chatgpt/responses": { ...chat, supported_endpoints: ["/v1/responses"] },
+      "openai/other": chat,
+    };
+  };
+  const [list, other] = await Promise.all([gateway.list_models(), gateway.list_models()]);
+  assert.deepEqual(
+    list.data.map((item) => item.id),
+    ["chatgpt/gpt-6.3-astra", "openai/gpt-4o"]
+  );
+  assert.deepEqual(other, list);
+  assert.deepEqual(await gateway.list_models(), list);
+  assert.equal(reloads, 1);
+  const offline = new Gateway(root);
+  offline.keys = gateway.keys;
+  offline.deployments = gateway.deployments;
+  offline.request = async () => {
+    throw new Error("offline");
+  };
+  t.mock.method(console, "warn", () => {});
+  assert.deepEqual(await offline.list_models(), list);
+  deployments.shift();
+  assert.deepEqual(
+    (await offline.list_models()).data.map((item) => item.id),
+    ["openai/gpt-4o"]
+  );
 });
 
-test("Anthropic uses versioned authentication and the last ID cursor", async (t) => {
-  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
-    assert.equal(headers["x-api-key"], "test");
-    assert.equal(headers["anthropic-version"], "2023-06-01");
-    const next = url.searchParams.get("after") === "claude-a";
-    return Response.json({
-      data: [{ id: next ? "claude-b" : "claude-a" }],
-      has_more: !next,
-      last_id: "claude-a",
-    });
-  });
-  assert.deepEqual(await discover_models("anthropic", "test", signal), [
+test("LiteLLM discovery normalizes provider prefixes and skips non-chat models", () => {
+  assert.deepEqual(
+    chat_models("gemini", [
+      "gemini/gemini-flash",
+      "gemini-embedding-2",
+      "gemini-live-test",
+      "imagen-3",
+    ]),
+    ["gemini/gemini-flash"]
+  );
+  assert.deepEqual(chat_models("anthropic", ["anthropic/claude-a", "claude-a", "claude-b"]), [
     "anthropic/claude-a",
     "anthropic/claude-b",
   ]);
+  assert.deepEqual(
+    chat_models("openai", ["gpt-4o", "gpt-image-1", "o3", "text-embedding-3-small"]),
+    ["openai/gpt-4o", "openai/o3"]
+  );
 });
 
-test("OpenAI filters non-chat IDs, deduplicates and keeps errors free of the key", async (t) => {
-  t.mock.method(globalThis, "fetch", async (url, { headers, redirect }) => {
-    assert.equal(redirect, "error");
-    if (headers.Authorization === "Bearer invalid") return new Response("invalid", { status: 401 });
-    assert.equal(headers.Authorization, "Bearer test");
-    return Response.json({
-      data: ["gpt-4o", "gpt-4o", "gpt-image-1", "text-embedding-3-small", "o3"].map((id) => ({
-        id,
-      })),
-    });
-  });
-  assert.deepEqual(await discover_models("openai", "test", signal), ["openai/gpt-4o", "openai/o3"]);
-  await assert.rejects(discover_models("openai", "invalid", signal), /Check your API key/);
+test("all chats use the virtual key; legacy and unsupported account routes are unavailable", async () => {
+  const gateway = new Gateway("unused");
+  gateway.state = "ready";
+  gateway.router_key = "virtual";
+  const calls = [];
+  gateway.request = async (route, body, key) => calls.push([route, body.model, key]);
+  for (const model of [
+    "chatgpt/gpt-6-sol",
+    "openai/gpt-4o",
+    "anthropic/claude-a",
+    "gemini/gemini-flash",
+  ]) {
+    await gateway.invoke("chat", { model, messages: [] });
+    assert.deepEqual(calls.at(-1), ["/v1/chat/completions", model, "virtual"]);
+  }
+  for (const id of ["gemini", "anthropic"])
+    await assert.rejects(gateway.invoke("connectAccount", id), /API key/);
+  await assert.rejects(
+    gateway.invoke("addModel", { name: "alias", model: "chatgpt/test" }),
+    /ChatGPT/
+  );
+  await assert.rejects(gateway.invoke("chat", { model: "account/openai/old" }), /Reconnect/);
+  assert.equal(calls.length, 4);
+});
+
+test("cancelled device code and failed registration preserve the existing ChatGPT session", async (t) => {
+  const gateway = new Gateway("unused");
+  gateway.state = "ready";
+  gateway.token_dir = await mkdtemp(path.join(tmpdir(), "hush-login-"));
+  t.after(() => rm(gateway.token_dir, { recursive: true, force: true }));
+  const auth = path.join(gateway.token_dir, "auth.json");
+  const pending = path.join(gateway.token_dir, "pending.json");
+  await writeFile(auth, "previous");
+  gateway.discover = async (request, signal, on_code) => {
+    assert.equal(request.provider, "chatgpt");
+    await writeFile(pending, "replacement");
+    on_code("TEST-CODE");
+    signal.throwIfAborted();
+    return ["chatgpt/test"];
+  };
+  await assert.rejects(
+    gateway.invoke("connectAccount", "openai", (code) => {
+      assert.equal(code, "TEST-CODE");
+      void gateway.invoke("stop");
+    }),
+    /aborted/
+  );
+  assert.equal(await readFile(auth, "utf8"), "previous");
+  gateway.deployments = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(
+    gateway.invoke("connectAccount", "openai", () => {}),
+    /offline/
+  );
+  assert.equal(await readFile(auth, "utf8"), "previous");
+  await assert.rejects(readFile(pending), { code: "ENOENT" });
 });
