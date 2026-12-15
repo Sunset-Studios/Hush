@@ -18,7 +18,11 @@ const paths = {
     "M6 8v8M6 13C6 10 18 15 18 9M6 2a3 3 0 1 0 .01 0M6 16a3 3 0 1 0 .01 0M18 3a3 3 0 1 0 .01 0",
   down: "M5 9l7 7 7-7",
   history: "M2 5v5h5M2 10a10 10 0 1 1 2 8M12 6v6l4 3",
-  more: "M4 12h.1M12 12h.1M20 12h.1",
+  archive: "M3 4h18v4H3ZM5 8v12h14V8M10 12h4",
+  popout: "M10 5H5Q3 5 3 7V19Q3 21 5 21H17Q19 21 19 19V14M11 13L21 3M14 3H21V10",
+  reply: "M10 5 3 12l7 7v-4q8 0 11 5Q21 9 10 9Z",
+  gear: "M10 2h4l.6 2.5 1.7.7 2.2-1.3 2.6 2.6-1.3 2.2.7 1.7L23 11v3l-2.5.6-.7 1.7 1.3 2.2-2.6 2.6-2.2-1.3-1.7.7L14 23h-4l-.6-2.5-1.7-.7-2.2 1.3-2.6-2.6 1.3-2.2-.7-1.7L1 14v-3l2.5-.6.7-1.7-1.3-2.2 2.6-2.6 2.2 1.3 1.7-.7ZM16 12.5a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z",
+  chart: "M3 3v18h18M8 16v-5M13 16V5M18 16V8",
   attach: "M20 11 11 20A6 6 0 0 1 2.5 11.5L12 2a4 4 0 0 1 5.7 5.7L8.5 17a2 2 0 0 1-2.8-2.8L14 6",
   add: "M5 12h14M12 5v14",
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
@@ -211,6 +215,7 @@ export function create_widgets(draw) {
                 : "#ffffff12";
     }
     if (hit.clicked) clicked = action;
+    return hit.hovered;
   }
 
   function icon(name, x, y, size = 24, color = white, weight = 1.85) {

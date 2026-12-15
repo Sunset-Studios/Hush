@@ -23,7 +23,7 @@
     "test:tray": "node --test tools/tests/tray_bounds.test.js",
     "test:smoke": "node --test tools/tests/allocator.test.js tools/tests/smoke.test.js tools/tests/runtime_diagnostics.test.js tools/tests/smoke_catalog.test.js tools/tests/smoke_lifecycle.test.js tools/tests/renderer_bindings.test.js",
     "test:smoke:electron": "node --test tools/tests/smoke_electron.test.js",
-    "test:gateway": "node --test tools/tests/gateway_agent.test.js tools/tests/gateway_providers.test.js tools/tests/gateway.integration.js",
+    "test:gateway": "node --test tools/tests/gateway_agent.test.js tools/tests/gateway_git.test.js tools/tests/gateway_providers.test.js tools/tests/gateway_usage.test.js tools/tests/gateway.integration.js",
     "smoke:app": "node tools/smoke.js --catalog app/smoke.config.js"
   },
   "keywords": [
@@ -40,7 +40,8 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
     "@h00w/basis-universal-transcoder": "^2.1.0",
-    "gl-matrix": "^3.4.3"
+    "gl-matrix": "^3.4.3",
+    "markdown-it": "^14.3.4"
   },
   "devDependencies": {
     "@wasm-fmt/wgslfmt": "^0.1.0",
@@ -89,7 +90,7 @@
       "desktop/icons/robotTemplate.png",
       "desktop/main.js",
       "desktop/gateway*.js",
-      "desktop/gateway_providers.py",
+      "desktop/gateway*.py",
       "desktop/gateway_preload.cjs",
       "desktop/requirements.txt",
       "desktop/protocol.js",

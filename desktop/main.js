@@ -1,8 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
 import path from "node:path";
 import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { current_branch, local_branches, remote_branches, switch_branch } from "./gateway_git.js";
 import { tray_config } from "./config.js";
 import { serve_asset } from "./protocol.js";
 import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
@@ -47,20 +46,9 @@ async function describe_workspace(paths) {
   const workspace = paths[0];
   if (!workspace || !(await project_available(workspace)))
     return { name: "Projects", branch: "", projects: folders, path: null };
-  let branch = "";
-  try {
-    const result = await promisify(execFile)("git", ["branch", "--show-current"], {
-      cwd: workspace,
-      timeout: 3000,
-      windowsHide: true,
-    });
-    branch = result.stdout.trim();
-  } catch (error) {
-    if (error.code !== 128 && error.code !== "ENOENT") throw error;
-  }
   return {
     name: folders[0].name,
-    branch,
+    branch: await current_branch(workspace),
     projects: folders,
     path: workspace,
   };
@@ -118,16 +106,70 @@ async function open_attachment(parent) {
   }
 }
 
+const session_windows = new Map();
+
+async function open_session(snapshot) {
+  const url = new URL(app_url);
+  url.searchParams.set("tray", "1");
+  url.searchParams.set("session", "1");
+  const panel = create_app_window(url.href, {
+    width: 820,
+    height: 740,
+    minWidth: 400,
+    minHeight: 300,
+    frame: false,
+    backgroundColor: "#191f29",
+    autoHideMenuBar: true,
+    show: false,
+  });
+  const contents = panel.webContents;
+  session_windows.set(contents, snapshot);
+  panel.once("closed", () => session_windows.delete(contents));
+  try {
+    await panel.loadURL(url.href);
+    panel.show();
+  } catch (error) {
+    if (!panel.isDestroyed()) panel.destroy();
+    throw error;
+  }
+}
+
 function start_gateway() {
   gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
+  let switching_branch = false;
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
       throw new Error("Invalid Hush caller");
     }
+    if (session_windows.has(event.sender)) {
+      if (action === "readSession") return session_windows.get(event.sender);
+      throw new Error("Session windows are read-only.");
+    }
+    if (action === "openSession") return open_session(input);
     if (action === "workspace") {
       projects ??= await load_projects();
       return describe_workspace(projects);
+    }
+    if (
+      switching_branch &&
+      ["agent", "selectProject", "openFolder", "switchBranch"].includes(action)
+    )
+      throw new Error("Branch switch in progress.");
+    if (action === "branches" || action === "switchBranch") {
+      const project = projects?.[0];
+      if (!project || input.project !== project)
+        throw new Error("Select an available project first.");
+      if (action === "branches" && input.remote) return remote_branches(project);
+      if (action === "branches")
+        return { branch: await current_branch(project), branches: await local_branches(project) };
+      if (gateway.chat_controller) throw new Error("Wait for the active request to finish.");
+      switching_branch = true;
+      try {
+        return await switch_branch(project, input.branch, input.remote);
+      } finally {
+        switching_branch = false;
+      }
     }
     if (action === "selectProject") {
       if (!projects?.includes(input)) throw new Error("Unknown project.");

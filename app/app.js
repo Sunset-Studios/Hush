@@ -2,6 +2,10 @@ import { get_smoke_runtime } from "../tools/smoke/runtime.js";
 import { mount_hush } from "./hush.js";
 
 async function main() {
+  if (new URLSearchParams(location.search).has("session")) {
+    const { mount_session } = await import("./session.js");
+    return mount_session();
+  }
   const runtime = get_smoke_runtime();
   const { redraw, ready, prompt } = mount_hush();
   await ready;

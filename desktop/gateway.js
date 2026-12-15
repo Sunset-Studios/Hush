@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { postgres_binary, prepare_runtime } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
+import { price_usage } from "./gateway_usage.js";
 import { Agent } from "./gateway_agent.js";
 
 const run = promisify(execFile);
@@ -199,6 +200,7 @@ export class Gateway {
     this.state = "starting LiteLLM";
     const proxy_port = await free_port();
     this.url = `http://${host}:${proxy_port}`;
+    this.database_url = `postgresql://hush:${this.keys.password}@${host}:${port}/postgres`;
     this.proxy = this.launch(
       "LiteLLM",
       python,
@@ -218,7 +220,7 @@ export class Gateway {
         CHATGPT_API_BASE: undefined,
         OPENAI_CHATGPT_API_BASE: undefined,
         PATH: `${path.dirname(python)}${path.delimiter}${process.env.PATH}`,
-        DATABASE_URL: `postgresql://hush:${this.keys.password}@${host}:${port}/postgres`,
+        DATABASE_URL: this.database_url,
         LITELLM_MASTER_KEY: this.keys.master,
         LITELLM_SALT_KEY: this.keys.salt,
         STORE_MODEL_IN_DB: "True",
@@ -264,6 +266,31 @@ export class Gateway {
     if (!response.ok)
       throw new Error(`LiteLLM ${route}: HTTP ${response.status} ${response.statusText}`);
     return response.json();
+  }
+
+  async model_usage() {
+    const script = await readFile(new URL("./gateway_usage.py", import.meta.url), "utf8");
+    const { stdout } = await run(this.python, ["-I", "-c", script], {
+      env: { ...process.env, DATABASE_URL: this.database_url },
+      signal: this.controller.signal,
+      timeout: 15000,
+      windowsHide: true,
+    });
+    const rows = JSON.parse(stdout);
+    if (!rows.length) return [];
+    let prices = {};
+    try {
+      prices = await this.request(
+        "/public/litellm_model_cost_map?catalog_only=true",
+        undefined,
+        this.router_key,
+        5000
+      );
+    } catch (error) {
+      this.controller.signal.throwIfAborted();
+      console.warn("Hush: API estimates unavailable:", error.message);
+    }
+    return price_usage(rows, prices);
   }
 
   async deployments() {
@@ -431,7 +458,7 @@ export class Gateway {
       case "registerProvider":
         return this.register_provider(input);
       case "spend":
-        return this.request("/global/spend/models?limit=1000", undefined, this.keys.master);
+        return this.model_usage();
       case "addModel": {
         const { name, model, apiKey, apiBase } = input;
         if (!name || !model) throw new Error("Model name and provider/model required");

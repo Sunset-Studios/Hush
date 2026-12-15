@@ -1,3 +1,4 @@
+import { format_step } from "./transcript.js";
 import { create_widgets, mint, muted, white, ink, line, inset, surface } from "./widgets.js";
 
 export function mount_hush() {
@@ -22,6 +23,7 @@ export function mount_hush() {
   const session_scroll = { offset: 0 };
   let workspace = { name: "Projects", branch: "", projects: [], path: null };
   let choosing_project = false;
+  let branch_list = null;
   let status = api ? "starting" : "Desktop required";
   let view = "compose",
     menu = "",
@@ -32,7 +34,7 @@ export function mount_hush() {
     provider = "",
     query = "",
     model = localStorage.getItem("hush.model") || "",
-    spend = [],
+    spend = null,
     messages = [],
     attachment = null;
   let history = [];
@@ -40,8 +42,6 @@ export function mount_hush() {
   let session = null;
   let steps = [];
   let live_log = "";
-  let transcript = "";
-  let show_session = false;
   const history_key = () => `hush.sessions:${workspace.path || ""}`;
   const legacy = JSON.parse(localStorage.getItem("hush.history") || "[]");
   function load_history() {
@@ -61,10 +61,7 @@ export function mount_hush() {
     if (view !== "running") return;
     if (state === "running" || steps.at(-1)?.state !== "running") steps.push({ label, state });
     else steps.at(-1).state = state;
-    live_log = steps
-      .map((step) => `${step.state} · ${step.label}`)
-      .reverse()
-      .join("\n");
+    live_log = steps.map(format_step).reverse().join("\n");
     redraw();
   });
   api?.onDeviceCode((code) => {
@@ -103,6 +100,7 @@ export function mount_hush() {
       status = result.state;
       if (status === "ready") {
         if (notice.startsWith("Gateway:")) notice = "";
+        if (spend) load_spend(spend);
         await refresh_models();
       } else if (status === "failed") throw new Error(result.error);
       else setTimeout(connect, 800);
@@ -128,7 +126,12 @@ export function mount_hush() {
   function open(next = "", models_updated = false) {
     if (menu === "account" && saving) api.stop().catch(report);
     if (["add", "connect"].includes(menu)) set_value("key", "");
+    spend =
+      next === "spend"
+        ? { from_settings: menu === "settings", offset: 0, rows: null, total: null }
+        : null;
     menu = next;
+    if (next !== "branches") branch_list = null;
     page = 0;
     notice = "";
     if (status !== "failed") error = "";
@@ -143,25 +146,49 @@ export function mount_hush() {
     } else if (next === "connect") focus("key");
     else if (next === "add") focus("alias");
     else if (!next) focus("prompt");
-    if (next === "spend" && status === "ready") {
-      api
-        .spend()
-        .then((data) => {
-          spend = data;
-          redraw();
-        })
-        .catch(report);
-    }
+    if (spend && status === "ready") load_spend(spend);
     redraw();
   }
-  function reset() {
+
+  async function load_spend(panel) {
+    try {
+      const rows = await api.spend();
+      if (panel !== spend) return;
+      const total = {
+        total_spend: 0,
+        api_estimate: 0,
+        requests: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        priced: 0,
+      };
+      for (const row of rows) {
+        total.total_spend += row.total_spend;
+        total.requests += row.requests;
+        total.input_tokens += row.input_tokens;
+        total.output_tokens += row.output_tokens;
+        if (row.api_estimate !== null) {
+          total.api_estimate += row.api_estimate;
+          total.priced++;
+        }
+      }
+      panel.total = total;
+      panel.rows = rows;
+      redraw();
+    } catch (reason) {
+      if (panel === spend) report(reason);
+    }
+  }
+
+  function clear_session() {
     messages = [];
     session = null;
-    show_session = false;
-    transcript = "";
+    view = "compose";
+  }
+  function reset() {
+    clear_session();
     clear_attachment();
     error = "";
-    view = "compose";
     set_value("prompt", "");
     open();
   }
@@ -189,6 +216,57 @@ export function mount_hush() {
       redraw();
     }
   }
+  async function show_branches() {
+    const list = { offset: 0, entries: [], loading: true };
+    branch_list = list;
+    open("branches");
+    try {
+      const result = await api.branches(workspace.path);
+      if (branch_list !== list) return;
+      workspace = { ...workspace, branch: result.branch };
+      list.entries = result.branches.map((name) => ({ name, remote: null, label: name }));
+      notice = "Checking remotes…";
+      redraw();
+      const groups = await api.branches(workspace.path, true);
+      if (branch_list !== list) return;
+      list.loading = false;
+      const unavailable = [];
+      for (const { remote, names, cached } of groups) {
+        if (cached) unavailable.push(remote);
+        for (const name of names) list.entries.push({ name, remote, label: `${remote}/${name}` });
+      }
+      if (!choosing_project)
+        notice = unavailable.length ? `Cached refs only: ${unavailable.join(", ")}` : "";
+      redraw();
+    } catch (reason) {
+      if (branch_list === list) {
+        list.loading = false;
+        if (!choosing_project) notice = "";
+        report(reason);
+      }
+    }
+  }
+
+  async function select_branch({ name, remote, label }) {
+    if (choosing_project || view === "running") return;
+    if (!remote && name === workspace.branch) return open();
+    choosing_project = true;
+    error = "";
+    notice = `Switching to ${label}…`;
+    redraw();
+    try {
+      const selected = await api.switchBranch(workspace.path, name, remote);
+      workspace = { ...workspace, branch: selected };
+      if (menu === "branches") open();
+    } catch (reason) {
+      notice = "";
+      report(reason);
+    } finally {
+      choosing_project = false;
+      redraw();
+    }
+  }
+
   function desktop_required() {
     notice = "Open Hush with npm run devtop to use the local gateway.";
     redraw();
@@ -348,20 +426,6 @@ export function mount_hush() {
       redraw();
     }
   }
-  function display_session() {
-    show_session = false;
-    transcript = session.turns
-      .map((turn) =>
-        [
-          `You: ${turn.text}`,
-          ...turn.steps.map((step) => `${step.state} · ${step.label}`),
-          `Hush: ${turn.reply}`,
-        ].join("\n")
-      )
-      .join("\n\n");
-    view = "result";
-  }
-
   function save_turn(text, reply, result) {
     session ??= { id: crypto.randomUUID(), turns: [] };
     session.model = active_model;
@@ -374,7 +438,7 @@ export function mount_hush() {
       interrupted: !result,
     });
     other_sessions = [];
-    display_session();
+    view = "result";
     history = [session, ...history.filter((item) => item.id !== session.id)].slice(0, 30);
     session_scroll.offset = 0;
     try {
@@ -384,10 +448,22 @@ export function mount_hush() {
     }
   }
 
-  function resume(entry) {
+  function archive(entry) {
+    const remaining = history.filter((item) => item !== entry);
+    try {
+      localStorage.setItem(history_key(), JSON.stringify(remaining));
+    } catch {
+      notice = "Session could not be archived on this device.";
+      return;
+    }
+    history = remaining;
+    if (entry === session) clear_session();
+    open();
+  }
+
+  function resume(entry, destination = "session") {
     if (entry === session) {
-      show_session = false;
-      open("session");
+      open(destination);
       return;
     }
     messages = [];
@@ -399,8 +475,8 @@ export function mount_hush() {
         { role: "assistant", content: turn.reply }
       );
     }
-    display_session();
-    open("session");
+    view = "result";
+    open(destination);
   }
 
   async function run() {
@@ -462,7 +538,7 @@ export function mount_hush() {
       const stopped = /abort/i.test(reason.message);
       if (steps.length) {
         if (steps.at(-1).state === "running") steps.at(-1).state = "interrupted";
-        const reply = `${stopped ? "Stopped" : reason.message}. Changes may remain. Check the session log before continuing.\nLast action: ${steps.at(-1).label}`;
+        const reply = `${stopped ? "Stopped" : reason.message}. Changes may remain. Open the full session before continuing.\nLast action: ${steps.at(-1).label}`;
         messages = [...pending, { role: "assistant", content: reply }];
         clear_attachment();
         save_turn(text, reply);
@@ -496,22 +572,49 @@ export function mount_hush() {
     if (!small) label("Hush", 45, 25, 16, white, 650);
     const start = small ? 49 : 99;
     box(start, 17, 1, 16, line, null, 0);
-    const max_name = Math.max(0, Math.min(140, w - start - 130));
+    const interactive = view !== "running" && !choosing_project;
+    const right = interactive ? w - 36 : w;
+    const max_name = Math.max(0, Math.min(140, right - start - (workspace.branch ? 222 : 130)));
     const title = workspace.name;
     const width = label(title, start + 37, 25, 13, white, 500, max_name);
     const expanded = menu === "projects";
-    if (view !== "running" && !choosing_project)
-      button("Projects", start + 8, 8, width + 63, 34, () => open(expanded ? "" : "projects"));
+    if (interactive)
+      button("Projects", start + 8, 8, width + 60, 34, () => open(expanded ? "" : "projects"));
     icon("folder", start + 21, 25, 16, muted);
     icon(expanded ? "up" : "down", start + width + 50, 25, 13, expanded ? mint : muted);
-    const branch = start + width + 78;
-    if (workspace.branch && branch + 68 < w - 54) {
-      icon("branch", branch, 25, 15, muted);
-      label(workspace.branch, branch + 14, 25, 12, muted, 400, w - branch - 70, true);
+    const branch = start + width + 80;
+    if (workspace.branch && branch + 40 < right - 54) {
+      const showing = menu === "branches";
+      const color = showing ? mint : muted;
+      icon("branch", branch, 25, 15, color);
+      const size = label(
+        workspace.branch,
+        branch + 14,
+        25,
+        12,
+        color,
+        400,
+        right - branch - 90,
+        true
+      );
+      if (interactive) {
+        button("Branches", branch - 12, 8, size + 52, 34, showing ? () => open() : show_branches);
+        icon(showing ? "up" : "down", branch + size + 27, 25, 13, color);
+      }
     }
-    if (view !== "running" && !choosing_project) {
-      button("More options", w - 43, 8, 34, 34, () => open("options"));
-      icon("more", w - 26, 25, 18, muted, 4);
+    if (interactive) {
+      button(
+        "Model usage",
+        right - 43,
+        8,
+        34,
+        34,
+        () => open(spend ? "" : "spend"),
+        spend ? "#2c3846" : null
+      );
+      icon("chart", right - 26, 25, 19, spend ? "#91baff" : muted);
+      button("Settings", w - 43, 8, 34, 34, () => open("settings"));
+      icon("gear", w - 26, 25, 19, muted);
     }
   }
 
@@ -530,6 +633,9 @@ export function mount_hush() {
       label("No sessions yet", 0, top + (height + 32) / 2, 14, muted, 450, w, false, "center");
       return;
     }
+    let tooltip = "";
+    let tooltip_y = 0;
+    const actions_x = w - (busy ? 18 : 82);
     scroll_list(
       session_scroll,
       top + 40,
@@ -547,20 +653,27 @@ export function mount_hush() {
         const selected = entry === session;
         const title = entry.turns[0].text;
         const count = entry.turns.length;
-        if (!busy)
-          button(
-            title,
-            12,
-            start,
-            w - 30,
-            visible,
-            () => resume(entry),
-            selected ? "#203933" : null
+        if (!busy) {
+          const fill = selected ? "#203933" : null;
+          button(title, 12, start, actions_x - 12, visible, () => resume(entry), fill);
+          const follow = button("Follow Up", actions_x, start, 32, visible, () =>
+            resume(entry, "")
           );
-        label(title, 25, y + 18, 14, selected ? mint : white, 500, w - 133);
+          const remove = button("Archive", actions_x + 32, start, 32, visible, () =>
+            archive(entry)
+          );
+          const center_y = top + 40 + y + 18;
+          icon("reply", actions_x + 16, center_y, 17, follow ? mint : muted);
+          icon("archive", actions_x + 48, center_y, 17, remove ? white : muted);
+          if (follow || remove) {
+            tooltip = follow ? "Follow Up" : "Archive";
+            tooltip_y = top + 40 + start - 30;
+          }
+        }
+        label(title, 25, y + 18, 14, selected ? mint : white, 500, actions_x - 115);
         label(
           count === 1 ? "1 turn" : `${count} turns`,
-          w - 100,
+          actions_x - 82,
           y + 18,
           12,
           selected ? mint : muted,
@@ -571,6 +684,56 @@ export function mount_hush() {
         );
       }
     );
+    if (tooltip) {
+      box(w - 104, tooltip_y, 86, 26, surface, line, 6);
+      label(tooltip, w - 104, tooltip_y + 13, 12, white, 500, 86, false, "center");
+    }
+  }
+
+  function draw_branches(w, h) {
+    header(w);
+    const { entries, loading } = branch_list;
+    const bottom = h - (notice || error ? 36 : 10);
+    box(10, 46, w - 20, bottom - 46, surface, line, 11);
+    if (!entries.length) {
+      label(
+        loading ? "Loading branches…" : "No branches found",
+        0,
+        (bottom + 46) / 2,
+        14,
+        muted,
+        450,
+        w,
+        false,
+        "center"
+      );
+      return;
+    }
+    scroll_list(branch_list, 51, bottom - 56, entries.length, 34, (index, y, start, visible) => {
+      const entry = entries[index];
+      const selected = !entry.remote && entry.name === workspace.branch;
+      button(
+        entry.label,
+        16,
+        start,
+        w - 36,
+        visible,
+        () => select_branch(entry),
+        selected ? "#203933" : null
+      );
+      label(
+        entry.label,
+        29,
+        y + 17,
+        13,
+        selected ? mint : white,
+        500,
+        entry.remote ? w - 118 : w - 84,
+        true
+      );
+      if (entry.remote) label("Remote", w - 78, y + 17, 11, muted, 500);
+      if (selected) label("✓", w - 46, y + 17, 15, mint, 600);
+    });
   }
 
   function draw_projects(w, h) {
@@ -684,7 +847,7 @@ export function mount_hush() {
     const title = session?.turns[0].text || submitted;
     button("Back to sessions", 10, 9, 34, 34, () => open());
     icon("back", 27, 26, 17, muted);
-    label(title, 51, 26, 16, white, 600, w - 74);
+    label(title, 51, 26, 16, white, 600, w - (busy ? 74 : 106));
     box(14, 51, w - 28, 1, line, null, 0);
     const bottom = h - 57;
     if (busy) {
@@ -743,49 +906,37 @@ export function mount_hush() {
       redraw();
       return;
     }
-    const summary_height = Math.min(92, Math.max(44, h - 256));
-    let divider = 51;
-    if (turn.summary) {
-      label("Summary", 20, 74, 13, mint, 600);
-      const summary = field("summary", "", 20, 92, w - 40, summary_height, 15, "multiline", true);
-      if (summary.value !== turn.summary) set_value("summary", turn.summary);
-      divider = 103 + summary_height;
-      box(14, divider, w - 28, 1, line, null, 0);
-    } else if (turn.interrupted || turn.summary_error) {
-      const reason = turn.interrupted
-        ? "Interrupted"
-        : `Summary unavailable: ${turn.summary_error}`;
-      label(reason, 20, 74, 13, "#ffada6", 500, w - 40);
-      divider = 92;
-    }
-    label(show_session ? "Session log" : "Latest response", 20, divider + 21, 13, muted, 550);
-    button("Toggle session log", w - 128, divider + 5, 114, 32, () => {
-      show_session = !show_session;
+    label("Summary", 20, 74, 13, mint, 600);
+    const popout = button("Open full session", w - 46, 9, 34, 34, () => {
+      if (!api) return report(new Error("Open Hush on desktop to view the full session."));
+      error = "";
+      api.openSession(session).catch(report);
     });
-    label(
-      show_session ? "Latest reply" : "Session log",
-      w - 128,
-      divider + 21,
-      13,
-      mint,
-      500,
-      105,
-      false,
-      "right"
-    );
-    const text = show_session ? transcript : turn.reply;
-    const output = field(
-      "answer",
+    icon("popout", w - 29, 26, 18, popout ? white : mint);
+    if (popout) {
+      box(w - 186, 13, 134, 26, surface, line, 6);
+      label("Open full session", w - 186, 26, 12, white, 500, 134, false, "center");
+    }
+    const summary = field(
+      "summary",
       "",
       20,
-      divider + 42,
+      92,
       w - 40,
-      bottom - divider - 46,
-      14,
+      bottom - (error ? 132 : 104),
+      15,
       "multiline",
       true
     );
-    if (output.value !== text) set_value("answer", text);
+    const text =
+      turn.summary ||
+      (turn.interrupted
+        ? "Session interrupted."
+        : turn.summary_error
+          ? `Summary unavailable: ${turn.summary_error}`
+          : "No summary available.");
+    if (summary.value !== text) set_value("summary", text);
+    if (error) label(error, 20, bottom - 20, 13, "#ffada6", 500, w - 40);
     box(14, bottom, w - 28, 1, line, null, 0);
     const count = session.turns.length;
     icon("layers", 28, h - 28, 16, muted);
@@ -804,42 +955,196 @@ export function mount_hush() {
     button("Follow up", w - 119, h - 45, 105, 34, () => open(), mint, null, 9);
     label("Follow up", w - 119, h - 28, 13, ink, 650, 105, false, "center");
   }
-  function items() {
-    switch (menu) {
-      case "options": {
-        const options = [
-          ["Models", () => open("models")],
-          ["Model spending", () => open("spend")],
-          [
-            workspace.path ? "Clear project history" : "Clear local history",
-            () => {
-              history = [];
-              localStorage.removeItem(history_key());
-              reset();
-            },
-          ],
-        ];
-        if (legacy.length) options.splice(2, 0, ["Earlier unassigned chats", () => open("legacy")]);
-        return options;
-      }
-      case "legacy":
-        return [
-          [
-            "Clear earlier chats",
-            () => {
-              localStorage.removeItem("hush.history");
-              legacy.length = 0;
-              open("options");
-            },
-          ],
-          ...legacy.map(({ text, reply, model }) => [
-            text,
-            () => resume({ id: crypto.randomUUID(), model, turns: [{ text, reply, steps: [] }] }),
-          ]),
-        ];
-      case "spend":
-        return spend.map((row) => [`${row.model}     $${Number(row.total_spend).toFixed(5)}`]);
+  const settings = [
+    ["models", "Models", "Choose a model or connect a provider", "layers", mint],
+    [
+      "spend",
+      "Model usage",
+      "Costs, tokens and requests over the last 30 days",
+      "chart",
+      "#91baff",
+    ],
+    [
+      "legacy",
+      "Earlier unassigned chats",
+      "Revisit chats saved outside a project",
+      "history",
+      "#ffad8c",
+    ],
+  ];
+
+  function draw_settings(w, h) {
+    menu_header(w, "Settings");
+    const online = status === "ready";
+    const badge_width = online ? 82 : 144;
+    const badge_x = w - 54 - badge_width;
+    const color = online ? mint : status === "failed" ? "#ffada6" : muted;
+    box(badge_x, 15, badge_width, 24, online ? "#203933" : surface, null, 12);
+    box(badge_x + 11, 24, 6, 6, color, null, 3);
+    label(online ? "Ready" : status, badge_x + 24, 27, 12, color, 550, badge_width - 30);
+
+    const count = legacy.length ? settings.length : settings.length - 1;
+    const row = Math.min(86, Math.floor((h - 80 - (error ? 26 : 0)) / count));
+    box(14, 66, w - 28, row * count, inset, line, 12);
+    for (let i = 0; i < count; i++) {
+      const [target, title, description, symbol, accent] = settings[i];
+      const y = 66 + i * row;
+      const center = y + row / 2;
+      if (i) box(77, y, w - 109, 1, line, null, 0);
+      const hovered = button(title, 16, y + 2, w - 32, row - 4, () => open(target), null, null, 10);
+      box(29, center - 18, 36, 36, accent + "18", null, 10);
+      icon(symbol, 47, center, 20, accent);
+      label(title, 78, center - 10, 15, white, 600, w - 136);
+      label(description, 78, center + 11, 13, muted, 450, w - 136);
+      icon("next", w - 36, center, 15, hovered ? accent : muted);
     }
+  }
+
+  const dollars = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 5,
+  });
+
+  const counts = new Intl.NumberFormat("en-US");
+  const compact_counts = new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 2,
+  });
+
+  function usage_counts(usage, w, y, summary) {
+    const width = (w - 52) / 3;
+    const format = w < 440 ? compact_counts : counts;
+    const full = summary && w >= 440;
+    const color = summary ? white : muted;
+    const weight = summary ? 550 : 450;
+    label(
+      `${format.format(usage.requests)} ${usage.requests === 1 ? "request" : "requests"}`,
+      26,
+      y,
+      12,
+      color,
+      weight,
+      width
+    );
+    label(
+      `${format.format(usage.input_tokens)} ${full ? "input tokens" : "in"}`,
+      26 + width,
+      y,
+      12,
+      color,
+      weight,
+      width,
+      false,
+      "center"
+    );
+    label(
+      `${format.format(usage.output_tokens)} ${full ? "output tokens" : "out"}`,
+      26 + width * 2,
+      y,
+      12,
+      color,
+      weight,
+      width,
+      false,
+      "right"
+    );
+  }
+
+  function draw_spend(w, h) {
+    const { from_settings, rows, total } = spend;
+    if (from_settings) menu_header(w, "Model usage", "settings");
+    else header(w);
+
+    label("Usage totals · USD", 22, 72, 14, white, 600);
+    label("Last 30 days", w - 148, 72, 12, muted, 500, 126, false, "right");
+    if (!rows?.length) {
+      let message = "Loading usage…";
+      if (error || status === "failed") message = "Usage unavailable";
+      else if (!api) message = "Open Hush on desktop to see usage.";
+      else if (rows) message = "No requests recorded in the last 30 days";
+      label(message, 16, (h + 84) / 2, 14, muted, 450, w - 32, false, "center");
+      return;
+    }
+
+    const blue = "#91baff";
+    const half = w / 2;
+    const partial = total.priced > 0 && total.priced < rows.length;
+    box(14, 90, w - 28, 107, inset, line, 12);
+    box(half, 102, 1, 47, line, null, 0);
+    label("Reported API spend", 26, 110, 12, muted, 500, half - 34);
+    label(
+      partial ? "API estimate · partial" : "API equivalent (est.)",
+      half + 14,
+      110,
+      12,
+      muted,
+      500,
+      half - 36
+    );
+    label(dollars.format(total.total_spend), 26, 136, 20, white, 650, half - 34);
+    label(
+      total.priced ? dollars.format(total.api_estimate) : "Unavailable",
+      half + 14,
+      136,
+      20,
+      blue,
+      650,
+      half - 36
+    );
+    box(26, 160, w - 52, 1, line, null, 0);
+    usage_counts(total, w, 178, true);
+
+    const column = Math.min(106, w * 0.24);
+    const cost_x = w - 26 - column * 2;
+    label("Model · token usage", 26, 218, 12, muted, 550, cost_x - 32);
+    label("Spend", cost_x, 218, 12, muted, 550, column, false, "right");
+    label("API est.", cost_x + column, 218, 12, blue, 550, column, false, "right");
+    scroll_list(spend, 232, h - 240, rows.length, 60, (index, y) => {
+      const row = rows[index];
+      box(24, y, w - 48, 1, line, null, 0);
+      label(display_model(row.model || "Unknown model"), 26, y + 17, 14, white, 550, cost_x - 30);
+      label(
+        dollars.format(row.total_spend),
+        cost_x,
+        y + 17,
+        13,
+        white,
+        500,
+        column,
+        false,
+        "right"
+      );
+      label(
+        row.api_estimate === null ? "—" : dollars.format(row.api_estimate),
+        cost_x + column,
+        y + 17,
+        13,
+        blue,
+        500,
+        column,
+        false,
+        "right"
+      );
+      usage_counts(row, w, y + 40, false);
+    });
+  }
+
+  function legacy_items() {
+    return [
+      [
+        "Clear earlier chats",
+        () => {
+          localStorage.removeItem("hush.history");
+          legacy.length = 0;
+          open("settings");
+        },
+      ],
+      ...legacy.map(({ text, reply, model }) => [
+        text,
+        () => resume({ id: crypto.randomUUID(), model, turns: [{ text, reply, steps: [] }] }),
+      ]),
+    ];
   }
   function close_menu(w) {
     button("Close", w - 44, 10, 34, 34, () => open());
@@ -962,7 +1267,10 @@ export function mount_hush() {
     });
   }
   function draw_menu(w, h) {
+    if (spend) return draw_spend(w, h);
+    if (menu === "settings") return draw_settings(w, h);
     if (menu === "session") return draw_session(w, h);
+    if (menu === "branches") return draw_branches(w, h);
     if (menu === "projects") return draw_projects(w, h);
     if (menu === "models") return draw_models(w, h);
     if (menu === "providers") return draw_providers(w, h);
@@ -1076,16 +1384,8 @@ export function mount_hush() {
       primary(w, h, saving ? "…" : "Save", save_model, "check");
       return;
     }
-    const list = items();
-    const title = {
-      legacy: "Earlier unassigned chats",
-      spend: "Model spending · Last 30 days",
-      options: "Options",
-    }[menu];
-    menu_header(w, title, menu === "options" ? "" : "options");
-    if (menu === "options")
-      label(status, w - 202, 27, 12, status === "ready" ? mint : muted, 500, 143, false, "right");
-    if (!list.length) label("No spending recorded", 20, 109, 14, muted);
+    const list = legacy_items();
+    menu_header(w, "Earlier unassigned chats", "settings");
     const pages = Math.ceil(list.length / 4);
     for (let i = 0; i < 4; i++) {
       const item = list[page * 4 + i];
@@ -1093,15 +1393,7 @@ export function mount_hush() {
       const row = pages > 1 || error ? 34 : 42;
       const y = 57 + i * row;
       if (item[1]) button(item[0], 11, y, w - 22, row, item[1]);
-      label(
-        item[0],
-        20,
-        y + row / 2,
-        14,
-        menu === "options" && i === list.length - 1 ? "#ffada6" : white,
-        450,
-        w - 64
-      );
+      label(item[0], 20, y + row / 2, 14, white, 450, w - 64);
       if (item[1]) icon("next", w - 27, y + row / 2, 14, muted);
     }
     if (pages > 1) {
@@ -1127,7 +1419,7 @@ export function mount_hush() {
     }
     if (menu !== "account" && menu !== "session" && (error || notice)) {
       const y = menu ? h - (menu === "connect" || menu === "add" ? 28 : 18) : panel_height - 78;
-      const width = w - (menu ? 145 : 56);
+      const width = w - (menu === "branches" ? 36 : menu ? 145 : 56);
       label(error || notice, menu ? 18 : 25, y, 13, error ? "#ffadab" : mint, 450, width);
     }
   }

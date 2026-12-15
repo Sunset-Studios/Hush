@@ -238,8 +238,14 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     await delay(1000);
     spend = await gateway.invoke("spend");
   }
+  const account = spend.find((row) => row.model === "chatgpt/gpt-6.1-sol");
+  assert.ok(account, JSON.stringify(spend));
+  assert.equal(account.requests, 1);
+  assert.equal(account.input_tokens, 10);
+  assert.equal(account.output_tokens, 5);
+  assert.equal(account.total_spend, 0);
   assert.ok(
-    spend.some((row) => row.model.includes("gpt-6.1-sol") && Number(row.total_spend) === 0),
+    spend.some((row) => row.model.includes("gpt-4o") && row.api_estimate > 0),
     JSON.stringify(spend)
   );
   assert.ok(

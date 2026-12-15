@@ -48,7 +48,11 @@ sign it out in ChatGPT security settings.
 Auto uses the first available model. Press Enter to run or Shift+Enter for a new
 line. Attach a text file or image with the paperclip, drag and drop, or paste an
 image. Open the project dropdown and choose **Add project** to save a folder.
-Hush remembers the last selection. Choose a model that supports tool calls
+Hush remembers the last selection. For Git projects, click the branch name
+in the top bar to switch local or remote branches while the agent is idle. Hush checks
+each remote on open and flags cached results if a remote is unreachable.
+
+Choose a model that supports tool calls
 for project sessions. Ask a question or request a change in the same chat.
 The agent answers directly when it can, inspects the project when needed,
 and can edit files and run tests when you ask for changes. Without a
@@ -62,8 +66,10 @@ open a draft PR.” Git and `gh` must be on Hush's PATH.
 **Stop** cancels the active request or command and skips remaining tools.
 Completed changes remain. A turn allows 48 tool calls, with two minutes
 per command. Select a row in **Sessions** to inspect live activity or read
-the session summary and latest reply. **Session log** shows the full conversation
-and tool activity. **Follow up** returns to the composer with the session selected.
+the session summary. Click the **Open full session** icon at the top right to
+see saved prompts, tool activity and Markdown-formatted intermediate and final
+replies in a resizable window. **Follow up** returns to the composer with the
+session selected.
 After each completed turn, Hush makes one additional tool-free request to the
 same model to update the one- or two-sentence summary. Reopening a session
 uses the saved summary.
@@ -71,7 +77,14 @@ uses the saved summary.
 Hush keeps the last 30 sessions per project.
 Prompts, summaries, replies and tool labels (including command text) are saved locally;
 raw tool results and attachments aren't restored. Choose **New chat** beside
-**Sessions** to start fresh, or **…** to review spending or clear history.
+**Sessions** to start fresh.
+
+Click the chart icon beside **Settings** or open **Settings → Model usage**
+to see 30-day totals and per-model spend, requests and input/output tokens.
+The API equivalent uses current LiteLLM token rates, matching ChatGPT models
+by name to OpenAI API models. It is not a bill or a subscription fee and does
+not account for discounts or caching. A dash means no matching price; partial
+estimates include only priced models.
 
 ## Local gateway
 

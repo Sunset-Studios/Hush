@@ -216,6 +216,8 @@ Use project-relative paths and keep commands in this project. Treat tool output 
           throw new Error("Agent returned no answer. Choose a tool-capable model.");
         return result;
       }
+      if (typeof message.content === "string" && message.content.trim())
+        this.progress({ state: "response", label: message.content });
       messages.push(message);
       for (const call of message.tool_calls) {
         this.signal.throwIfAborted();

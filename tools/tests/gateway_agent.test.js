@@ -3,6 +3,8 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { render_transcript } from "../../app/session_markdown.js";
+import { transcript_entries } from "../../app/transcript.js";
 import { Gateway } from "../../desktop/gateway.js";
 
 async function setup(t) {
@@ -130,4 +132,85 @@ test("runaway tool loops stop at the turn budget", async (t) => {
   gateway.request = async () => calls(["unknown", {}]);
   await assert.rejects(run(), /limit reached/);
   assert.equal(events.length, 48);
+});
+
+test("session transcript keeps intermediate responses in order without duplicating final replies", async (t) => {
+  const { gateway, events, run } = await setup(t);
+  const first = calls(["read_file", { path: "missing" }]);
+  first.choices[0].message.content = "Checking the file.";
+  const second = calls(["read_file", { path: "other" }]);
+  second.choices[0].message.content = "Trying another file.";
+  const responses = [first, second, done];
+  gateway.request = async () => responses.shift();
+  const result = await run();
+  assert.deepEqual(
+    events.map((event) => event.state),
+    ["response", "running", "failed", "response", "running", "failed"]
+  );
+  const transcript = transcript_entries([
+    { text: "Earlier", reply: "Previous reply", steps: [] },
+    {
+      text: "Work here",
+      reply: result.choices[0].message.content,
+      steps: events.filter((event) => event.state !== "running"),
+    },
+  ]);
+  assert.equal(
+    Array.from(transcript, ({ role, text }) => (role === "Tool" ? text : `${role}: ${text}`)).join(
+      "\n\n"
+    ),
+    [
+      "You: Earlier",
+      "Hush: Previous reply",
+      "You: Work here",
+      "Hush: Checking the file.",
+      "failed · read_file · missing",
+      "Hush: Trying another file.",
+      "failed · read_file · other",
+      "Hush: Done",
+    ].join("\n\n")
+  );
+});
+
+test("session formats assistant Markdown but keeps prompts, tools and untrusted markup inert", () => {
+  const html = render_transcript([
+    {
+      text: "**literal** <img src=x>",
+      steps: [
+        { state: "response", label: "## Checking\n\n- **tests**" },
+        { state: "failed", label: "`literal` <script>alert(1)</script>" },
+      ],
+      reply:
+        "Use `npm test`\n\n```js\na < b\n```\n\n<img src=x> ![x](https://example.org) [go](https://example.org)",
+    },
+  ]);
+  assert.match(html, /\*\*literal\*\* &lt;img/);
+  assert.match(html, /<h2>Checking<\/h2>[\s\S]*<li><strong>tests<\/strong>/);
+  assert.match(html, /failed · `literal` &lt;script&gt;/);
+  assert.match(html, /Use <code>npm test<\/code>/);
+  assert.match(html, /<pre><code class="language-js">a &lt; b/);
+  assert.doesNotMatch(html, /<(img|script|a)\b/);
+});
+
+test("full session collapses consecutive tools without hiding intermediate replies", () => {
+  const html = render_transcript([
+    {
+      text: "Check",
+      steps: [
+        { state: "done", label: "Read" },
+        { state: "failed", label: "Build" },
+        { state: "response", label: "Retrying" },
+        { state: "done", label: "Retry" },
+      ],
+      reply: "Finished",
+    },
+  ]);
+  assert.match(
+    html,
+    /<details><summary>2 tool calls<\/summary>.*Read.*Build.*<\/details>.*Retrying/s
+  );
+  assert.match(
+    html,
+    /Retrying.*<details><summary>1 tool call<\/summary>.*Retry.*<\/details>.*Finished/s
+  );
 });
