@@ -1,7 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
 import path from "node:path";
 import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { current_branch, local_branches, remote_branches, switch_branch } from "./gateway_git.js";
+import {
+  current_branch,
+  local_branches,
+  project_files,
+  remote_branches,
+  switch_branch,
+} from "./gateway_git.js";
 import { tray_config } from "./config.js";
 import { serve_asset } from "./protocol.js";
 import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
@@ -156,10 +162,11 @@ function start_gateway() {
       ["agent", "selectProject", "openFolder", "switchBranch"].includes(action)
     )
       throw new Error("Branch switch in progress.");
-    if (action === "branches" || action === "switchBranch") {
+    if (["branches", "switchBranch", "projectFiles"].includes(action)) {
       const project = projects?.[0];
       if (!project || input.project !== project)
         throw new Error("Select an available project first.");
+      if (action === "projectFiles") return project_files(project);
       if (action === "branches" && input.remote) return remote_branches(project);
       if (action === "branches")
         return { branch: await current_branch(project), branches: await local_branches(project) };

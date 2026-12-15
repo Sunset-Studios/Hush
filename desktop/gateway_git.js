@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -12,6 +14,49 @@ async function git(cwd, args, timeout = 3000) {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
   return stdout.replace(/\r?\n$/, "");
+}
+
+async function folder_files(project) {
+  const files = [];
+  const folders = [""];
+  const skipped = new Set([".git", ".hg", ".svn", "node_modules", ".venv"]);
+  while (folders.length) {
+    const folder = folders.pop();
+    const entries = await readdir(join(project, folder), { withFileTypes: true });
+    for (const entry of entries) {
+      if (skipped.has(entry.name)) continue;
+      const path = folder + entry.name;
+      if (entry.isDirectory()) folders.push(path + "/");
+      else if (entry.isFile()) files.push(path);
+    }
+  }
+  return files;
+}
+
+export async function project_files(project) {
+  try {
+    const output = await git(project, [
+      "ls-files",
+      "-zt",
+      "--cached",
+      "--others",
+      "--deleted",
+      "--exclude-standard",
+      "--",
+      ".",
+    ]);
+    const files = new Set();
+    for (const row of output.split("\0")) {
+      if (!row) continue;
+      const path = row.slice(2);
+      if (row.startsWith("R ")) files.delete(path);
+      else if (!row.startsWith("S ")) files.add(path);
+    }
+    return [...files];
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === 128) return folder_files(project);
+    throw error;
+  }
 }
 
 export async function current_branch(project) {

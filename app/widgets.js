@@ -393,6 +393,7 @@ export function create_widgets(draw) {
     redraw,
     focus: UI.focus_input,
     set_value: UI.set_input_value,
+    replace_input: UI.replace_input,
     decorate: UI.push_draw_command,
   };
 }

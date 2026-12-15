@@ -195,6 +195,11 @@ export const UIContext = {
     canvas: null,
     redraw: null,
     active: null,
+    queue_field: null,
+    next_queue_field: null,
+    next_hovered_text: null,
+    hovered_text: null,
+    clipboard_canvas: null,
     pending_focus: null,
     selecting: null,
     drag_offset: null,
@@ -727,6 +732,8 @@ export function reset_ui(canvas_width = 0, canvas_height = 0) {
 }
 
 function reset_frame_buffers(canvas_width, canvas_height) {
+  UIContext.text_input.next_queue_field = null;
+  UIContext.text_input.next_hovered_text = null;
   UIContext.draw_commands = [];
   UIContext.draw_command_order = 0;
   UIContext.layout_allocator.reset();
@@ -772,6 +779,9 @@ export function flush_ui(ctx) {
     UIContext.draw_commands.length = 0;
 
     const canvas = Renderer.get()?.canvas_ui ?? ctx.canvas;
+    editing.queue_field = editing.next_queue_field;
+    editing.hovered_text = editing.next_hovered_text;
+    if (editing.queue_field || editing.hovered_text) bind_clipboard(ctx.canvas);
     reset_frame_buffers(canvas.width, canvas.height);
   });
 }
@@ -1699,6 +1709,7 @@ export function vector_field(value, config = {}) {
  * @param {string} text - The label text.
  * @param {object} config - Optional configuration:
  *    offsetX, offsetY, font, textColor, etc.
+ *    copyable: Allow copying the hovered label when no input has focus.
  */
 export function label(text, config = {}) {
   config.widget_id = UIContext.get_unique_id();
@@ -1868,7 +1879,9 @@ export function label(text, config = {}) {
   );
 
   // Return the input handling results.
-  return element_handle_input(x, y, width, height, config, container);
+  const result = element_handle_input(x, y, width, height, config, container);
+  if (config.copyable && result.hovered) UIContext.text_input.next_hovered_text = text;
+  return result;
 }
 
 /**
@@ -2095,7 +2108,7 @@ function restore_input(field, from, to) {
   change_input(field, state.value, state.caret, state.anchor);
 }
 
-function replace_input(field, text, start = field.start, end = field.end, caret, anchor) {
+export function replace_input(field, text, start = field.start, end = field.end, caret, anchor) {
   if (field.read_only) return;
   text = text.replace(/\r\n?/g, "\n");
   if (!field.multiline) text = text.replace(/\n/g, "");
@@ -2142,6 +2155,7 @@ function activate_input(field) {
   }
   editing.active = field;
   if (field) {
+    if (editing.queue_field) editing.queue_field.is_focused = false;
     field.is_focused = true;
     field.blink_start = performance.now();
   }
@@ -2419,18 +2433,76 @@ function handle_input_key(event) {
   } else if (active && input_key(active, event)) event.preventDefault();
 }
 
+// Clipboard events can target the document body when the canvas has no DOM selection.
+function owns_clipboard(event) {
+  const editing = UIContext.text_input;
+  const canvas = editing.active ? editing.canvas : editing.clipboard_canvas;
+  if (event.defaultPrevented || !canvas) return false;
+  if (event.target === canvas) return true;
+  if (event.target !== document.body && event.target !== document) return false;
+  return (
+    document.activeElement === canvas ||
+    (!editing.active &&
+      document.activeElement === document.body &&
+      !document.getSelection()?.toString())
+  );
+}
+
+// Keep native shortcuts out of the window-level InputProvider keyboard queue.
+function handle_clipboard_key(event) {
+  if (!(event.ctrlKey || event.metaKey) || !UIContext.text_input.queue_field) return;
+  if (
+    (event.code === "KeyC" || event.code === "KeyX" || event.code === "KeyV") &&
+    owns_clipboard(event)
+  )
+    event.stopPropagation();
+}
+
+function bind_clipboard(canvas) {
+  const editing = UIContext.text_input;
+  if (editing.clipboard_canvas === canvas || typeof document === "undefined") return;
+  editing.clipboard_canvas = canvas;
+  document.addEventListener("keydown", handle_clipboard_key);
+  for (const type of ["copy", "cut", "paste"])
+    document.addEventListener(type, handle_input_clipboard);
+}
+
 function handle_input_clipboard(event) {
-  const field = UIContext.text_input.active;
-  if (!field) return;
+  const data = event.clipboardData;
+  if (!data || !owns_clipboard(event)) return;
+  const { active, queue_field, hovered_text } = UIContext.text_input;
+  const field = active ?? queue_field;
+  if (!field?.is_focused) {
+    if (event.type === "copy" && hovered_text) {
+      data.setData("text/plain", hovered_text);
+      event.preventDefault();
+    }
+    return;
+  }
+  if (field.composing) return;
+  let text = "";
   if (event.type === "paste") {
-    if (event.clipboardData.files.length) return;
+    if (field.read_only || data.files.length) return;
+    text = data.getData("text/plain");
+    if (!text || (!field.multiline && !/[^\r\n]/.test(text))) return;
     event.preventDefault();
-    replace_input(field, event.clipboardData.getData("text/plain"));
-  } else if (field.start !== field.end) {
+  } else {
+    if (field.secret) {
+      event.preventDefault();
+      return;
+    }
+    if (!field.value || (active && field.start === field.end)) return;
+    data.setData("text/plain", active ? field.value.slice(field.start, field.end) : field.value);
     event.preventDefault();
-    if (!field.secret)
-      event.clipboardData.setData("text/plain", field.value.slice(field.start, field.end));
-    if (event.type === "cut") replace_input(field, "");
+    if (event.type !== "cut" || field.read_only) return;
+  }
+  if (active) {
+    replace_input(field, text);
+  } else {
+    field.value = text ? field.value + text.replace(/[\r\n]/g, "") : "";
+    field.blink_start = performance.now();
+    field.on_change?.(field.value);
+    UIContext.text_input.redraw?.();
   }
 }
 
@@ -2468,8 +2540,7 @@ export function bind_text_input(canvas, redraw) {
   canvas.addEventListener("keydown", handle_input_key);
   canvas.addEventListener("dblclick", select_input_word);
   canvas.addEventListener("lostpointercapture", release_input_pointer);
-  for (const type of ["copy", "cut", "paste"])
-    canvas.addEventListener(type, handle_input_clipboard);
+  bind_clipboard(canvas);
 }
 
 function draw_input(field, ctx) {
@@ -2554,7 +2625,8 @@ function draw_input(field, ctx) {
  * Input field widget.
  *
  * Set text_edit for canvas editing with bind_text_input, or use the default
- * InputProvider keyboard queue. UIContext owns both forms of named state.
+ * InputProvider keyboard queue. Queue fields copy/cut the whole value and
+ * append pasted text; text_edit fields use the current selection and caret.
  *
  * @param {string} name - A unique name to use for storing persistent input state.
  * @param {object} config - Configuration for appearance and initial value.
@@ -2656,6 +2728,9 @@ export function input(name, config = {}) {
     input_state.y <= y + height;
   if (input_state.clicked) {
     if (hovered) {
+      const editing = UIContext.text_input;
+      if (editing.active) activate_input(null);
+      if (editing.queue_field) editing.queue_field.is_focused = false;
       field_state.is_focused = true;
       field_state.blink_start = performance.now();
     } else if (config.blur_on_click_away) {
@@ -2665,6 +2740,12 @@ export function input(name, config = {}) {
 
   if (!field_state.is_focused) field_state.blink_start = null;
   if (field_state.is_focused) {
+    field_state.secret = config.secret;
+    field_state.read_only = config.read_only;
+    field_state.on_change = config.on_change;
+    UIContext.text_input.next_queue_field = field_state;
+  }
+  if (field_state.is_focused && !config.read_only) {
     const now = performance.now();
     const repeat_delay = config.repeat_delay || 500;
     // Detect modifier keys and set up Shift transformations

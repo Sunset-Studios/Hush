@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld("hush", {
   stop: () => invoke("stop"),
   openSession: (session) => invoke("openSession", session),
   readSession: () => invoke("readSession"),
+  hidePanel: () => ipcRenderer.send("hush:hide-panel"),
+  projectFiles: (project) => invoke("projectFiles", { project }),
   workspace: () => invoke("workspace"),
   branches: (project, remote = false) => invoke("branches", { project, remote }),
   switchBranch: (project, branch, remote) => invoke("switchBranch", { project, branch, remote }),

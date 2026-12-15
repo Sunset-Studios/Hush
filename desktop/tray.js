@@ -52,12 +52,7 @@ async function open_panel(state) {
       state.panel = null;
     });
     panel.on("blur", () => panel.hide());
-    panel.webContents.on("before-input-event", (event, input) => {
-      if (input.type === "keyDown" && input.key === "Escape") {
-        event.preventDefault();
-        panel.hide();
-      }
-    });
+    panel.webContents.ipc.on("hush:hide-panel", () => panel.hide());
 
     state.loading = true;
     try {

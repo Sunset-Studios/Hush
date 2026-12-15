@@ -1,8 +1,10 @@
+import { create_file_picker } from "./file_picker.js";
 import { format_step } from "./transcript.js";
 import { create_widgets, mint, muted, white, ink, line, inset, surface } from "./widgets.js";
 
 export function mount_hush() {
   const api = window.hush;
+  const widgets = create_widgets(draw);
   const {
     box,
     label,
@@ -16,12 +18,14 @@ export function mount_hush() {
     decorate,
     scroll_list,
     ready,
-  } = create_widgets(draw);
+  } = widgets;
   const model_scroll = { offset: 0 };
   const model_row = 34;
   const project_scroll = { offset: 0 };
   const session_scroll = { offset: 0 };
   let workspace = { name: "Projects", branch: "", projects: [], path: null };
+  const files = create_file_picker(widgets, () => workspace.path, api?.projectFiles);
+  window.addEventListener("keydown", files.keydown, true);
   let choosing_project = false;
   let branch_list = null;
   let status = api ? "starting" : "Desktop required";
@@ -124,6 +128,7 @@ export function mount_hush() {
   focus("prompt");
 
   function open(next = "", models_updated = false) {
+    files.close();
     if (menu === "account" && saving) api.stop().catch(report);
     if (["add", "connect"].includes(menu)) set_value("key", "");
     spend =
@@ -789,7 +794,10 @@ export function mount_hush() {
       61,
       w - 50,
       h - 122 - (has_attachment || notice || error ? 36 : 0),
-      15
+      15,
+      "multiline",
+      false,
+      files.change
     );
     if (has_attachment && !error && !notice) {
       const chip = Math.min(w - 50, 210, attachment.name.length * 8 + (attachment.image ? 76 : 44));
@@ -1415,7 +1423,8 @@ export function mount_hush() {
       header(w);
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
-      draw_sessions(w, panel_height, h - panel_height);
+      if (!files.draw(w, panel_height, h - panel_height))
+        draw_sessions(w, panel_height, h - panel_height);
     }
     if (menu !== "account" && menu !== "session" && (error || notice)) {
       const y = menu ? h - (menu === "connect" || menu === "add" ? 28 : 18) : panel_height - 78;
@@ -1424,7 +1433,10 @@ export function mount_hush() {
     }
   }
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && menu) open();
+    if (event.key === "Escape") {
+      if (menu) open();
+      else if (!event.repeat) api?.hidePanel();
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       if (menu === "connect") save_provider();
       else if (menu === "add") save_model();

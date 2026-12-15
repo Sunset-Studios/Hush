@@ -52,6 +52,10 @@ Hush remembers the last selection. For Git projects, click the branch name
 in the top bar to switch local or remote branches while the agent is idle. Hush checks
 each remote on open and flags cached results if a remote is unreachable.
 
+Type `@` in the composer to search the selected project by filename or path.
+Click a file or use ↑/↓ and Enter or Tab to insert its relative path. Escape
+closes the suggestions. Unlike the paperclip, this does not attach file contents.
+
 Choose a model that supports tool calls
 for project sessions. Ask a question or request a change in the same chat.
 The agent answers directly when it can, inspects the project when needed,

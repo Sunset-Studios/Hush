@@ -73,11 +73,13 @@ widgets. Keep all panel UI in `#ui-canvas`, including inputs, icons, previews,
 and the browser backdrop. Use `UI.input` with `text_edit: true` for editable
 text. `immediate.js` stores named fields in `UIContext.input_field_state`
 and manages focus, selection and idle caret redraws through `UIContext.text_input`.
-`EditContext` supplies composition events without an HTML input. File selection
-uses the desktop dialog or the browser file picker. The panel redraws on demand, without
-starting a scene or requesting a WebGPU device. You can preview it in a browser
-with `npm run dev`. The sandboxed renderer uses the gateway preload bridge
-for desktop-only features.
+`EditContext` supplies composition events without an HTML input. Attachments
+use the desktop dialog or browser file picker. `app/file_picker.js` displays
+`@` project file suggestions in place of Sessions and uses `UI.replace_input`
+for undoable path insertion. Escape dismisses suggestions before hiding the panel.
+The panel redraws on demand, without starting a scene or requesting a WebGPU device.
+You can preview it in a browser with `npm run dev`. The sandboxed renderer uses
+the gateway preload bridge for desktop-only features.
 
 Run `npm run test:tray` for popup placement tests. To verify interactions on a
 target desktop, open the panel from the tray, use its button, dismiss it with
