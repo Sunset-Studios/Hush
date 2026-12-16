@@ -16,8 +16,8 @@ export async function mount_session() {
     "position: fixed; inset: 6px 56px auto 6px; height: 50px; -webkit-app-region: drag;";
   document.body.append(drag_region, transcript);
   try {
-    const { model, turns } = await window.hush.readSession();
-    title = turns[0].text;
+    const { model, turns, title: saved_title } = await window.hush.readSession();
+    title = saved_title || turns[0].text;
     details = `${turns.length === 1 ? "1 turn" : `${turns.length} turns`} · ${model}`;
     transcript.innerHTML = render_transcript(turns);
   } catch (error) {

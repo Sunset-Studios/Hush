@@ -1,4 +1,4 @@
-import { app, dialog, Menu, nativeImage, screen, Tray } from "electron";
+import { app, dialog, Menu, nativeImage, nativeTheme, screen, Tray } from "electron";
 import path from "node:path";
 import { create_app_window } from "./window.js";
 
@@ -50,6 +50,15 @@ async function open_panel(state) {
     if (process.platform !== "darwin") panel.removeMenu();
     panel.on("closed", () => {
       state.panel = null;
+      state.set_status("idle");
+    });
+    panel.on("focus", state.acknowledge);
+    panel.on("blur", state.acknowledge);
+    panel.webContents.on("did-start-loading", () => state.set_status("idle"));
+    panel.webContents.on("render-process-gone", () => state.set_status("idle"));
+    panel.webContents.ipc.on("hush:session-status", (event, status) => {
+      if (event.senderFrame !== panel.webContents.mainFrame) return;
+      if (status === "running" || status === "ready" || status === "idle") state.set_status(status);
     });
     panel.on("blur", () => panel.hide());
     panel.webContents.ipc.on("hush:hide-panel", () => panel.hide());
@@ -79,32 +88,75 @@ function request_open_panel(state) {
   });
 }
 
-export function start_tray(app_url, config) {
-  const panel_url = new URL(app_url);
-  panel_url.searchParams.set("tray", "1");
-  const url = panel_url.href;
-
-  const icon_path = path.join(app.getAppPath(), config.icon);
+function load_icon(file, linux) {
+  const icon_path = path.join(app.getAppPath(), file);
   const image = nativeImage.createFromPath(icon_path);
   if (image.isEmpty()) throw new Error(`Unable to load the tray icon: ${icon_path}`);
 
-  const linux = process.platform === "linux";
-  const wayland = linux && Boolean(process.env.WAYLAND_DISPLAY);
   const icon = image.resize({ width: linux ? 22 : 16 });
   icon.addRepresentation({
     scaleFactor: 2,
     buffer: image.resize({ width: linux ? 44 : 32 }).toPNG(),
   });
 
-  if (process.platform === "darwin") {
-    icon.setTemplateImage(image.isTemplateImage());
-    app.setActivationPolicy("accessory");
+  if (process.platform === "darwin") icon.setTemplateImage(image.isTemplateImage());
+  return icon;
+}
+
+export function start_tray(app_url, config) {
+  const panel_url = new URL(app_url);
+  panel_url.searchParams.set("tray", "1");
+  const url = panel_url.href;
+
+  const linux = process.platform === "linux";
+  const wayland = linux && Boolean(process.env.WAYLAND_DISPLAY);
+  const mac = process.platform === "darwin";
+  if (mac) app.setActivationPolicy("accessory");
+
+  const icons = { idle: load_icon(config.icon, linux) };
+  for (const suffix of mac ? ["Light", "Dark"] : [""]) {
+    for (const status of ["running", "ready"]) {
+      const key = status + suffix;
+      icons[key] = load_icon(`desktop/icons/${key}.png`, linux);
+    }
+  }
+  const tray = new Tray(icons.idle);
+  const name = app.getName();
+  tray.setToolTip(name);
+
+  let status = "idle";
+
+  function update_icon() {
+    if (tray.isDestroyed()) return;
+    const suffix =
+      mac && status !== "idle" ? (nativeTheme.shouldUseDarkColors ? "Dark" : "Light") : "";
+    tray.setImage(icons[status + suffix]);
   }
 
-  const tray = new Tray(icon);
-  tray.setToolTip(app.getName());
+  if (mac) nativeTheme.on("updated", update_icon);
 
-  const state = { tray, config, linux, wayland, url, panel: null, loading: false };
+  function set_status(next) {
+    if (tray.isDestroyed() || status === next) return;
+    status = next;
+    update_icon();
+    tray.setToolTip(next === "idle" ? name : `${name}: Session ${next}`);
+  }
+
+  function acknowledge() {
+    if (status === "ready") set_status("idle");
+  }
+
+  const state = {
+    tray,
+    config,
+    linux,
+    wayland,
+    url,
+    set_status,
+    acknowledge,
+    panel: null,
+    loading: false,
+  };
   const open = request_open_panel.bind(null, state);
   const menu = Menu.buildFromTemplate([
     { label: config.open_label, click: open },
@@ -122,6 +174,9 @@ export function start_tray(app_url, config) {
       tray.popUpContextMenu(menu, screen.getCursorScreenPoint());
     });
   }
-  app.once("will-quit", () => tray.destroy());
+  app.once("will-quit", () => {
+    if (mac) nativeTheme.off("updated", update_icon);
+    tray.destroy();
+  });
   return tray;
 }

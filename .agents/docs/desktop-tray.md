@@ -28,14 +28,27 @@ change the path, include the new file in `build.files` in `package.json`).
 `open_label` and `quit_label` set the text of the native tray menu.
 macOS uses the monochrome `robotTemplate.png` for menu bar contrast. The
 header and other trays use `hush.png` from `desktop/icons/robot.svg`.
+The panel sends `hush:session-status` through the preload for both chat and
+project runs. `running` and `ready` show an amber clock and a green checkmark
+at the upper right. macOS selects `Light` and `Dark` variants via `nativeTheme`
+because template rendering strips badge colors.
+Showing or hiding the panel clears only the ready state.
+Verify a hidden successful turn chimes once and shows the check,
+then verify Stop clears the clock without a chime.
+
 The project dropdown lists folders from `projects.json` in Electron's user
 data directory, most recent first. Only **Add project** opens a native dialog.
-The branch dropdown lists local branches first, then checks each configured
-remote with `git ls-remote --heads`. Unreachable remotes fall back to cached
-remote-tracking refs, excluding symbolic aliases. `desktop/gateway_git.js`
-fetches a selected remote-only branch before creating a local branch. An
-existing local branch must track the selected remote to be reused. The
-main process checks the selected project and blocks switches during agent runs.
+Saved entries contain `folder` and optional `selected` worktree paths. The loader
+also accepts legacy strings. `workspace.folder` identifies the project while
+`workspace.path` scopes sessions, file suggestions and agent tools to the checkout.
+Starting a session uses the active checkout. The branch dropdown lists local
+branches and live remote heads (cached refs when unreachable). Selecting a
+branch uses `git switch` in the active checkout or opens the registered checkout
+that already holds it. **+ New branch** creates and switches in place.
+Only **+ New worktree** runs `git worktree add`, creating a sibling checkout
+from the active HEAD on a new named or generated `hush/…` branch.
+`desktop/gateway_git.js` retains project subfolder scope and validates paths against Git.
+The main process blocks selection changes during agent runs.
 The main panel contains the editable composer and scrollable Sessions list.
 The header chart toggles the same 30-day model usage breakdown as
 **Settings → Model usage**. Both fetch fresh gateway data on open.
@@ -57,7 +70,11 @@ contents and releases it on close. The viewer has no gateway actions beyond
 reading its snapshot. Intermediate assistant text accompanying tool calls is
 stored in turn steps with state `response`, in order with tool labels. Older
 sessions only have the activity and replies saved at the time. Sessions are stored
-in renderer local storage by project path. The gateway uses the prior summary,
+in renderer local storage by working folder. On first save, `sessionTitle` runs
+in the background with the first configured free route or the initial turn's
+model. Match the project history key and session ID when applying the title so
+switching projects or archiving a session is safe. Untitled sessions display
+the original prompt. The gateway uses the prior summary,
 prompt text and final reply to update the summary without tools. The summary
 prompt and output stay outside the conversation history. Every new
 or resumed project turn uses `hush:gateway`

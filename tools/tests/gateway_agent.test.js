@@ -29,6 +29,45 @@ function calls(...requests) {
 
 const done = { choices: [{ message: { role: "assistant", content: "Done" } }] };
 
+test("session titles use the preferred free route without tools or conversation history", async (t) => {
+  const { gateway, input } = await setup(t);
+  const free_models = ["free/test/first:free", "free/test/second:free"];
+  const requests = [];
+  gateway.request = async (_, body) => {
+    requests.push(body);
+    return { choices: [{ message: { content: '"Fix   Tray Icons"' } }] };
+  };
+  const title = await gateway.invoke("sessionTitle", {
+    ...input,
+    free_models,
+    text: "Fix my icons",
+  });
+  assert.equal(title, "Fix Tray Icons");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, free_models[0]);
+  assert.equal(requests[0].tools, undefined);
+  assert.deepEqual(requests[0].messages.slice(1), [{ role: "user", content: "Fix my icons" }]);
+});
+
+test("titles prefer another free route over a paid fallback and reject invalid lengths", async (t) => {
+  const { gateway, input } = await setup(t);
+  const free_models = ["free/test/first:free", "free/test/second:free"];
+  const routes = [];
+  gateway.request = async (_, { model }) => {
+    routes.push(model);
+    if (model === free_models[0]) throw new Error("Unavailable");
+    return { choices: [{ message: { content: "Tray Icons" } }] };
+  };
+  const request = { model: input.model, text: "Fix the icons" };
+  await gateway.invoke("sessionTitle", { ...request, free_models });
+  await gateway.invoke("sessionTitle", request);
+  assert.deepEqual(routes, [...free_models, input.model]);
+  for (const content of ["Icons", "This session title has six words"]) {
+    gateway.request = async () => ({ choices: [{ message: { content } }] });
+    await assert.rejects(gateway.invoke("sessionTitle", request), /2-5 word/);
+  }
+});
+
 test("one tool-free summary follows the final response without changing conversation history", async (t) => {
   const { gateway, input, run } = await setup(t);
   input.summary = { text: "Work here", previous: "The project was initialized." };

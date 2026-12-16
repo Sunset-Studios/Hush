@@ -2,6 +2,32 @@ import { create_file_picker } from "./file_picker.js";
 import { format_step } from "./transcript.js";
 import { create_widgets, mint, muted, white, ink, line, inset, surface } from "./widgets.js";
 
+async function play_ready_chime() {
+  const audio = new AudioContext();
+  function note(frequency, at) {
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.value = frequency;
+    volume.gain.setValueAtTime(0, at);
+    volume.gain.linearRampToValueAtTime(0.075, at + 0.012);
+    volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.32);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(at);
+    tone.stop(at + 0.33);
+    return tone;
+  }
+
+  try {
+    await audio.resume();
+    const start = audio.currentTime;
+    note(659.25, start);
+    const last = note(987.77, start + 0.09);
+    await new Promise((resolve) => last.addEventListener("ended", resolve, { once: true }));
+  } finally {
+    await audio.close();
+  }
+}
+
 export function mount_hush() {
   const api = window.hush;
   const widgets = create_widgets(draw);
@@ -20,7 +46,8 @@ export function mount_hush() {
     ready,
   } = widgets;
   const model_scroll = { offset: 0 };
-  const model_row = 34;
+  const model_row = 56;
+  let model_choices = [];
   const project_scroll = { offset: 0 };
   const session_scroll = { offset: 0 };
   let workspace = { name: "Projects", branch: "", projects: [], path: null };
@@ -59,7 +86,19 @@ export function mount_hush() {
     saving = false,
     submitted = "";
   const prompt = () => controls.prompt;
-  const providers = { gemini: "Gemini", openai: "OpenAI", anthropic: "Anthropic" };
+  const providers = {
+    free: "OpenRouter",
+    gemini: "Gemini",
+    openai: "OpenAI",
+    anthropic: "Anthropic",
+  };
+  const provider_colors = {
+    free: mint,
+    gemini: "#91baff",
+    openai: mint,
+    anthropic: "#ffad8c",
+    custom: muted,
+  };
   let device_code = "";
   api?.onActivity(({ label, state }) => {
     if (view !== "running") return;
@@ -79,12 +118,14 @@ export function mount_hush() {
     const { data } = await api.models();
     if (request !== model_request) return;
     models = data.map(({ id }) => id);
+    if (menu === "models") update_model_choices(query);
     redraw();
   }
   function connected_account(id) {
     return id === "openai" && models.some((name) => name.startsWith("chatgpt/"));
   }
   function display_model(id) {
+    if (id.startsWith("free/") && id.endsWith(":free")) return `Free · ${id.slice(5, -5)}`;
     if (id.startsWith("account/")) return "Reconnect provider";
     return id.startsWith("chatgpt/") ? `ChatGPT · ${id.slice(8)}` : id;
   }
@@ -144,7 +185,7 @@ export function mount_hush() {
     else if (next === "models") {
       if (!models_updated && status === "ready" && connected_account("openai"))
         refresh_models().catch(report);
-      query = "";
+      update_model_choices("");
       model_scroll.offset = model ? Math.max(0, models.indexOf(model) - 1) * model_row : 0;
       set_value("search", "");
       focus("search");
@@ -222,7 +263,7 @@ export function mount_hush() {
     }
   }
   async function show_branches() {
-    const list = { offset: 0, entries: [], loading: true };
+    const list = { offset: 0, entries: [], loading: true, creating: "" };
     branch_list = list;
     open("branches");
     try {
@@ -252,17 +293,22 @@ export function mount_hush() {
     }
   }
 
-  async function select_branch({ name, remote, label }) {
+  async function select_branch(choice) {
     if (choosing_project || view === "running") return;
-    if (!remote && name === workspace.branch) return open();
     choosing_project = true;
     error = "";
-    notice = `Switching to ${label}…`;
+    files.close();
+    notice = choice.action === "worktree" ? "Creating worktree…" : "Switching branch…";
     redraw();
     try {
-      const selected = await api.switchBranch(workspace.path, name, remote);
-      workspace = { ...workspace, branch: selected };
-      if (menu === "branches") open();
+      const selected = await api.selectBranch(workspace.path, choice);
+      const changed = selected.path !== workspace.path;
+      workspace = selected;
+      if (changed) {
+        clear_session();
+        load_history();
+      }
+      open();
     } catch (reason) {
       notice = "";
       report(reason);
@@ -352,7 +398,7 @@ export function mount_hush() {
       await refresh_models();
       if (menu === "connect" && provider === selected) {
         open("models", true);
-        query = `${selected}/`;
+        update_model_choices(`${selected}/`);
         model_scroll.offset = 0;
         notice = `${ids.length} ${providers[selected]} models · Choose one`;
       }
@@ -380,7 +426,7 @@ export function mount_hush() {
         saving = false;
         open("models", true);
         if (connect) {
-          query = "chatgpt/";
+          update_model_choices("chatgpt/");
           notice = "Choose a model included in your ChatGPT plan";
           model_scroll.offset = 0;
         }
@@ -431,6 +477,21 @@ export function mount_hush() {
       redraw();
     }
   }
+  async function name_session(key, id, text) {
+    const title = await api.sessionTitle({
+      model: active_model,
+      free_models: models.filter((name) => name.startsWith("free/")),
+      text,
+    });
+    const sessions =
+      key === history_key() ? history : JSON.parse(localStorage.getItem(key) || "[]");
+    const entry = sessions.find((item) => item.id === id);
+    if (!entry) return;
+    entry.title = title;
+    redraw();
+    localStorage.setItem(key, JSON.stringify(sessions));
+  }
+
   function save_turn(text, reply, result) {
     session ??= { id: crypto.randomUUID(), turns: [] };
     session.model = active_model;
@@ -445,6 +506,10 @@ export function mount_hush() {
     other_sessions = [];
     view = "result";
     history = [session, ...history.filter((item) => item.id !== session.id)].slice(0, 30);
+    if (session.turns.length === 1)
+      name_session(history_key(), session.id, text).catch((error) =>
+        console.warn("Could not name session:", error)
+      );
     session_scroll.offset = 0;
     try {
       localStorage.setItem(history_key(), JSON.stringify(history));
@@ -511,6 +576,7 @@ export function mount_hush() {
       : attachment
         ? `${text}\n\n${attachment.name}:\n${attachment.text}`
         : text;
+    let completed = false;
     const previous = view;
     const pending = [...messages, { role: "user", content }];
     active_model = model || models[0];
@@ -522,6 +588,7 @@ export function mount_hush() {
     other_sessions = history.filter((entry) => entry !== session);
     session_scroll.offset = 0;
     view = "running";
+    api.sessionStatus("running");
     error = notice = "";
     set_value("prompt", "");
     redraw();
@@ -539,6 +606,7 @@ export function mount_hush() {
       messages = [...pending, { role: "assistant", content: reply }];
       clear_attachment();
       save_turn(text, reply, result);
+      completed = true;
     } catch (reason) {
       const stopped = /abort/i.test(reason.message);
       if (steps.length) {
@@ -554,6 +622,10 @@ export function mount_hush() {
         if (!stopped) report(reason);
         else notice = "Request stopped";
       }
+    }
+    api.sessionStatus(completed ? "ready" : "idle");
+    if (completed) {
+      play_ready_chime().catch((error) => console.warn("Could not play session chime:", error));
     }
     if (steps.length) {
       const project = workspace;
@@ -650,13 +722,13 @@ export function mount_hush() {
       (index, y, start, visible) => {
         if (busy && index === 0) {
           button("View activity", 12, start, w - 30, visible, () => open("session"), "#203933");
-          label(submitted, 25, y + 18, 14, mint, 500, w - 145);
+          label(session?.title || submitted, 25, y + 18, 14, mint, 500, w - 145);
           label("Working…", w - 111, y + 18, 12, mint, 500, 79, false, "right");
           return;
         }
         const entry = busy ? other_sessions[index - 1] : history[index];
         const selected = entry === session;
-        const title = entry.turns[0].text;
+        const title = entry.title || entry.turns[0].text;
         const count = entry.turns.length;
         if (!busy) {
           const fill = selected ? "#203933" : null;
@@ -695,16 +767,75 @@ export function mount_hush() {
     }
   }
 
+  function create_branch() {
+    const action = branch_list.creating;
+    const name = controls.new_branch?.value.trim();
+    if (action === "create" && !name) {
+      error = "Enter a branch name.";
+      redraw();
+      return;
+    }
+    select_branch({ action, name });
+  }
+
   function draw_branches(w, h) {
     header(w);
-    const { entries, loading } = branch_list;
+    const list = branch_list;
+    const { entries, loading, creating } = list;
     const bottom = h - (notice || error ? 36 : 10);
     box(10, 46, w - 20, bottom - 46, surface, line, 11);
+    function branch_action(title, x, action) {
+      if (!choosing_project)
+        button(
+          title,
+          x,
+          54,
+          120,
+          32,
+          () => {
+            list.creating = action;
+            error = "";
+            if (action) {
+              set_value("new_branch", "");
+              focus("new_branch");
+            }
+          },
+          "#203933"
+        );
+      label(title, x, 70, 13, mint, 550, 120, false, "center");
+    }
+    if (creating) {
+      const linked = creating === "worktree";
+      label(linked ? "New worktree" : "New branch", 26, 70, 15, white, 600);
+      branch_action("Cancel", w - 143, "");
+      label(`From ${workspace.branch}`, 26, 109, 13, muted, 500, w - 52);
+      field(
+        "new_branch",
+        linked ? "New branch name (defaults to hush/…)" : "New branch name",
+        23,
+        130,
+        w - 142,
+        36,
+        14,
+        "text",
+        choosing_project
+      );
+      if (!choosing_project) button("Create", w - 111, 130, 88, 36, create_branch, "#203933");
+      label("Create", w - 111, 148, 13, mint, 550, 88, false, "center");
+      if (linked)
+        label("Uncommitted changes stay in this checkout.", 26, 190, 12, muted, 450, w - 52);
+      return;
+    }
+    label("Branches", 26, 70, 15, white, 600);
+    branch_action("+ New branch", w - 271, "create");
+    branch_action("+ New worktree", w - 143, "worktree");
+    const top = 94;
+    box(22, top - 5, w - 44, 1, line, null, 0);
     if (!entries.length) {
       label(
-        loading ? "Loading branches…" : "No branches found",
+        loading ? "Loading…" : "No branches found",
         0,
-        (bottom + 46) / 2,
+        (bottom + top) / 2,
         14,
         muted,
         450,
@@ -714,30 +845,23 @@ export function mount_hush() {
       );
       return;
     }
-    scroll_list(branch_list, 51, bottom - 56, entries.length, 34, (index, y, start, visible) => {
+    scroll_list(list, top, bottom - top - 5, entries.length, 36, (index, y, start, visible) => {
       const entry = entries[index];
       const selected = !entry.remote && entry.name === workspace.branch;
+      const badge = selected ? "✓ Active" : entry.remote ? "Remote" : "Local";
       button(
         entry.label,
         16,
         start,
         w - 36,
         visible,
-        () => select_branch(entry),
+        () => select_branch({ action: "switch", branch: entry.name, remote: entry.remote }),
         selected ? "#203933" : null
       );
-      label(
-        entry.label,
-        29,
-        y + 17,
-        13,
-        selected ? mint : white,
-        500,
-        entry.remote ? w - 118 : w - 84,
-        true
-      );
-      if (entry.remote) label("Remote", w - 78, y + 17, 11, muted, 500);
-      if (selected) label("✓", w - 46, y + 17, 15, mint, 600);
+      const center = y + 18;
+      icon("branch", 34, top + center, 16, selected ? mint : muted);
+      label(entry.label, 52, center, 13, selected ? mint : white, 550, w - 161, true);
+      label(badge, w - 102, center, 11, selected ? mint : muted, 550, 70, false, "right");
     });
   }
 
@@ -756,7 +880,7 @@ export function mount_hush() {
       42,
       (index, y, start, visible) => {
         const project = projects[index];
-        const selected = project.path === workspace.path;
+        const selected = project.path === workspace.folder;
         button(
           project.name,
           16,
@@ -796,7 +920,7 @@ export function mount_hush() {
       h - 122 - (has_attachment || notice || error ? 36 : 0),
       15,
       "multiline",
-      false,
+      choosing_project,
       files.change
     );
     if (has_attachment && !error && !notice) {
@@ -829,6 +953,7 @@ export function mount_hush() {
       label(attachment.name, 25 + offset, h - 79, 13, white, 450, chip - offset - 26);
       icon("close", 25 + chip - 14, h - 79, 14, muted);
     }
+    if (choosing_project) return;
     if (!busy) button("Attach file", 12, h - 45, 34, 34, pick_file, surface, line, 9);
     icon("attach", 30, h - 28, 17, busy ? muted : white);
     icon("layers", 72, h - 28, 16, muted);
@@ -852,7 +977,7 @@ export function mount_hush() {
   function draw_session(w, h) {
     const busy = view === "running";
     const turn = session?.turns.at(-1);
-    const title = session?.turns[0].text || submitted;
+    const title = session?.title || session?.turns[0].text || submitted;
     button("Back to sessions", 10, 9, 34, 34, () => open());
     icon("back", 27, 26, 17, muted);
     label(title, 51, 26, 16, white, 600, w - (busy ? 74 : 106));
@@ -1169,11 +1294,16 @@ export function mount_hush() {
   }
   function draw_providers(w, h) {
     menu_header(w, "Add provider", "models");
-    const row = Math.floor((h - 62 - (error ? 26 : 0)) / 4);
+    const options = [...Object.keys(providers), "custom"];
+    const row = Math.floor((h - 62 - (error ? 26 : 0)) / options.length);
     let y = 57;
-    for (const id of ["gemini", "openai", "anthropic", "custom"]) {
+    for (const id of options) {
       const custom = id === "custom";
-      const title = custom ? "Custom or local model" : providers[id];
+      const title = custom
+        ? "Custom or local model"
+        : id === "free"
+          ? "OpenRouter · Free models"
+          : providers[id];
       const account = connected_account(id);
       const key = models.some((name) => name.startsWith(`${id}/`));
       const center = y + row / 2;
@@ -1181,9 +1311,9 @@ export function mount_hush() {
         provider = id;
         open(custom ? "add" : id !== "openai" || (key && !account) ? "connect" : "account");
       });
-      const color = { gemini: "#91baff", openai: mint, anthropic: "#ffad8c", custom: muted }[id];
+      const color = provider_colors[id];
       box(19, center - 13, 26, 26, color + "16", null, 7);
-      icon(custom ? "layers" : id, 32, center, 16, color);
+      icon(custom ? "layers" : id === "free" ? "branch" : id, 32, center, 16, color);
       label(title, 56, center, 14, white, 520, w - 102);
       if (!custom && w > 375) {
         const detail =
@@ -1202,8 +1332,42 @@ export function mount_hush() {
       y += row;
     }
   }
-  function filter_models(value) {
+  function model_choice(id) {
+    const slash = id.indexOf("/");
+    const route = slash < 0 ? "" : id.slice(0, slash);
+    const name = id.slice(slash + 1);
+    if (route === "free" && name.endsWith(":free")) {
+      const vendor = name.indexOf("/");
+      const detail = vendor < 0 ? "OpenRouter" : `OpenRouter · ${name.slice(0, vendor)}`;
+      return { id, title: name.slice(vendor + 1, -5), detail: `${detail} · Free`, source: "free" };
+    }
+    if (route === "chatgpt")
+      return { id, title: name, detail: "ChatGPT · Account", source: "openai" };
+    if (Object.hasOwn(providers, route)) {
+      return { id, title: name, detail: `${providers[route]} · API`, source: route };
+    }
+    return { id, title: display_model(id), detail: "Custom model", source: "custom" };
+  }
+
+  function update_model_choices(value) {
     query = value.trim().toLowerCase();
+    model_choices = models.map(model_choice);
+    if (query) {
+      model_choices = model_choices.filter(({ id, detail }) =>
+        `${id} ${display_model(id)} ${detail}`.toLowerCase().includes(query)
+      );
+    } else if (models.length) {
+      model_choices.unshift({
+        id: "",
+        title: "Auto",
+        detail: `Uses ${display_model(models[0])}`,
+        source: "auto",
+      });
+    }
+  }
+
+  function filter_models(value) {
+    update_model_choices(value);
     model_scroll.offset = 0;
     notice = "";
     redraw();
@@ -1238,41 +1402,90 @@ export function mount_hush() {
     );
     icon("add", left + 17, 27, 16, mint, 2.3);
     if (!compact) label("Add provider", left + 31, 27, 13, mint, 550);
-    const choices = query
-      ? models.filter((name) => `${name} ${display_model(name)}`.toLowerCase().includes(query))
-      : ["", ...models];
-    if (!choices.length) label("No matching models", 0, h / 2, 14, muted, 450, w, false, "center");
-    if (!models.length && !query)
-      label("Add a provider to start chatting", 0, 132, 14, muted, 450, w, false, "center");
-    const height = h - 62 - (notice || error ? 26 : 0);
-    scroll_list(model_scroll, 54, height, choices.length, model_row, (index, y, start, visible) => {
-      const name = choices[index];
-      const title =
-        display_model(name) || (models.length ? `Auto · ${display_model(models[0])}` : "Auto");
-      const selected = name === model;
-      button(
-        title,
-        11,
-        start,
-        w - 30,
-        visible,
-        () => {
-          choose_model(name);
-          open();
-        },
-        selected ? "#203933" : null
+    const top = 80;
+    const height = h - top - 8 - (notice || error ? 26 : 0);
+    if (!model_choices.length) {
+      const center = top + height / 2 - 20;
+      icon(query ? "search" : "layers", w / 2, center - 24, 26, muted);
+      label(
+        query ? "No matching models" : "No models yet",
+        0,
+        center + 12,
+        15,
+        white,
+        600,
+        w,
+        false,
+        "center"
       );
       label(
-        title,
-        23,
-        y + model_row / 2,
-        14,
-        selected ? mint : white,
-        selected ? 550 : 450,
-        w - 70
+        query ? "Try a different model or provider name" : "Add a provider to start chatting",
+        0,
+        center + 35,
+        13,
+        muted,
+        450,
+        w,
+        false,
+        "center"
       );
-      if (selected) label("✓", w - 41, y + model_row / 2, 14, mint, 600);
-    });
+      return;
+    }
+    const count = query ? model_choices.length : models.length;
+    label(query ? "Search results" : "Models", 19, 63, 14, white, 600);
+    label(
+      `${count} ${count === 1 ? "model" : "models"}`,
+      0,
+      63,
+      12,
+      muted,
+      500,
+      w - 24,
+      false,
+      "right"
+    );
+    scroll_list(
+      model_scroll,
+      top,
+      height,
+      model_choices.length,
+      model_row,
+      (index, y, start, visible) => {
+        const { id, title, detail, source } = model_choices[index];
+        const selected = id === model;
+        const center = y + model_row / 2;
+        const color = source === "auto" ? mint : provider_colors[source];
+        const symbol =
+          source === "custom" || source === "auto"
+            ? "layers"
+            : source === "free"
+              ? "branch"
+              : source;
+        button(
+          title,
+          12,
+          start,
+          w - 31,
+          visible,
+          () => {
+            choose_model(id);
+            open();
+          },
+          selected ? "#203933" : null,
+          selected ? "#35584e" : null,
+          10
+        );
+        box(22, center - 16, 32, 32, color + "16", null, 9);
+        icon(symbol, 38, top + center, 18, color);
+        const width = w - (selected ? 126 : 96);
+        label(title, 65, center - 9, 14, selected ? mint : white, 600, width);
+        label(detail, 65, center + 10, 12, muted, 450, width);
+        if (selected) {
+          box(w - 52, center - 10, 20, 20, mint, null, 10);
+          icon("check", w - 42, top + center, 13, ink, 2.8);
+        }
+      }
+    );
   }
   function draw_menu(w, h) {
     if (spend) return draw_spend(w, h);
@@ -1284,7 +1497,20 @@ export function mount_hush() {
     if (menu === "providers") return draw_providers(w, h);
     if (menu === "connect" || menu === "account") {
       menu_header(w, providers[provider], "providers");
-      if (provider !== "openai") {
+      if (provider === "free") {
+        label("Free models with tool support", 19, 80, 15, white, 600);
+        label(
+          "No credits required. Rate limits and availability vary.",
+          19,
+          105,
+          13,
+          muted,
+          450,
+          w - 38
+        );
+        button("Get OpenRouter key", 10, 181, 200, 34, () => api.openRouterKeys().catch(report));
+        label("Get OpenRouter key ↗", 19, 198, 13, mint, 500);
+      } else if (provider !== "openai") {
         label(provider === "gemini" ? "Gemini API key" : "Claude API key", 19, 80, 15, white, 600);
         label(
           `Sync models through LiteLLM with your ${provider === "gemini" ? "Google AI Studio" : "Anthropic"} API key.`,
@@ -1423,7 +1649,7 @@ export function mount_hush() {
       header(w);
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
-      if (!files.draw(w, panel_height, h - panel_height))
+      if (!choosing_project && !files.draw(w, panel_height, h - panel_height))
         draw_sessions(w, panel_height, h - panel_height);
     }
     if (menu !== "account" && menu !== "session" && (error || notice)) {
@@ -1440,6 +1666,7 @@ export function mount_hush() {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       if (menu === "connect") save_provider();
       else if (menu === "add") save_model();
+      else if (menu === "branches" && branch_list.creating) create_branch();
       else if (!menu && prompt()?.is_focused && view !== "running") {
         event.preventDefault();
         run();

@@ -8,7 +8,8 @@ import {
   local_branches,
   project_files,
   remote_branches,
-  switch_branch,
+  select_branch,
+  worktrees,
 } from "../../desktop/gateway_git.js";
 
 function git(cwd, ...args) {
@@ -66,17 +67,89 @@ test("unreachable remote returns cached branches without the symbolic HEAD", asy
   ]);
 });
 
-test("switches to an unfetched branch and reuses only a matching local branch", async (t) => {
+test("remote branches switch in place and reuse matching upstreams only", async (t) => {
   const { project, origin } = repositories(t);
   git(project, "remote", "add", "second", origin);
-  assert.equal(await switch_branch(project, "feature/new", "origin"), "feature/new");
+  const choice = { action: "switch", branch: "feature/new", remote: "origin" };
+  assert.equal(await select_branch(project, choice), project);
   assert.equal(
     git(project, "rev-parse", "--symbolic-full-name", "@{u}"),
     "refs/remotes/origin/feature/new"
   );
-  assert.equal(await switch_branch(project, "main"), "main");
-  await assert.rejects(switch_branch(project, "feature/new", "second"), /already exists/);
-  assert.equal(await switch_branch(project, "feature/new", "origin"), "feature/new");
+  git(project, "switch", "main");
+  assert.equal(await select_branch(project, choice), project);
+  assert.equal(git(project, "branch", "--show-current"), "feature/new");
+  await assert.rejects(select_branch(project, { ...choice, remote: "second" }), /already exists/);
+  assert.equal((await worktrees(project)).length, 1);
+});
+
+test("switches and creates local branches without adding worktrees", async (t) => {
+  const { project } = repositories(t);
+  writeFileSync(join(project, "dirty"), "draft");
+  git(project, "branch", "existing");
+  assert.equal(await select_branch(project, { action: "switch", branch: "existing" }), project);
+  assert.equal(git(project, "branch", "--show-current"), "existing");
+  assert.equal(await select_branch(project, { action: "create", name: "fix/ui" }), project);
+  assert.equal(git(project, "branch", "--show-current"), "fix/ui");
+  assert.equal(git(project, "status", "--short"), "?? dirty");
+  await assert.rejects(select_branch(project, { action: "create", name: "../bad" }));
+  await assert.rejects(
+    select_branch(project, { action: "create", name: "existing" }),
+    /already exists/
+  );
+  assert.equal((await worktrees(project)).length, 1);
+});
+
+test("explicit worktrees start at the active checkout's HEAD and can be revisited by branch", async (t) => {
+  const { project } = repositories(t);
+  writeFileSync(join(project, "dirty"), "draft");
+  const tree = await select_branch(project, { action: "worktree", name: "fix/ui" });
+  assert.equal(git(project, "branch", "--show-current"), "main");
+  assert.equal(git(tree, "branch", "--show-current"), "fix/ui");
+  assert.equal(git(tree, "status", "--short"), "");
+  git(
+    tree,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.org",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "work"
+  );
+  const next = await select_branch(tree, { action: "worktree" });
+  assert.match(git(next, "branch", "--show-current"), /^hush\//);
+  assert.equal(git(next, "rev-parse", "HEAD"), git(tree, "rev-parse", "HEAD"));
+  assert.equal(await select_branch(next, { action: "switch", branch: "main" }, project), project);
+  assert.equal(await select_branch(project, { action: "switch", branch: "fix/ui" }), tree);
+  assert.equal((await worktrees(project)).length, 3);
+});
+
+test("keeps the selected project subfolder across worktrees", async (t) => {
+  const { project } = repositories(t);
+  const folder = join(project, "my app");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "tracked"), "hello");
+  git(project, "add", ".");
+  git(
+    project,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.org",
+    "commit",
+    "-m",
+    "add app"
+  );
+  const tree = await select_branch(folder, { action: "worktree" });
+  assert.deepEqual(await project_files(tree), ["tracked"]);
+  assert.equal(await select_branch(tree, { action: "switch", branch: "main" }, folder), folder);
+  git(project, "branch", "missing", "HEAD~1");
+  await assert.rejects(select_branch(folder, { action: "switch", branch: "missing" }));
+  assert.equal(git(folder, "branch", "--show-current"), "main");
+  assert.equal((await worktrees(folder))[0].primary, true);
+  assert.equal((await worktrees(tree)).find((item) => item.path === tree).primary, false);
 });
 
 test("file suggestions stay in the selected folder and exclude ignored and deleted files", async (t) => {

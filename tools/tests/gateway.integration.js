@@ -10,6 +10,7 @@ import { Gateway } from "../../desktop/gateway.js";
 test("Hush provisions a private gateway and routes a saved model after restart", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "hush test-"));
   let catalog = ["gpt-4o-mini"];
+  let free_model;
   const provider = createServer(async (request, response) => {
     if (request.url.startsWith("/v1/models") && request.headers["anthropic-version"]) {
       assert.equal(request.headers["x-api-key"], "local-test");
@@ -72,6 +73,7 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     let body = "";
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body);
+    if (request.headers.authorization === "Bearer local-free") free_model = input.model;
     const last = input.messages.at(-1);
     const calling = input.tools && last.role === "user";
     const message = { role: "assistant", content: `echo: ${input.messages[0].content}` };
@@ -189,7 +191,7 @@ test("Hush provisions a private gateway and routes a saved model after restart",
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (options?.body && String(url).includes("/model/")) {
       const body = JSON.parse(options.body);
-      if (body.model_name === "openai/*") {
+      if (body.model_name === "openai/*" || body.model_name === "free/*") {
         body.litellm_params.api_base = `http://127.0.0.1:${provider.address().port}/v1`;
         options.body = JSON.stringify(body);
       }
@@ -252,4 +254,13 @@ test("Hush provisions a private gateway and routes a saved model after restart",
     spend.some((row) => row.model.includes("gpt-4o") && Number(row.total_spend) > 0),
     JSON.stringify(spend)
   );
+
+  const model = "free/vendor/chat:free";
+  await gateway.save_provider("free", [model], "local-free");
+  const free_reply = await gateway.invoke("chat", {
+    model,
+    messages: [{ role: "user", content: "free prompt" }],
+  });
+  assert.equal(free_model, "vendor/chat:free");
+  assert.equal(free_reply.choices[0].message.content, "echo: free prompt");
 });

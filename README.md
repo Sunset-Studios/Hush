@@ -7,6 +7,11 @@ the menu bar or system tray. Click the robot icon to open the panel
 (on Linux, choose **Open panel**). Click away or press Escape to hide it
 and keep your work. Use **Quit** in the tray menu to exit.
 
+The tray robot shows an amber clock while a session runs and a green checkmark
+when the reply is ready. A short two-note chime plays even with the panel hidden.
+Opening or hiding the panel clears the checkmark. Stopped and failed runs
+stay silent.
+
 The desktop process starts a private PostgreSQL 17 database and LiteLLM
 proxy on loopback. The first launch needs internet access to provision
 Python, LiteLLM and Prisma using a checksum-verified uv download and the
@@ -16,7 +21,14 @@ Browser-only `npm run dev` and smoke tests skip them.
 
 ## Connect a provider
 
-Open **Auto → Add provider** and choose **Gemini**, **OpenAI** or **Anthropic**.
+Open **Auto → Add provider** and choose a provider.
+
+- **OpenRouter · Free models:** [Create a free key](https://openrouter.ai/settings/keys),
+  paste it and press **Sync**. Choose a **Free** model explicitly; Auto may use
+  a paid provider. Sync lists zero-priced `:free` models with tool support,
+  prioritizing GLM 5.3, Nemotron 3 Ultra and Gemma 4 31B when available.
+  Rate limits apply. Sync again to refresh availability. Prompts and tool
+  output go through OpenRouter to the model host.
 
 - **OpenAI → Account:** Enable device code login in ChatGPT security settings
   or ask your workspace admin. Select **Continue with ChatGPT**, then **Open
@@ -48,9 +60,15 @@ sign it out in ChatGPT security settings.
 Auto uses the first available model. Press Enter to run or Shift+Enter for a new
 line. Attach a text file or image with the paperclip, drag and drop, or paste an
 image. Open the project dropdown and choose **Add project** to save a folder.
-Hush remembers the last selection. For Git projects, click the branch name
-in the top bar to switch local or remote branches while the agent is idle. Hush checks
-each remote on open and flags cached results if a remote is unreachable.
+Hush remembers the last project and its selected worktree.
+
+New sessions use the current checkout. Click the branch in the header to switch
+to a local or remote branch, or choose **+ New branch** to create and switch to
+a branch from the current commit. If a branch is already checked out elsewhere,
+Hush opens that checkout. **+ New worktree** creates a linked checkout beside
+the active repository from the current commit. Name its new branch or leave
+the name blank for `hush/…`. Uncommitted changes stay in the original checkout.
+The agent, file suggestions and session history follow the selected checkout.
 
 Type `@` in the composer to search the selected project by filename or path.
 Click a file or use ↑/↓ and Enter or Tab to insert its relative path. Escape
@@ -74,11 +92,17 @@ the session summary. Click the **Open full session** icon at the top right to
 see saved prompts, tool activity and Markdown-formatted intermediate and final
 replies in a resizable window. **Follow up** returns to the composer with the
 session selected.
+
+For each new session, Hush sends up to 4,000 characters of your first prompt
+(without attachments) to generate a 2-5 word title. Hush tries free
+OpenRouter models in preference order before using the starting model, which
+may incur charges. Follow-ups keep the saved title.
+
 After each completed turn, Hush makes one additional tool-free request to the
 same model to update the one- or two-sentence summary. Reopening a session
 uses the saved summary.
 
-Hush keeps the last 30 sessions per project.
+Hush keeps the last 30 sessions per working folder.
 Prompts, summaries, replies and tool labels (including command text) are saved locally;
 raw tool results and attachments aren't restored. Choose **New chat** beside
 **Sessions** to start fresh.

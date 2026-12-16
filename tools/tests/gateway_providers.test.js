@@ -133,3 +133,45 @@ test("cancelled device code and failed registration preserve the existing ChatGP
   assert.equal(await readFile(auth, "utf8"), "previous");
   await assert.rejects(readFile(pending), { code: "ENOENT" });
 });
+
+test("OpenRouter sync prioritizes free tool models and routes only :free IDs", async (t) => {
+  const gateway = new Gateway("unused");
+  gateway.state = "ready";
+  gateway.keys = { master: "test" };
+  const model = {
+    id: "vendor/chat:free",
+    pricing: { prompt: "0", completion: "0" },
+    architecture: { output_modalities: ["text"] },
+    supported_parameters: ["tools"],
+  };
+  const data = [
+    model,
+    { ...model, id: "vendor/chat" },
+    { ...model, id: "vendor/paid:free", pricing: { ...model.pricing, request: "1" } },
+    { ...model, id: "vendor/image:free", architecture: { output_modalities: ["image"] } },
+    { ...model, id: "vendor/plain:free", supported_parameters: [] },
+    { ...model, id: "z-ai/glm-5.3:free" },
+  ];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://openrouter.ai/api/v1/models/user");
+    assert.equal(options.headers.Authorization, "Bearer test-key");
+    return Response.json({ data });
+  });
+  const deployments = [];
+  gateway.deployments = async () => deployments;
+  gateway.request = async (route, body) => {
+    assert.equal(route, "/model/new");
+    assert.equal(body.model_name, "free/*");
+    assert.equal(body.litellm_params.model, "openrouter/*");
+    deployments.push(body);
+  };
+  const input = { provider: "free", apiKey: "test-key" };
+  await gateway.invoke("registerProvider", input);
+  assert.deepEqual(
+    (await gateway.list_models()).data.map(({ id }) => id),
+    ["free/z-ai/glm-5.3:free", "free/vendor/chat:free"]
+  );
+  await assert.rejects(gateway.invoke("chat", { model: "free/vendor/chat" }), /free OpenRouter/);
+  data.length = 0;
+  await assert.rejects(gateway.invoke("registerProvider", input), /No free OpenRouter/);
+});

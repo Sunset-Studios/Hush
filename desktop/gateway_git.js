@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -98,13 +99,13 @@ export async function remote_branches(project) {
   return Promise.all((await remotes(project)).map((remote) => remote_heads(project, remote)));
 }
 
-async function remote_switch_args(project, remote, branch, exists) {
+async function remote_base(project, remote, branch, reuse) {
   if (!(await remotes(project)).includes(remote)) throw new Error("Unknown remote.");
   if (typeof branch !== "string" || branch === "HEAD" || branch.startsWith("-"))
     throw new Error("Invalid branch name.");
   const ref = `refs/remotes/${remote}/${branch}`;
   await git(project, ["check-ref-format", `refs/heads/${branch}`]);
-  if (exists) {
+  if (reuse) {
     const upstream = await git(project, [
       "for-each-ref",
       "--format=%(upstream)",
@@ -112,7 +113,7 @@ async function remote_switch_args(project, remote, branch, exists) {
     ]);
     if (upstream !== ref)
       throw new Error(`Local ${branch} already exists with a different or no upstream.`);
-    return ["--", branch];
+    return null;
   }
   await git(
     project,
@@ -127,25 +128,101 @@ async function remote_switch_args(project, remote, branch, exists) {
     ],
     60000
   );
-  return ["-c", branch, ref];
+  return ref;
 }
 
-export async function switch_branch(project, branch, remote = null) {
-  const exists = (await local_branches(project)).includes(branch);
-  if (!remote && !exists) throw new Error("Unknown local branch.");
+export async function worktrees(project) {
+  const root = resolve(await git(project, ["rev-parse", "--show-toplevel"]));
+  const prefix = await git(project, ["rev-parse", "--show-prefix"]);
+  const output = await git(project, ["worktree", "list", "--porcelain", "-z"]);
+  const trees = [];
+  for (const [index, record] of output.split("\0\0").entries()) {
+    const fields = record.split("\0");
+    if (!record || fields.includes("bare") || fields.some((field) => field.startsWith("prunable")))
+      continue;
+    const directory = resolve(fields[0].slice("worktree ".length));
+    const branch = fields
+      .find((field) => field.startsWith("branch refs/heads/"))
+      ?.slice("branch refs/heads/".length);
+    const head = fields.find((field) => field.startsWith("HEAD "))?.slice(5);
+    trees.push({
+      path: directory === root ? project : resolve(directory, prefix),
+      branch,
+      head,
+      primary: index === 0,
+    });
+  }
+  return trees;
+}
+
+export async function validate_worktree(project, path, trees) {
+  trees ??= await worktrees(project);
+  if (!trees.some((tree) => tree.path === path)) throw new Error("Worktree no longer available.");
+  if (path !== project) {
+    const common = async (folder) =>
+      resolve(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    if ((await common(project)) !== (await common(path)))
+      throw new Error("Worktree belongs to another repository.");
+  }
+  return path;
+}
+
+async function check_project_folder(project, base) {
+  const prefix = await git(project, ["rev-parse", "--show-prefix"]);
+  if (prefix) {
+    const kind = await git(project, ["cat-file", "-t", `${base}:${prefix.slice(0, -1)}`]);
+    if (kind !== "tree") throw new Error("Project folder missing on that branch.");
+  }
+  return prefix;
+}
+
+export async function select_branch(project, { action, branch, remote, name }, folder = project) {
   try {
-    const args = remote
-      ? await remote_switch_args(project, remote, branch, exists)
-      : ["--", branch];
-    await git(project, ["switch", "--no-guess", "--no-overwrite-ignore", ...args], 60000);
+    const local = await local_branches(project);
+    if (action === "create" || action === "worktree") {
+      if (action === "worktree" && !name) name = `hush/${randomUUID().slice(0, 8)}`;
+      if (
+        typeof name !== "string" ||
+        !name ||
+        name.startsWith("-") ||
+        name === "HEAD" ||
+        name.startsWith("@{")
+      )
+        throw new Error("Invalid branch name.");
+      await git(project, ["check-ref-format", "--branch", name]);
+      if (local.includes(name)) throw new Error("That branch already exists.");
+      if (action === "create") {
+        await git(project, ["switch", "-c", name], 120000);
+        return project;
+      }
+      const root = resolve(await git(project, ["rev-parse", "--show-toplevel"]));
+      const prefix = await check_project_folder(project, "HEAD");
+      const label = name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
+      const target = join(dirname(root), `${basename(root)}-${label}-${randomUUID().slice(0, 8)}`);
+      await git(
+        project,
+        ["worktree", "add", "--quiet", "--no-track", "-b", name, "--", target, "HEAD"],
+        120000
+      );
+      return resolve(target, prefix);
+    }
+    if (action !== "switch") throw new Error("Unknown branch action.");
+    const exists = local.includes(branch);
+    if (!remote && !exists) throw new Error("Unknown local branch.");
+    const ref = remote ? await remote_base(project, remote, branch, exists) : null;
+    if (exists) {
+      const trees = await worktrees(folder);
+      const tree = trees.find((item) => item.branch === branch);
+      if (tree) return validate_worktree(folder, tree.path, trees);
+    }
+    await check_project_folder(project, ref || `refs/heads/${branch}`);
+    const args = ref ? ["--track", "-c", branch, ref] : ["--no-guess", "--", branch];
+    await git(project, ["switch", ...args], 120000);
+    return project;
   } catch (error) {
     if (error.code === undefined) throw error;
-    const message = error.stderr?.trim().split(/\r?\n/)[0];
-    if (message?.includes("would be overwritten"))
-      throw new Error("Local files would be overwritten. Save changes elsewhere first.", {
-        cause: error,
-      });
-    throw new Error(message || "Could not switch branches.", { cause: error });
+    throw new Error(error.stderr?.trim().split(/\r?\n/)[0] || "Could not complete branch action.", {
+      cause: error,
+    });
   }
-  return current_branch(project);
 }

@@ -6,7 +6,9 @@ import {
   local_branches,
   project_files,
   remote_branches,
-  switch_branch,
+  select_branch,
+  worktrees,
+  validate_worktree,
 } from "./gateway_git.js";
 import { tray_config } from "./config.js";
 import { serve_asset } from "./protocol.js";
@@ -34,29 +36,46 @@ let projects;
 async function load_projects() {
   try {
     const paths = JSON.parse(await readFile(projects_file, "utf8"));
-    if (
-      !Array.isArray(paths) ||
-      !paths.every((item) => typeof item === "string" && path.isAbsolute(item))
-    )
-      throw new Error("Invalid saved project list.");
-    return paths;
+    if (!Array.isArray(paths)) throw new Error("Invalid saved project list.");
+    return paths.map((item) => {
+      const entry = typeof item === "string" ? { folder: item } : item;
+      if (typeof entry?.folder !== "string" || !path.isAbsolute(entry.folder))
+        throw new Error("Invalid saved project folder.");
+      return entry;
+    });
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
-    return app.isPackaged ? [] : [app.getAppPath()];
+    return app.isPackaged ? [] : [{ folder: app.getAppPath() }];
   }
 }
 
-// The most recently selected folder is first. Only the native picker can add paths.
 async function describe_workspace(paths) {
-  const folders = paths.map((folder) => ({ path: folder, name: path.basename(folder) || folder }));
-  const workspace = paths[0];
-  if (!workspace || !(await project_available(workspace)))
+  const folders = paths.map(({ folder }) => ({
+    path: folder,
+    name: path.basename(folder) || folder,
+  }));
+  const entry = paths[0];
+  if (!entry || !(await project_available(entry.folder)))
     return { name: "Projects", branch: "", projects: folders, path: null };
+  const { folder } = entry;
+  const branch = await current_branch(folder);
+  const trees =
+    branch && entry.selected && entry.selected !== folder ? await worktrees(folder) : [];
+  if (
+    entry.selected &&
+    entry.selected !== folder &&
+    (!trees.some((tree) => tree.path === entry.selected) ||
+      !(await project_available(entry.selected)))
+  )
+    delete entry.selected;
+  const active = entry.selected || folder;
+  if (active !== folder) await validate_worktree(folder, active, trees);
   return {
     name: folders[0].name,
-    branch: await current_branch(workspace),
+    branch: active === folder ? branch : await current_branch(active),
     projects: folders,
-    path: workspace,
+    folder,
+    path: active,
   };
 }
 
@@ -69,15 +88,18 @@ async function project_available(folder) {
   }
 }
 
-async function select_project(folder) {
-  const paths = [folder, ...projects.filter((item) => item !== folder)];
+async function select_project(folder, selected) {
+  const entry = projects.find((item) => item.folder === folder) || { folder };
+  const paths = [
+    selected ? { folder, selected } : { ...entry },
+    ...projects.filter((item) => item.folder !== folder),
+  ];
   const result = await describe_workspace(paths);
-  if (!result.path) throw new Error("Project unavailable. Choose another folder.");
-  if (folder !== projects[0]) {
-    await writeFile(`${projects_file}.tmp`, JSON.stringify(paths), { mode: 0o600 });
-    await rename(`${projects_file}.tmp`, projects_file);
-    projects = paths;
-  }
+  if (!result.path || (selected && result.path !== selected))
+    throw new Error("Project unavailable. Choose another folder.");
+  await writeFile(`${projects_file}.tmp`, JSON.stringify(paths), { mode: 0o600 });
+  await rename(`${projects_file}.tmp`, projects_file);
+  projects = paths;
   return result;
 }
 
@@ -142,7 +164,7 @@ async function open_session(snapshot) {
 
 function start_gateway() {
   gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
-  let switching_branch = false;
+  let switching_project = false;
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
@@ -157,35 +179,48 @@ function start_gateway() {
       projects ??= await load_projects();
       return describe_workspace(projects);
     }
-    if (
-      switching_branch &&
-      ["agent", "selectProject", "openFolder", "switchBranch"].includes(action)
-    )
-      throw new Error("Branch switch in progress.");
-    if (["branches", "switchBranch", "projectFiles"].includes(action)) {
-      const project = projects?.[0];
-      if (!project || input.project !== project)
-        throw new Error("Select an available project first.");
-      if (action === "projectFiles") return project_files(project);
-      if (action === "branches" && input.remote) return remote_branches(project);
-      if (action === "branches")
-        return { branch: await current_branch(project), branches: await local_branches(project) };
+    const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
+    if (changing || action === "agent") {
+      if (switching_project) throw new Error("Project or branch selection in progress.");
       if (gateway.chat_controller) throw new Error("Wait for the active request to finish.");
-      switching_branch = true;
+    }
+    const entry = projects?.[0];
+    const project = entry?.selected || entry?.folder;
+    if (
+      ["branches", "selectBranch", "projectFiles", "agent"].includes(action) &&
+      (!project || input.project !== project)
+    )
+      throw new Error("Select an available project first.");
+    if (action === "projectFiles") return project_files(project);
+    if (action === "branches") {
+      if (input.remote) return remote_branches(project);
+      return {
+        branch: await current_branch(project),
+        branches: await local_branches(project),
+      };
+    }
+    if (changing) {
+      switching_project = true;
       try {
-        return await switch_branch(project, input.branch, input.remote);
+        if (action === "selectBranch") {
+          const selected = await select_branch(project, input.choice, entry.folder);
+          return await select_project(entry.folder, selected);
+        }
+        if (action === "selectProject") {
+          if (!projects?.some((item) => item.folder === input)) throw new Error("Unknown project.");
+          return await select_project(input);
+        }
+        projects ??= await load_projects();
+        const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+          properties: ["openDirectory"],
+        });
+        if (result.canceled) return null;
+        return await select_project(result.filePaths[0]);
       } finally {
-        switching_branch = false;
+        switching_project = false;
       }
     }
-    if (action === "selectProject") {
-      if (!projects?.includes(input)) throw new Error("Unknown project.");
-      return select_project(input);
-    }
     if (action === "agent") {
-      const project = projects?.[0];
-      if (!project || input.project !== project)
-        throw new Error("Select an available project first.");
       const cancel = () => gateway.chat_controller?.abort();
       event.sender.once("destroyed", cancel);
       event.sender.once("did-start-navigation", cancel);
@@ -205,6 +240,8 @@ function start_gateway() {
     }
     if (action === "openAttachment")
       return open_attachment(BrowserWindow.fromWebContents(event.sender));
+    if (action === "openRouterKeys")
+      return shell.openExternal("https://openrouter.ai/settings/keys");
     if (action === "chatgptUsage") return shell.openExternal("https://chatgpt.com/settings/usage");
     if (action === "chatgptLogin")
       return shell.openExternal("https://auth.openai.com/codex/device");
@@ -212,14 +249,6 @@ function start_gateway() {
       return gateway.invoke(action, input, (code) => {
         if (!event.sender.isDestroyed()) event.sender.send("hush:device-code", code);
       });
-    if (action === "openFolder") {
-      projects ??= await load_projects();
-      const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
-        properties: ["openDirectory"],
-      });
-      if (result.canceled) return null;
-      return select_project(result.filePaths[0]);
-    }
     return gateway.invoke(action, input);
   });
   void gateway.start();

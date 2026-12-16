@@ -88,6 +88,8 @@
       "desktop/icons/icon.png",
       "desktop/icons/hush.png",
       "desktop/icons/robotTemplate.png",
+      "desktop/icons/running*.png",
+      "desktop/icons/ready*.png",
       "desktop/main.js",
       "desktop/gateway*.js",
       "desktop/gateway*.py",
