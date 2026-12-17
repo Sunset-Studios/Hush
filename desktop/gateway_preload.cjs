@@ -20,7 +20,11 @@ contextBridge.exposeInMainWorld("hush", {
   sessionTitle: (request) => invoke("sessionTitle", request),
   openActionEditor: () => invoke("openActionEditor"),
   openSession: (session) => invoke("openSession", session),
-  readSession: () => invoke("readSession"),
+  updateSession: (update) => invoke("updateSession", update),
+  readSession: (callback) => {
+    ipcRenderer.on("hush:session", (_, update) => callback(update));
+    return invoke("readSession");
+  },
   sessionStatus: (status) => ipcRenderer.send("hush:session-status", status),
   hidePanel: () => ipcRenderer.send("hush:hide-panel"),
   projectFiles: (project) => invoke("projectFiles", { project }),

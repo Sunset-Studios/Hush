@@ -168,7 +168,7 @@ async function open_action_editor(owner) {
   }
 }
 
-async function open_session(snapshot) {
+async function open_session(owner, snapshot) {
   const url = new URL(app_url);
   url.searchParams.set("tray", "1");
   url.searchParams.set("session", "1");
@@ -183,7 +183,7 @@ async function open_session(snapshot) {
     show: false,
   });
   const contents = panel.webContents;
-  session_windows.set(contents, snapshot);
+  session_windows.set(contents, { owner, snapshot, listening: false });
   panel.once("closed", () => session_windows.delete(contents));
   try {
     await panel.loadURL(url.href);
@@ -203,7 +203,11 @@ function start_gateway() {
       throw new Error("Invalid Hush caller");
     }
     if (session_windows.has(event.sender)) {
-      if (action === "readSession") return session_windows.get(event.sender);
+      if (action === "readSession") {
+        const viewer = session_windows.get(event.sender);
+        viewer.listening = true;
+        return event.sender.send("hush:session", viewer.snapshot);
+      }
       throw new Error("Session windows are read-only.");
     }
 
@@ -215,7 +219,17 @@ function start_gateway() {
       throw new Error("Editor can only read projects.");
     if (action === "openActionEditor")
       return open_action_editor(BrowserWindow.fromWebContents(event.sender));
-    if (action === "openSession") return open_session(input);
+    if (action === "openSession") return open_session(event.sender, input);
+    if (action === "updateSession") {
+      for (const [contents, viewer] of session_windows) {
+        const { owner, snapshot } = viewer;
+        if (owner !== event.sender || snapshot.id !== input.id || contents.isDestroyed()) continue;
+        snapshot.model = input.model;
+        snapshot.turns[input.index] = input.turn;
+        if (viewer.listening) contents.send("hush:session", input);
+      }
+      return;
+    }
     const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
     if (changing || action === "agent") {
       if (switching_project) throw new Error("Project or branch selection in progress.");
@@ -263,7 +277,7 @@ function start_gateway() {
         switching_project = false;
       }
     }
-    if (action === "agent") {
+    if (action === "agent" || action === "chat") {
       const cancel = () => gateway.chat_controller?.abort();
       event.sender.once("destroyed", cancel);
       event.sender.once("did-start-navigation", cancel);

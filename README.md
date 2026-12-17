@@ -103,10 +103,11 @@ open a draft PR.” Git and `gh` must be on Hush's PATH.
 
 **Stop** cancels the active request or command and skips remaining tools.
 Completed changes remain. A turn allows 48 tool calls, with two minutes
-per command. Select a row in **Sessions** to inspect live activity or read
-the session summary. Click the **Open full session** icon at the top right to
-see saved prompts, tool activity and Markdown-formatted intermediate and final
-replies in a resizable window. **Follow up** returns to the composer with the
+per command. Select a row in **Sessions** to read the live transcript with
+Markdown replies and expandable tool calls. The transcript stays visible after
+completion, with a collapsible **Summary** at the end. Click **Open full session** at the top
+right at any time to see prompts, tool activity and Markdown-formatted replies
+in a resizable window. Leave it open to follow new turns in the same session. **Follow up** returns to the composer with the
 session selected.
 
 For each new session, Hush sends up to 4,000 characters of your first prompt
