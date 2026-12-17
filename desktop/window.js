@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, shell } from "electron";
 import path from "node:path";
 
 export function create_app_window(url, options, web_preferences) {
@@ -22,7 +22,12 @@ export function create_app_window(url, options, web_preferences) {
       event.preventDefault();
     }
   }
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url) && URL.canParse(url)) {
+      shell.openExternal(url).catch((error) => console.error("Could not open link:", error));
+    }
+    return { action: "deny" };
+  });
   window.webContents.on("will-navigate", block_external_navigation);
   window.webContents.on("will-redirect", block_external_navigation);
   return window;

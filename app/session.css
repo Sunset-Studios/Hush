@@ -63,6 +63,13 @@
   color: #ffada6;
   border-color: currentColor;
 }
+.response a {
+  color: #a9caff;
+  text-underline-offset: 0.15em;
+}
+.response a:is(:hover, :focus-visible) {
+  color: var(--mint);
+}
 .response > :not(header) {
   margin: 0 0 0.75em;
 }

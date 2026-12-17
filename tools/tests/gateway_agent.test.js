@@ -273,7 +273,31 @@ test("session formats assistant Markdown but keeps prompts, tools and untrusted 
   assert.match(html, /failed · `literal` &lt;script&gt;/);
   assert.match(html, /Use <code>npm test<\/code>/);
   assert.match(html, /<pre><code class="language-js">a &lt; b/);
-  assert.doesNotMatch(html, /<(img|script|a)\b/);
+  assert.doesNotMatch(html, /<(img|script)\b/);
+  assert.ok(
+    html.includes('<a href="https://example.org" target="_blank" rel="noopener noreferrer">go</a>')
+  );
+});
+
+test("transcript links web destinations only in assistant responses outside code", () => {
+  const html = render_transcript([
+    {
+      text: "https://prompt.example",
+      steps: [
+        { state: "done", label: "https://tool.example" },
+        { state: "response", label: "See https://example.org/path." },
+      ],
+      reply: [
+        "[Guide][docs] and <http://example.org>.",
+        "`https://code.example` [unsafe](javascript:alert(1)) [local](file:///tmp/test)",
+        "[docs]: https://example.org/docs?a=1&b=2#intro",
+      ].join("\n\n"),
+    },
+  ]);
+  assert.deepEqual(
+    Array.from(html.matchAll(/<a href="([^"]+)"/g), (match) => match[1]),
+    ["https://example.org/path", "https://example.org/docs?a=1&amp;b=2#intro", "http://example.org"]
+  );
 });
 
 test("full session collapses consecutive tools without hiding intermediate replies", () => {
