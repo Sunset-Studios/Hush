@@ -55,6 +55,17 @@ one login in `gateway/chatgpt/auth.json` (a private, unencrypted token file).
 **Disconnect** removes this file and its deployment. To revoke a session,
 sign it out in ChatGPT security settings.
 
+## Quick Actions
+
+Choose **New action** above Sessions. Enter a name and system prompt, pick a
+colored icon, and save. **Current scope** uses the active checkout or chat;
+picking a saved project switches Hush to that project's selected checkout.
+Enable **Prompt for additional info** to collect input before each run.
+
+Click a button to start a new session with the selected model. Follow-ups keep
+the action's instructions. Actions are saved locally, six per page. Scroll
+sideways over the buttons or use the arrows to change pages.
+
 ## Sessions
 
 Auto uses the first available model. Press Enter to run or Shift+Enter for a new

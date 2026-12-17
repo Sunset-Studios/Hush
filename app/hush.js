@@ -1,4 +1,5 @@
 import { create_file_picker } from "./file_picker.js";
+import { create_quick_actions } from "./quick_actions.js";
 import { format_step } from "./transcript.js";
 import { create_widgets, mint, muted, white, ink, line, inset, surface } from "./widgets.js";
 
@@ -45,6 +46,18 @@ export function mount_hush() {
     scroll_list,
     ready,
   } = widgets;
+  let selected_action = null;
+  const draw_actions = create_quick_actions(
+    widgets,
+    (action) => {
+      if (!action.ask) return run(action);
+      selected_action = action;
+      set_value("details", "");
+      open("details");
+      focus("details");
+    },
+    report
+  );
   const model_scroll = { offset: 0 };
   const model_row = 56;
   let model_choices = [];
@@ -503,8 +516,8 @@ export function mount_hush() {
     localStorage.setItem(key, JSON.stringify(sessions));
   }
 
-  function save_turn(text, reply, result) {
-    session ??= { id: crypto.randomUUID(), turns: [] };
+  function save_turn(text, reply, result, action) {
+    session ??= { id: crypto.randomUUID(), turns: [], system: action?.prompt };
     session.model = active_model;
     session.turns.push({
       text,
@@ -560,9 +573,17 @@ export function mount_hush() {
     open(destination);
   }
 
-  async function run() {
-    if (menu || choosing_project || view === "running") return;
-    const text = prompt().value.trim();
+  async function run(action = null) {
+    if ((menu && menu !== "details") || choosing_project || view === "running") return;
+    const details = action?.ask ? controls.details.value.trim() : "";
+    if (action?.ask && !details) {
+      notice = "Enter additional info first.";
+      focus("details");
+      return;
+    }
+    const text = action
+      ? `Run ${action.name}${details ? `\n\n${details}` : ""}`
+      : prompt().value.trim();
     if (!text) {
       focus("prompt");
       return;
@@ -579,14 +600,37 @@ export function mount_hush() {
       notice = "Select a model. Your last route is unavailable.";
       return;
     }
-    const content = attachment?.url
-      ? [
-          { type: "text", text },
-          { type: "image_url", image_url: { url: attachment.url } },
-        ]
-      : attachment
-        ? `${text}\n\n${attachment.name}:\n${attachment.text}`
-        : text;
+    if (action) {
+      if (action.project && action.project !== workspace.folder) {
+        if (prompt().value || attachment) {
+          notice = "Clear your draft before switching projects.";
+          redraw();
+          return;
+        }
+        choosing_project = true;
+        try {
+          workspace = await api.selectProject(action.project);
+          load_history();
+        } catch (reason) {
+          report(reason);
+          return;
+        } finally {
+          choosing_project = false;
+        }
+      }
+      clear_session();
+      open();
+    }
+    const content = action
+      ? text
+      : attachment?.url
+        ? [
+            { type: "text", text },
+            { type: "image_url", image_url: { url: attachment.url } },
+          ]
+        : attachment
+          ? `${text}\n\n${attachment.name}:\n${attachment.text}`
+          : text;
     let completed = false;
     const previous = view;
     const pending = [...messages, { role: "user", content }];
@@ -601,12 +645,13 @@ export function mount_hush() {
     view = "running";
     api.sessionStatus("running");
     error = notice = "";
-    set_value("prompt", "");
+    if (!action) set_value("prompt", "");
     redraw();
     try {
+      const system = action?.prompt || session?.system;
       const request = {
         model: active_model,
-        messages: pending,
+        messages: system ? [{ role: "system", content: system }, ...pending] : pending,
         summary: { text, previous: session?.turns.at(-1)?.summary },
       };
       const result = workspace.path
@@ -615,8 +660,8 @@ export function mount_hush() {
       const reply = result.choices[0].message.content;
       if (typeof reply !== "string") throw new Error("No text returned by the model.");
       messages = [...pending, { role: "assistant", content: reply }];
-      clear_attachment();
-      save_turn(text, reply, result);
+      if (!action) clear_attachment();
+      save_turn(text, reply, result, action);
       completed = true;
     } catch (reason) {
       const stopped = /abort/i.test(reason.message);
@@ -624,12 +669,12 @@ export function mount_hush() {
         if (steps.at(-1).state === "running") steps.at(-1).state = "interrupted";
         const reply = `${stopped ? "Stopped" : reason.message}. Changes may remain. Open the full session before continuing.\nLast action: ${steps.at(-1).label}`;
         messages = [...pending, { role: "assistant", content: reply }];
-        clear_attachment();
-        save_turn(text, reply);
+        if (!action) clear_attachment();
+        save_turn(text, reply, undefined, action);
       } else {
         if (menu === "session") open();
         view = previous;
-        set_value("prompt", [text, prompt().value].filter(Boolean).join("\n"));
+        if (!action) set_value("prompt", [text, prompt().value].filter(Boolean).join("\n"));
         if (!stopped) report(reason);
         else notice = "Request stopped";
       }
@@ -1340,7 +1385,7 @@ export function mount_hush() {
       button("Back", 10, 10, 34, 34, () => open(parent));
       icon("back", 27, 27, 17, muted);
     }
-    label(title, parent ? 50 : 19, 27, 16, white, 620);
+    label(title, parent ? 50 : 19, 27, 16, white, 620, w - (parent ? 98 : 67));
     close_menu(w);
     box(14, 52, w - 28, 1, line, null, 0);
   }
@@ -1540,6 +1585,19 @@ export function mount_hush() {
     );
   }
   function draw_menu(w, h) {
+    if (menu === "details") {
+      if (choosing_project) {
+        label("Switching project…", 20, 27, 14, muted);
+        return;
+      }
+      menu_header(w, selected_action.name);
+      const project = selected_action.project || workspace.path || "Chat";
+      label(`Run in: ${project}`, 20, 76, 13, muted, 500, w - 40);
+      box(16, 100, w - 32, h - 158, inset, line);
+      field("details", "Additional info…", 28, 112, w - 56, h - 182, 15);
+      primary(w, h, "Run", () => run(selected_action));
+      return;
+    }
     if (spend) return draw_spend(w, h);
     if (menu === "settings") return draw_settings(w, h);
     if (menu === "session") return draw_session(w, h);
@@ -1695,14 +1753,17 @@ export function mount_hush() {
     }
   }
   function draw(w, h) {
-    const panel_height = Math.min(232, Math.max(164, h - 192));
+    const panel_height = Math.min(232, Math.max(164, h - 248));
+    const actions_height = Math.min(164, Math.max(122, h - panel_height - 84));
     if (menu) draw_menu(w, h);
     else {
       header(w);
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
-      if (!choosing_project && !files.draw(w, panel_height, h - panel_height))
-        draw_sessions(w, panel_height, h - panel_height);
+      if (!choosing_project && !files.draw(w, panel_height, h - panel_height)) {
+        draw_actions(w, panel_height, actions_height, view === "running");
+        draw_sessions(w, panel_height + actions_height, h - panel_height - actions_height);
+      }
     }
     if (menu !== "account" && menu !== "session" && (error || notice)) {
       const y = menu ? h - (menu === "connect" || menu === "add" ? 28 : 18) : panel_height - 78;
@@ -1711,12 +1772,16 @@ export function mount_hush() {
     }
   }
   window.addEventListener("keydown", (event) => {
+    if (choosing_project) return;
     if (event.key === "Escape") {
       if (menu) open();
       else if (!event.repeat) api?.hidePanel();
     }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      if (menu === "connect") save_provider();
+      if (menu === "details") {
+        event.preventDefault();
+        run(selected_action);
+      } else if (menu === "connect") save_provider();
       else if (menu === "add") save_model();
       else if (menu === "branches" && branch_list.creating) create_branch();
       else if (!menu && prompt()?.is_focused && view !== "running") {

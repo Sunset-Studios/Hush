@@ -108,6 +108,22 @@ test("a failed summary preserves a completed chat reply", async (t) => {
   assert.equal(result.summary_error, "Summary timed out");
 });
 
+test("Quick Actions combine the custom and project prompts without changing history", async (t) => {
+  const { gateway, input, run } = await setup(t);
+  input.messages.unshift({ role: "system", content: "Review the diff for regressions." });
+  const history = structuredClone(input.messages);
+  gateway.request = async (_, { messages }) => {
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].role, "system");
+    assert.match(messages[0].content, /You are Hush/);
+    assert.ok(messages[0].content.endsWith(history[0].content));
+    assert.deepEqual(messages[1], history[1]);
+    return done;
+  };
+  await run();
+  assert.deepEqual(input.messages, history);
+});
+
 test("agent rejects a mismatched project before requesting a completion", async (t) => {
   const { input, run, gateway } = await setup(t);
   gateway.request = () => assert.fail("unexpected request");

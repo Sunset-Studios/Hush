@@ -12,6 +12,7 @@ export const inset = "#11161e";
 export const surface = "#232c38";
 const family = '"Inter Variable", system-ui, sans-serif';
 const paths = {
+  bolt: "M14 2 4 14h7l-1 8 10-12h-7Z",
   up: "M5 15l7-7 7 7",
   folder: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z",
   branch:
@@ -60,6 +61,7 @@ export function create_widgets(draw) {
   let frame = 0;
   let clicked = null;
   let list = null;
+  let pager = null;
   let drag_offset = null;
   let suppress_click = false;
 
@@ -112,7 +114,7 @@ export function create_widgets(draw) {
       height = canvas.clientHeight,
       scale = devicePixelRatio;
     w = tray ? width : Math.min(520, Math.max(1, width - 20));
-    h = tray ? height : Math.min(424, Math.max(284, height - 20));
+    h = tray ? height : Math.min(588, Math.max(358, height - 20));
     origin_x = Math.floor((width - w) / 2);
     origin_y = Math.floor((height - h) / 2);
     if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
@@ -121,7 +123,7 @@ export function create_widgets(draw) {
     ctx.clearRect(0, 0, width, height);
     ctx.translate(origin_x, origin_y);
     canvas.style.cursor = "";
-    list = null;
+    list = pager = null;
     UI.reset_ui(w, h);
     if (!tray) UI.push_draw_command(backdrop);
     UI.panel(
@@ -319,6 +321,11 @@ export function create_widgets(draw) {
       if (event.ctrlKey) return;
       const x = event.offsetX - origin_x;
       const y = event.offsetY - origin_y;
+      if (pager && x >= 0 && x < w && y >= pager.top && y < pager.bottom) {
+        event.preventDefault();
+        pager.scroll(event);
+        return;
+      }
       if (!list || x < 0 || x >= w || y < list.top || y >= list.top + list.height) {
         if (UI.scroll_input(x, y, event)) event.preventDefault();
         return;
@@ -389,6 +396,9 @@ export function create_widgets(draw) {
     icon,
     field,
     scroll_list,
+    horizontal_pager(top, bottom, scroll) {
+      pager = { top, bottom, scroll };
+    },
     controls,
     ready,
     redraw,
