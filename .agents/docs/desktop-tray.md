@@ -55,7 +55,16 @@ suffix. Report failures without losing the new selection. Unchecked local
 branches also offer confirmed deletion via `git branch -d`.
 `desktop/gateway_git.js` retains project subfolder scope and validates paths against Git.
 The main process blocks selection changes during agent runs.
-The main panel contains the editable composer and scrollable Sessions list.
+The main panel contains the editable composer, Quick Actions and scrollable Sessions.
+`app/quick_actions.js` pages six buttons at a time. The single `?quick-action=1`
+editor uses `app/action_editor.js` and can only read the workspace through the
+bridge. Saving writes `hush.quickActions` in local storage; the panel listens for
+storage changes and shows the newest page. Project pins store the project folder,
+not the worktree. Launch through `selectProject` before running a pinned action
+in another project. Action sessions persist `system` separately from turns;
+the agent combines it with its own instructions in one system message.
+Verify saving seven actions, paging back, prompting for details, and resuming
+an action session after switching projects.
 The header chart toggles the same 30-day model usage breakdown as
 **Settings → Model usage**. Both fetch fresh gateway data on open.
 `spend()` runs `desktop/gateway_usage.py` with the gateway runtime for a

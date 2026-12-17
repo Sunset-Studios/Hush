@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("hush", {
   onActivity: (callback) => ipcRenderer.on("hush:activity", (_, progress) => callback(progress)),
   stop: () => invoke("stop"),
   sessionTitle: (request) => invoke("sessionTitle", request),
+  openActionEditor: () => invoke("openActionEditor"),
   openSession: (session) => invoke("openSession", session),
   readSession: () => invoke("readSession"),
   sessionStatus: (status) => ipcRenderer.send("hush:session-status", status),

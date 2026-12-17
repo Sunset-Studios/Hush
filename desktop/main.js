@@ -135,6 +135,38 @@ async function open_attachment(parent) {
 }
 
 const session_windows = new Map();
+let action_editor;
+
+async function open_action_editor(owner) {
+  if (action_editor) {
+    action_editor.show();
+    return;
+  }
+  const url = new URL(app_url);
+  url.searchParams.set("tray", "1");
+  url.searchParams.set("quick-action", "1");
+  const panel = create_app_window(url.href, {
+    width: 440,
+    height: 516,
+    useContentSize: true,
+    resizable: false,
+    backgroundColor: "#191f29",
+    autoHideMenuBar: true,
+    show: false,
+  });
+  action_editor = panel;
+  panel.once("closed", () => {
+    action_editor = null;
+    if (!quitting && owner && !owner.isDestroyed()) owner.show();
+  });
+  try {
+    await panel.loadURL(url.href);
+    panel.show();
+  } catch (error) {
+    if (!panel.isDestroyed()) panel.destroy();
+    throw error;
+  }
+}
 
 async function open_session(snapshot) {
   const url = new URL(app_url);
@@ -174,11 +206,16 @@ function start_gateway() {
       if (action === "readSession") return session_windows.get(event.sender);
       throw new Error("Session windows are read-only.");
     }
-    if (action === "openSession") return open_session(input);
+
     if (action === "workspace") {
       projects ??= await load_projects();
       return describe_workspace(projects);
     }
+    if (event.sender === action_editor?.webContents)
+      throw new Error("Editor can only read projects.");
+    if (action === "openActionEditor")
+      return open_action_editor(BrowserWindow.fromWebContents(event.sender));
+    if (action === "openSession") return open_session(input);
     const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
     if (changing || action === "agent") {
       if (switching_project) throw new Error("Project or branch selection in progress.");
