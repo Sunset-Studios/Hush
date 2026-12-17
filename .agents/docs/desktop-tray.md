@@ -78,7 +78,8 @@ The **Open full session** header icon sends a snapshot to a resizable, frameless
 `app/session.js`. Drag the Hush header to move it or click **X** to close it.
 Both views use the selectable HTML transcript in `app/transcript_view.js` below their canvas headers.
 `app/session_markdown.js` renders only assistant text as Markdown, with raw
-HTML, navigation and embedded images disabled. Prompts and tool activity are
+HTML and embedded images disabled. HTTP(S) links open in the default browser
+without navigating the session window. Prompts and tool activity are
 escaped plain text. Consecutive tool calls are grouped in a collapsed disclosure
 between messages. The main process routes turn updates by sending panel and session ID,
 updates the snapshot even while the viewer loads, and releases it on close.
