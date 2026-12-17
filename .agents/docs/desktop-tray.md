@@ -73,16 +73,19 @@ read-only aggregate of LiteLLM spend logs, including zero-cost requests.
 catalog. Unpriced rows retain their counts and spend with a null estimate.
 On each idle row, **Follow Up** loads the conversation into the composer and
 **Archive** deletes it from local project history. Both preserve unsent drafts.
-Selecting a row shows a read-only summary or live activity for a running session.
+Selecting a row shows the live transcript, with a collapsible summary at the end of completed sessions.
 The **Open full session** header icon sends a snapshot to a resizable, frameless window running
 `app/session.js`. Drag the Hush header to move it or click **X** to close it.
-The separate viewer uses a selectable HTML transcript below its canvas header.
+Both views use the selectable HTML transcript in `app/transcript_view.js` below their canvas headers.
 `app/session_markdown.js` renders only assistant text as Markdown, with raw
 HTML, navigation and embedded images disabled. Prompts and tool activity are
 escaped plain text. Consecutive tool calls are grouped in a collapsed disclosure
-between messages. The main process scopes the snapshot to that window's web
-contents and releases it on close. The viewer has no gateway actions beyond
-reading its snapshot. Intermediate assistant text accompanying tool calls is
+between messages. The main process routes turn updates by sending panel and session ID,
+updates the snapshot even while the viewer loads, and releases it on close.
+`readSession` subscribes the read-only viewer to the initial snapshot and
+subsequent turn replacements on the same ordered IPC channel. Both chat and
+agent runs send the final reply before summarization. Pending turns stay out
+of saved history until completion or an interruption with activity. Intermediate assistant text accompanying tool calls is
 stored in turn steps with state `response`, in order with tool labels. Older
 sessions only have the activity and replies saved at the time. Sessions are stored
 in renderer local storage by working folder. On first save, `sessionTitle` runs
@@ -101,7 +104,7 @@ Hiding the panel keeps work running; navigation, window destruction, Stop
 and gateway shutdown cancel the run.
 
 [`app/hush.js`](../../app/hush.js) draws with Sundown's immediate-mode 2D
-widgets. Keep all panel UI in `#ui-canvas`, including inputs, icons, previews,
+widgets. Except for the shared transcript, keep panel UI in `#ui-canvas`, including inputs, icons, previews,
 and the browser backdrop. Use `UI.input` with `text_edit: true` for editable
 text. `immediate.js` stores named fields in `UIContext.input_field_state`
 and manages focus, selection and idle caret redraws through `UIContext.text_input`.

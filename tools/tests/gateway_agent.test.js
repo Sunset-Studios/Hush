@@ -69,13 +69,14 @@ test("titles prefer another free route over a paid fallback and reject invalid l
 });
 
 test("one tool-free summary follows the final response without changing conversation history", async (t) => {
-  const { gateway, input, run } = await setup(t);
+  const { gateway, input, run, events } = await setup(t);
   input.summary = { text: "Work here", previous: "The project was initialized." };
   const requests = [];
   gateway.request = async (_, body) => {
     requests.push(structuredClone(body));
     if (requests.length === 1) return calls(["read_file", { path: "missing" }]);
     if (requests.length === 2) return structuredClone(done);
+    assert.deepEqual(events.at(-1), { state: "reply", label: "Done" });
     return {
       choices: [{ message: { content: "Project initialized. File missing. Extra detail." } }],
     };
@@ -102,7 +103,9 @@ test("a failed summary preserves a completed chat reply", async (t) => {
     if (++requests === 1) return structuredClone(done);
     throw new Error("Summary timed out");
   };
-  const result = await gateway.invoke("chat", input);
+  const events = [];
+  const result = await gateway.invoke("chat", input, (event) => events.push(event));
+  assert.deepEqual(events, [{ state: "reply", label: "Done" }]);
   assert.equal(requests, 2);
   assert.equal(result.choices[0].message.content, "Done");
   assert.equal(result.summary_error, "Summary timed out");
@@ -225,6 +228,32 @@ test("session transcript keeps intermediate responses in order without duplicati
       "Hush: Done",
     ].join("\n\n")
   );
+});
+
+test("live transcript includes pending prompts and trailing tools before a final reply", () => {
+  const turn = { text: "New", steps: [], running: true };
+  const turns = [{ text: "Earlier", reply: "Previous" }, turn];
+  assert.match(render_transcript(turns), /Previous.*New.*Thinking…/s);
+  turn.steps.push(
+    { state: "response", label: "**Checking**" },
+    { state: "running", label: "Read <file>" }
+  );
+  const html = render_transcript(turns);
+  assert.match(
+    html,
+    /<strong>Checking<\/strong>.*1 tool call.*running · Read &lt;file&gt;.*<\/details>.*Read &lt;file&gt;/s
+  );
+  turn.steps.at(-1).state = "done";
+  turn.reply = "**Finished**";
+  assert.match(render_transcript(turns), /done · Read.*<strong>Finished<\/strong>.*Summarizing…/s);
+  turn.running = false;
+  assert.doesNotMatch(render_transcript(turns), /role="status"/);
+});
+
+test("an unsaved stopped turn shows a plain text status without inventing a reply", () => {
+  const html = render_transcript([{ text: "New", steps: [], error: "Stopped <now>" }]);
+  assert.match(html, /Stopped &lt;now&gt;/);
+  assert.doesNotMatch(html, /<header>Hush|Thinking…/);
 });
 
 test("session formats assistant Markdown but keeps prompts, tools and untrusted markup inert", () => {

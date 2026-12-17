@@ -24,6 +24,8 @@ export function render_transcript(turns) {
     }
     if (role === "You") {
       html += `<section class="prompt"><header>You</header><div>${escape_text(text)}</div></section>`;
+    } else if (role === "Status") {
+      html += `<div role="status" class="${failed ? "failed" : "progress"}">${escape_text(text)}</div>`;
     } else {
       html += `<section class="response"><header>Hush</header>${markdown.render(text)}</section>`;
     }

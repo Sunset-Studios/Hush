@@ -115,8 +115,14 @@ export function create_widgets(draw) {
       scale = devicePixelRatio;
     w = tray ? width : Math.min(520, Math.max(1, width - 20));
     h = tray ? height : Math.min(588, Math.max(358, height - 20));
-    origin_x = Math.floor((width - w) / 2);
-    origin_y = Math.floor((height - h) / 2);
+    const x = Math.floor((width - w) / 2);
+    const y = Math.floor((height - h) / 2);
+    if (origin_x !== x || origin_y !== y) {
+      origin_x = x;
+      origin_y = y;
+      document.body.style.setProperty("--panel-x", `${x}px`);
+      document.body.style.setProperty("--panel-y", `${y}px`);
+    }
     if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
     if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);

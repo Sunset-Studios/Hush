@@ -560,6 +560,7 @@ export class Gateway {
           }
           const reply = result?.choices?.[0]?.message?.content;
           if (input.summary && typeof reply === "string") {
+            on_event?.({ state: "reply", label: reply });
             try {
               signal.throwIfAborted();
               result.summary = await summarize_session(complete, input.summary, reply);

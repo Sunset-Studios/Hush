@@ -1,13 +1,10 @@
 import { create_widgets, line, mint, muted, white } from "./widgets.js";
-import { render_transcript } from "./session_markdown.js";
-import "./session.css";
+import { create_transcript } from "./transcript_view.js";
 
 export async function mount_session() {
   let title = "Session";
   let details = "";
-  const transcript = document.createElement("main");
-  transcript.className = "transcript";
-  transcript.tabIndex = 0;
+  const { element: transcript, update: update_transcript } = create_transcript();
   transcript.textContent = "Loading session…";
   const { box, button, icon, label, redraw } = create_widgets(draw);
   document.title = "Hush — Full session";
@@ -16,14 +13,20 @@ export async function mount_session() {
     "position: fixed; inset: 6px 56px auto 6px; height: 50px; -webkit-app-region: drag;";
   document.body.append(drag_region, transcript);
   try {
-    const { model, turns, title: saved_title } = await window.hush.readSession();
-    title = saved_title || turns[0].text;
-    details = `${turns.length === 1 ? "1 turn" : `${turns.length} turns`} · ${model}`;
-    transcript.innerHTML = render_transcript(turns);
+    await window.hush.readSession(update);
   } catch (error) {
     transcript.textContent = `Could not load session: ${error.message}`;
   }
   redraw();
+
+  function update(snapshot) {
+    const { model, title: saved_title, turns } = snapshot;
+    if (turns) title = saved_title || turns[0].text;
+    update_transcript(snapshot);
+    const count = transcript.childElementCount;
+    details = `${count === 1 ? "1 turn" : `${count} turns`} · ${model}`;
+    redraw();
+  }
 
   function draw(w) {
     icon("logo", 35, 32, 26);
