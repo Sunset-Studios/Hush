@@ -7,8 +7,8 @@ the menu bar or system tray. Click the robot icon to open the panel
 (on Linux, choose **Open panel**). Click away or press Escape to hide it
 and keep your work. Use **Quit** in the tray menu to exit.
 
-The tray robot shows an amber clock while a session runs and a green checkmark
-when the reply is ready. A short two-note chime plays even with the panel hidden.
+The tray robot shows an amber clock while any session runs and a green checkmark
+when the last one finishes successfully. A short two-note chime plays even with the panel hidden.
 Opening or hiding the panel clears the checkmark. Stopped and failed runs
 stay silent.
 
@@ -72,6 +72,13 @@ Auto uses the first available model. Press Enter to run or Shift+Enter for a new
 line. Attach a text file or image with the paperclip, drag and drop, or paste an
 image. Open the project dropdown and choose **Add project** to save a folder.
 Hush remembers the last project and its selected worktree.
+
+The composer is ready for a new session as soon as you send. Start another
+prompt, launch a Quick Action, or switch projects or worktrees while earlier
+sessions continue. Return to a checkout to see its **Working…** rows. Open a
+row to follow progress or **Stop** just that session. Use separate worktrees
+for concurrent edits to the same files. Hush won't switch branches in place
+or remove a worktree while an agent is using that checkout.
 
 New sessions use the current checkout. Click the branch in the header to switch
 to a local or remote branch, or choose **+ New branch** to create and switch to

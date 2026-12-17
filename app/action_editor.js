@@ -2,21 +2,27 @@ import { create_widgets, mint, muted, white, ink, line, inset, surface } from ".
 import { action_icons, actions_key, load_actions } from "./quick_actions.js";
 
 export function mount_action_editor() {
-  document.title = "New Quick Action";
-  const { button, label, box, icon, field, focus, controls, redraw, scroll_list } =
-    create_widgets(draw);
+  const edit = new URLSearchParams(location.search).get("edit");
+  const index = edit === null ? null : Number(edit);
+  const existing = index === null ? null : load_actions()[index];
+  document.title = index === null ? "New Quick Action" : "Edit Quick Action";
+  const { button, label, box, icon, field, focus, controls, redraw, scroll_list } = create_widgets(
+    draw,
+    existing && { name: existing.name, system: existing.prompt }
+  );
   const scopes = [{ name: "Current scope", path: null }];
   const scroll = { offset: 0 };
-  let scope = scopes[0];
+  let scope = existing?.project ? { name: existing.project, path: existing.project } : scopes[0];
   let selecting = false;
-  let ask = false;
-  let symbol = "bolt";
-  let error = "";
+  let ask = existing?.ask ?? false;
+  let symbol = existing?.icon ?? "bolt";
+  let error = index !== null && !existing ? "This action no longer exists." : "";
   focus("name");
   window.hush
     ?.workspace()
     .then(({ projects }) => {
       scopes.push(...projects);
+      scope = scopes.find((item) => item.path === scope.path) ?? scope;
       redraw();
     })
     .catch((reason) => {
@@ -32,13 +38,28 @@ export function mount_action_editor() {
       focus(name ? "system" : "name");
       return;
     }
+    persist({ name, prompt, project: scope.path, ask, icon: symbol });
+  }
+
+  function delete_action() {
+    if (window.confirm(`Delete Quick Action "${existing.name}"? This cannot be undone.`)) {
+      persist(null);
+    }
+  }
+
+  function persist(action) {
     try {
       const actions = load_actions();
-      actions.push({ name, prompt, project: scope.path, ask, icon: symbol });
+      if (index === null) actions.push(action);
+      else if (!existing || JSON.stringify(actions[index]) !== JSON.stringify(existing)) {
+        error = "Action changed or removed. Reopen the editor.";
+        return;
+      } else if (action === null) actions.splice(index, 1);
+      else actions[index] = action;
       localStorage.setItem(actions_key, JSON.stringify(actions));
       window.close();
     } catch {
-      error = "Could not save this action on this device.";
+      error = `Could not ${action === null ? "delete" : "save"} this action on this device.`;
     }
   }
 
@@ -108,6 +129,10 @@ export function mount_action_editor() {
       icon(name, x + (step - 6) / 2, h - 110, 19, color);
     });
     label(error, 20, h - 73, 12, "#ffadab", 450, width);
+    if (existing) {
+      button("Delete action", 20, h - 54, 104, 36, delete_action);
+      label("Delete action", 20, h - 36, 13, "#ffadab", 550, 104, false, "center");
+    }
     button("Cancel", w - 232, h - 54, 80, 36, () => window.close());
     label("Cancel", w - 232, h - 36, 13, muted, 550, 80, false, "center");
     button("Save action", w - 142, h - 54, 122, 36, save, mint);

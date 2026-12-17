@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { readdir } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { readdir, realpath } from "node:fs/promises";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
@@ -184,8 +184,22 @@ export async function select_branch(
   project,
   { action, branch, remote, name, target = project },
   folder = project,
-  on_warning = console.warn
+  on_warning = console.warn,
+  runs = new Map()
 ) {
+  async function require_idle(checkout) {
+    if (!runs.size) return;
+    const root = resolve(await git(checkout, ["rev-parse", "--show-toplevel"]));
+    for (const { project } of runs.values()) {
+      if (!project) continue;
+      const active = await realpath(project);
+      if (active === root || active.startsWith(root + sep))
+        throw new Error(
+          "This checkout is in use. Choose another worktree or wait for its sessions to finish."
+        );
+    }
+  }
+
   try {
     if (action === "remove_worktree") {
       const trees = await worktrees(folder);
@@ -193,6 +207,7 @@ export async function select_branch(
       if (target === folder || !tree || tree.primary || !tree.branch || tree.branch !== branch)
         throw new Error("Select an available linked worktree to delete.");
       await validate_worktree(folder, target, trees);
+      await require_idle(target);
       await git(folder, ["worktree", "remove", "--", tree.directory], 120000);
       const selected = target === project ? folder : project;
       if (tree.managed) {
@@ -225,6 +240,7 @@ export async function select_branch(
       await git(project, ["check-ref-format", "--branch", name]);
       if (local.includes(name)) throw new Error("That branch already exists.");
       if (action === "create") {
+        await require_idle(project);
         await git(project, ["switch", "-c", name], 120000);
         return project;
       }
@@ -251,6 +267,7 @@ export async function select_branch(
     }
     await check_project_folder(project, ref || `refs/heads/${branch}`);
     const args = ref ? ["--track", "-c", branch, ref] : ["--no-guess", "--", branch];
+    await require_idle(project);
     await git(project, ["switch", ...args], 120000);
     return project;
   } catch (error) {

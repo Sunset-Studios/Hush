@@ -137,7 +137,7 @@ async function open_attachment(parent) {
 const session_windows = new Map();
 let action_editor;
 
-async function open_action_editor(owner) {
+async function open_action_editor(owner, index) {
   if (action_editor) {
     action_editor.show();
     return;
@@ -145,6 +145,10 @@ async function open_action_editor(owner) {
   const url = new URL(app_url);
   url.searchParams.set("tray", "1");
   url.searchParams.set("quick-action", "1");
+  if (index != null) {
+    if (!Number.isSafeInteger(index) || index < 0) throw new Error("Invalid action index.");
+    url.searchParams.set("edit", String(index));
+  }
   const panel = create_app_window(url.href, {
     width: 440,
     height: 516,
@@ -218,7 +222,7 @@ function start_gateway() {
     if (event.sender === action_editor?.webContents)
       throw new Error("Editor can only read projects.");
     if (action === "openActionEditor")
-      return open_action_editor(BrowserWindow.fromWebContents(event.sender));
+      return open_action_editor(BrowserWindow.fromWebContents(event.sender), input);
     if (action === "openSession") return open_session(event.sender, input);
     if (action === "updateSession") {
       for (const [contents, viewer] of session_windows) {
@@ -233,7 +237,6 @@ function start_gateway() {
     const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
     if (changing || action === "agent") {
       if (switching_project) throw new Error("Project or branch selection in progress.");
-      if (gateway.chat_controller) throw new Error("Wait for the active request to finish.");
     }
     const entry = projects?.[0];
     const project = entry?.selected || entry?.folder;
@@ -258,9 +261,15 @@ function start_gateway() {
       try {
         if (action === "selectBranch") {
           let warning = "";
-          const selected = await select_branch(project, input.choice, entry.folder, (message) => {
-            warning = message;
-          });
+          const selected = await select_branch(
+            project,
+            input.choice,
+            entry.folder,
+            (message) => {
+              warning = message;
+            },
+            gateway.runs
+          );
           return { ...(await select_project(entry.folder, selected)), warning };
         }
         if (action === "selectProject") {
@@ -277,8 +286,13 @@ function start_gateway() {
         switching_project = false;
       }
     }
+    if (action === "stop" && input !== undefined)
+      return gateway.invoke("stop", `${event.sender.id}:${input}`);
     if (action === "agent" || action === "chat") {
-      const cancel = () => gateway.chat_controller?.abort();
+      const id = input.run_id;
+      if (typeof id !== "string" || !id) throw new Error("Missing session ID.");
+      input.run_id = `${event.sender.id}:${id}`;
+      const cancel = () => gateway.runs.get(input.run_id)?.controller.abort();
       event.sender.once("destroyed", cancel);
       event.sender.once("did-start-navigation", cancel);
       try {
@@ -286,7 +300,8 @@ function start_gateway() {
           action,
           input,
           (progress) => {
-            if (!event.sender.isDestroyed()) event.sender.send("hush:activity", progress);
+            if (!event.sender.isDestroyed())
+              event.sender.send("hush:activity", { ...progress, id });
           },
           project
         );

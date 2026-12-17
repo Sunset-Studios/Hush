@@ -322,3 +322,43 @@ test("full session collapses consecutive tools without hiding intermediate repli
     /Retrying.*<details><summary>1 tool call<\/summary>.*Retry.*<\/details>.*Finished/s
   );
 });
+
+test("parallel sessions isolate cancellation, replies and cleanup", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const requests = new Map();
+  const started = Promise.withResolvers();
+  gateway.request = (url, body, key, timeout, signal) =>
+    new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      requests.set(body.model, { signal, resolve });
+      if (requests.size === 3) started.resolve();
+    });
+  const first = gateway.invoke(
+    "agent",
+    { ...input, model: "one", run_id: "first" },
+    () => {},
+    project
+  );
+  const second = gateway.invoke(
+    "agent",
+    { ...input, model: "two", run_id: "second" },
+    () => {},
+    project
+  );
+  const chat = gateway.invoke("chat", { ...input, model: "three", run_id: "third" });
+  await started.promise;
+  await assert.rejects(
+    gateway.invoke("chat", { ...input, model: "one", run_id: "first" }),
+    /already running/
+  );
+  await gateway.invoke("stop", "first");
+  await assert.rejects(first, { name: "AbortError" });
+  assert.equal(requests.get("two").signal.aborted, false);
+  assert.equal(requests.get("three").signal.aborted, false);
+  requests.get("three").resolve(done);
+  assert.equal(await chat, done);
+  assert.equal(gateway.runs.size, 1);
+  requests.get("two").resolve(done);
+  assert.equal(await second, done);
+  assert.equal(gateway.runs.size, 0);
+});

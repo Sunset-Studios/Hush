@@ -24,19 +24,21 @@ export function create_quick_actions(widgets, launch, report) {
   const page_count = () => Math.ceil(actions.length / 6);
   window.addEventListener("storage", (event) => {
     if (event.key !== actions_key) return;
+    const previous_count = actions.length;
     actions = load_actions();
-    page = Math.max(0, page_count() - 1);
+    const last_page = Math.max(0, page_count() - 1);
+    page = actions.length > previous_count ? last_page : Math.min(page, last_page);
     redraw();
   });
 
-  function create() {
-    if (window.hush) return window.hush.openActionEditor().catch(report);
+  function open_editor(index) {
+    if (window.hush) return window.hush.openActionEditor(index).catch(report);
     const popup = window.open(
-      "?tray=1&quick-action=1",
+      "?tray=1&quick-action=1" + (index == null ? "" : `&edit=${index}`),
       "quick-action",
       "popup,width=440,height=516"
     );
-    if (!popup) report(new Error("Allow popups to create a Quick Action."));
+    if (!popup) report(new Error("Allow popups to open the Quick Action editor."));
     else popup.focus();
   }
 
@@ -50,11 +52,11 @@ export function create_quick_actions(widgets, launch, report) {
     redraw();
   }
 
-  return function draw_actions(w, top, height, busy) {
+  return function draw_actions(w, top, height) {
     box(12, top, w - 24, 1, line, null, 0);
     icon("bolt", 28, top + 21, 16, muted);
     label("Quick Actions", 44, top + 21, 13, muted, 600);
-    button("New action", w - 115, top + 5, 103, 32, create);
+    button("New action", w - 115, top + 5, 103, 32, open_editor);
     icon("add", w - 102, top + 21, 15, mint);
     label("New action", w - 89, top + 21, 13, mint, 550);
     if (page_count() > 1) {
@@ -92,7 +94,7 @@ export function create_quick_actions(widgets, launch, report) {
           y,
           width,
           row - 5,
-          create,
+          open_editor,
           "#ffffff03",
           null,
           8
@@ -115,12 +117,14 @@ export function create_quick_actions(widgets, launch, report) {
         box(x, y, width, row - 5, "#ffffff03", "#ffffff0c", 8);
         continue;
       }
-      if (busy) box(x, y, width, row - 5, surface, line, 8);
-      else if (button(action.name, x, y, width, row - 5, () => launch(action), surface, line, 8))
-        hovered = action;
-      icon(action.icon, x + 19, center, 17, busy ? muted : action_icons[action.icon]);
-      label(action.name, x + 36, center, 13, busy ? muted : white, 550, width - 64);
-      if (action.project) icon("folder", x + width - 16, center, 13, muted);
+      const edit_x = x + width - 30;
+      box(x, y, width, row - 5, surface, line, 8);
+      if (button(action.name, x, y, width - 30, row - 5, () => launch(action))) hovered = action;
+      const editing = button("Edit action", edit_x, y, 30, row - 5, () => open_editor(index));
+      icon("edit", edit_x + 15, center, 14, editing ? mint : muted);
+      icon(action.icon, x + 19, center, 17, action_icons[action.icon]);
+      label(action.name, x + 36, center, 13, white, 550, width - (action.project ? 90 : 70));
+      if (action.project) icon("folder", edit_x - 12, center, 13, muted);
     }
     if (hovered?.project) {
       box(16, top - 31, w - 32, 30, inset, line, 7);

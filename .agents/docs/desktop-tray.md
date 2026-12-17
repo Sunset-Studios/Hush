@@ -54,12 +54,17 @@ run `git branch -d` only if the generated name matches the checkout directory
 suffix. Report failures without losing the new selection. Unchecked local
 branches also offer confirmed deletion via `git branch -d`.
 `desktop/gateway_git.js` retains project subfolder scope and validates paths against Git.
-The main process blocks selection changes during agent runs.
+The main process validates agent paths at launch. Each run keeps its original
+checkout. Selection can change during a run, but `select_branch` protects busy
+checkouts from in-place switches and worktree removal.
 The main panel contains the editable composer, Quick Actions and scrollable Sessions.
 `app/quick_actions.js` pages six buttons at a time. The single `?quick-action=1`
 editor uses `app/action_editor.js` and can only read the workspace through the
 bridge. Saving writes `hush.quickActions` in local storage; the panel listens for
-storage changes and shows the newest page. Project pins store the project folder,
+storage changes and shows the newest page for additions. Each pencil button opens
+the editor with `&edit=<index>` and saves in place without changing pages.
+Editing also offers confirmed deletion. Both operations check that the stored
+entry still matches the original action. Project pins store the project folder,
 not the worktree. Launch through `selectProject` before running a pinned action
 in another project. Action sessions persist `system` separately from turns;
 the agent combines it with its own instructions in one system message.
@@ -101,8 +106,14 @@ with action `agent`; the main process checks the project against the current
 selection. `desktop/gateway_agent.js` owns the tool loop and reports activity
 through `hush:activity`. File tools use project-relative paths. The command
 tool launches a local shell with the project as its working directory.
-Hiding the panel keeps work running; navigation, window destruction, Stop
-and gateway shutdown cancel the run.
+The composer resets at launch. The panel tracks live turns by session ID and
+history key. The gateway scopes run IDs to the sending panel; activity and Stop
+are per session. The tray stays running until the last request finishes.
+Hiding the panel keeps work running; renderer navigation or destruction cancels
+that panel's runs and gateway shutdown cancels all runs.
+Verify overlapping actions and prompts across two checkouts, stop one from its
+live transcript, and confirm replies land in the original histories without
+replacing a new draft or another open transcript.
 
 [`app/hush.js`](../../app/hush.js) draws with Sundown's immediate-mode 2D
 widgets. Except for the shared transcript, keep panel UI in `#ui-canvas`, including inputs, icons, previews,

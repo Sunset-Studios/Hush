@@ -12,6 +12,7 @@ export const inset = "#11161e";
 export const surface = "#232c38";
 const family = '"Inter Variable", system-ui, sans-serif';
 const paths = {
+  edit: "M4 16 17 3l4 4L8 20l-5 1ZM14 6l4 4",
   bolt: "M14 2 4 14h7l-1 8 10-12h-7Z",
   up: "M5 15l7-7 7 7",
   folder: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z",
@@ -44,7 +45,7 @@ const paths = {
 };
 for (const key in paths) paths[key] = new Path2D(paths[key]);
 
-export function create_widgets(draw) {
+export function create_widgets(draw, initial_values = null) {
   const tray = new URLSearchParams(location.search).has("tray");
   const canvas = document.getElementById("ui-canvas");
   const ctx = canvas.getContext("2d");
@@ -262,6 +263,7 @@ export function create_widgets(draw) {
       search = type === "search";
     const state = UI.input(id, {
       text_edit: true,
+      value: initial_values?.[id],
       read_only,
       on_change,
       action_width: search && controls[id]?.value ? 30 : 0,

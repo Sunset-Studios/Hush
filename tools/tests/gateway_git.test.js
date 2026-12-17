@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -256,4 +256,22 @@ test("plain folders include nested files but skip dependencies", async (t) => {
   writeFileSync(join(project, "src", "main.js"), "");
   writeFileSync(join(project, "node_modules", "dependency"), "");
   assert.deepEqual(await project_files(project), ["src/main.js"]);
+});
+
+test("busy checkouts allow worktree navigation but not replacement or removal", async (t) => {
+  const original = repositories(t).project;
+  const project = realpathSync(original);
+  const runs = new Map([["first", { project: original }]]);
+  const select = (path, choice) => select_branch(path, choice, project, undefined, runs);
+  git(project, "branch", "other");
+  await assert.rejects(select(project, { action: "switch", branch: "other" }), /in use/);
+  await assert.rejects(select(project, { action: "create", name: "new" }), /in use/);
+  const linked = await select(project, { action: "worktree", name: "linked" });
+  runs.set("second", { project: linked });
+  assert.equal(await select(linked, { action: "switch", branch: "main" }), project);
+  assert.equal(await select(project, { action: "switch", branch: "linked" }), linked);
+  const remove = { action: "remove_worktree", target: linked, branch: "linked" };
+  await assert.rejects(select(project, remove), /in use/);
+  runs.delete("second");
+  assert.equal(await select(project, remove), project);
 });

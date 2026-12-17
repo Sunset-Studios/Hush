@@ -78,6 +78,7 @@ async function stop_child(child) {
 
 export class Gateway {
   controller = new AbortController();
+  runs = new Map();
   state = "starting";
   catalog_due = 0;
   catalog_refresh = null;
@@ -464,7 +465,7 @@ export class Gateway {
   }
 
   async configure_chatgpt(connect, on_code) {
-    if (this.configuring || this.chat_controller) throw new Error("Another request is running.");
+    if (this.configuring || this.runs.size) throw new Error("Another request is running.");
     this.configuring = new AbortController();
     const signal = AbortSignal.any([this.controller.signal, this.configuring.signal]);
     const pending = path.join(this.token_dir, "pending.json");
@@ -530,8 +531,8 @@ export class Gateway {
         return name;
       }
       case "stop":
-        this.chat_controller?.abort();
-        this.configuring?.abort();
+        this.runs.get(input)?.controller.abort();
+        if (input === undefined) this.configuring?.abort();
         return;
       case "agent":
       case "chat": {
@@ -540,10 +541,12 @@ export class Gateway {
           throw new Error("Select a free OpenRouter model.");
         if (input.model.startsWith("account/"))
           throw new Error("Reconnect this model through LiteLLM.");
-        if (this.chat_controller) throw new Error("A request is already running");
-        this.chat_controller = new AbortController();
+        const { run_id } = input;
+        if (this.runs.has(run_id)) throw new Error("This session is already running.");
+        const controller = new AbortController();
+        this.runs.set(run_id, { controller, project: action === "agent" ? project : null });
         try {
-          const signal = AbortSignal.any([this.controller.signal, this.chat_controller.signal]);
+          const signal = AbortSignal.any([this.controller.signal, controller.signal]);
           const complete = (messages, tools) =>
             this.request(
               "/v1/chat/completions",
@@ -577,7 +580,7 @@ export class Gateway {
           }
           return result;
         } finally {
-          this.chat_controller = null;
+          this.runs.delete(run_id);
         }
       }
       default:
