@@ -263,14 +263,21 @@ export function mount_hush() {
     }
   }
   async function show_branches() {
-    const list = { offset: 0, entries: [], loading: true, creating: "" };
+    const list = { offset: 0, entries: [], loading: true, creating: false, deleting: null };
     branch_list = list;
     open("branches");
     try {
       const result = await api.branches(workspace.path);
       if (branch_list !== list) return;
       workspace = { ...workspace, branch: result.branch };
-      list.entries = result.branches.map((name) => ({ name, remote: null, label: name }));
+      const trees = new Map(result.worktrees.map((tree) => [tree.branch, tree]));
+      list.entries = result.branches.map((name) => ({
+        name,
+        remote: null,
+        label: name,
+        tree: trees.get(name),
+        primary: name === result.primary_branch,
+      }));
       notice = "Checking remotes…";
       redraw();
       const groups = await api.branches(workspace.path, true);
@@ -298,7 +305,10 @@ export function mount_hush() {
     choosing_project = true;
     error = "";
     files.close();
-    notice = choice.action === "worktree" ? "Creating worktree…" : "Switching branch…";
+    notice = "Switching branch…";
+    if (choice.action === "worktree") notice = "Creating worktree…";
+    if (choice.action === "remove_branch") notice = "Deleting branch…";
+    if (choice.action === "remove_worktree") notice = "Deleting worktree…";
     redraw();
     try {
       const selected = await api.selectBranch(workspace.path, choice);
@@ -309,6 +319,7 @@ export function mount_hush() {
         load_history();
       }
       open();
+      notice = selected.warning || "";
     } catch (reason) {
       notice = "";
       report(reason);
@@ -768,14 +779,13 @@ export function mount_hush() {
   }
 
   function create_branch() {
-    const action = branch_list.creating;
     const name = controls.new_branch?.value.trim();
-    if (action === "create" && !name) {
+    if (!name) {
       error = "Enter a branch name.";
       redraw();
       return;
     }
-    select_branch({ action, name });
+    select_branch({ action: "create", name });
   }
 
   function draw_branches(w, h) {
@@ -785,50 +795,74 @@ export function mount_hush() {
     const bottom = h - (notice || error ? 36 : 10);
     box(10, 46, w - 20, bottom - 46, surface, line, 11);
     function branch_action(title, x, action) {
+      if (!choosing_project) button(title, x, 54, 120, 32, action, "#203933");
+      label(title, x, 70, 13, mint, 550, 120, false, "center");
+    }
+    const deleting = list.deleting;
+    if (deleting) {
+      const { tree, name } = deleting;
+      const title = tree ? "Delete worktree" : "Delete branch";
+      label(`${title}?`, 26, 70, 15, white, 600);
+      branch_action("Cancel", w - 143, () => {
+        list.deleting = null;
+        error = "";
+      });
+      label(tree ? tree.directory : name, 26, 110, 13, white, 500, w - 52, true);
+      label(
+        tree
+          ? "This removes the entire checkout, including ignored files."
+          : "Only the local branch is deleted. Remotes are unchanged.",
+        26,
+        140,
+        13,
+        muted,
+        450,
+        w - 52
+      );
+      const detail = !tree
+        ? "Git will refuse to delete an unmerged branch."
+        : tree.managed
+          ? `Also delete if merged: ${name}`
+          : `Branch kept: ${name}`;
+      label(detail, 26, 164, 13, muted, 450, w - 52);
       if (!choosing_project)
         button(
           title,
-          x,
-          54,
-          120,
-          32,
-          () => {
-            list.creating = action;
-            error = "";
-            if (action) {
-              set_value("new_branch", "");
-              focus("new_branch");
-            }
-          },
-          "#203933"
+          24,
+          190,
+          138,
+          34,
+          () =>
+            select_branch({
+              action: tree ? "remove_worktree" : "remove_branch",
+              branch: name,
+              target: tree?.path,
+            }),
+          "#492b2b"
         );
-      label(title, x, 70, 13, mint, 550, 120, false, "center");
+      label(title, 24, 207, 13, "#ffada6", 550, 138, false, "center");
+      return;
     }
     if (creating) {
-      const linked = creating === "worktree";
-      label(linked ? "New worktree" : "New branch", 26, 70, 15, white, 600);
-      branch_action("Cancel", w - 143, "");
+      label("New branch", 26, 70, 15, white, 600);
+      branch_action("Cancel", w - 143, () => {
+        list.creating = false;
+        error = "";
+      });
       label(`From ${workspace.branch}`, 26, 109, 13, muted, 500, w - 52);
-      field(
-        "new_branch",
-        linked ? "New branch name (defaults to hush/…)" : "New branch name",
-        23,
-        130,
-        w - 142,
-        36,
-        14,
-        "text",
-        choosing_project
-      );
+      field("new_branch", "New branch name", 23, 130, w - 142, 36, 14, "text", choosing_project);
       if (!choosing_project) button("Create", w - 111, 130, 88, 36, create_branch, "#203933");
       label("Create", w - 111, 148, 13, mint, 550, 88, false, "center");
-      if (linked)
-        label("Uncommitted changes stay in this checkout.", 26, 190, 12, muted, 450, w - 52);
       return;
     }
     label("Branches", 26, 70, 15, white, 600);
-    branch_action("+ New branch", w - 271, "create");
-    branch_action("+ New worktree", w - 143, "worktree");
+    branch_action("+ New branch", w - 271, () => {
+      list.creating = true;
+      error = "";
+      set_value("new_branch", "");
+      focus("new_branch");
+    });
+    branch_action("+ New worktree", w - 143, () => select_branch({ action: "worktree" }));
     const top = 94;
     box(22, top - 5, w - 44, 1, line, null, 0);
     if (!entries.length) {
@@ -848,20 +882,38 @@ export function mount_hush() {
     scroll_list(list, top, bottom - top - 5, entries.length, 36, (index, y, start, visible) => {
       const entry = entries[index];
       const selected = !entry.remote && entry.name === workspace.branch;
-      const badge = selected ? "✓ Active" : entry.remote ? "Remote" : "Local";
+      const removable = entry.tree
+        ? entry.tree.path !== workspace.folder
+        : !entry.remote && !entry.primary && !selected;
+      const kind = entry.tree ? "Worktree" : entry.remote ? "Remote branch" : "Branch";
+      const badge = selected ? `✓ Active · ${kind}` : kind;
       button(
         entry.label,
         16,
         start,
-        w - 36,
+        removable ? w - 72 : w - 36,
         visible,
         () => select_branch({ action: "switch", branch: entry.name, remote: entry.remote }),
         selected ? "#203933" : null
       );
       const center = y + 18;
-      icon("branch", 34, top + center, 16, selected ? mint : muted);
-      label(entry.label, 52, center, 13, selected ? mint : white, 550, w - 161, true);
-      label(badge, w - 102, center, 11, selected ? mint : muted, 550, 70, false, "right");
+      icon(entry.tree ? "layers" : "branch", 34, top + center, 16, selected ? mint : muted);
+      label(entry.label, 52, center, 13, selected ? mint : white, 550, w - 236, true);
+      label(badge, w - 176, center, 11, selected ? mint : muted, 550, 112, false, "right");
+      if (removable) {
+        const hovered = button(
+          entry.tree ? "Delete worktree" : "Delete branch",
+          w - 54,
+          start,
+          34,
+          visible,
+          () => {
+            list.deleting = entry;
+            error = "";
+          }
+        );
+        icon("trash", w - 37, top + center, 16, hovered ? "#ffada6" : muted);
+      }
     });
   }
 

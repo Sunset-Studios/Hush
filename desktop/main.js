@@ -194,17 +194,23 @@ function start_gateway() {
     if (action === "projectFiles") return project_files(project);
     if (action === "branches") {
       if (input.remote) return remote_branches(project);
+      const trees = await worktrees(entry.folder);
       return {
         branch: await current_branch(project),
+        primary_branch: trees.find((tree) => tree.primary)?.branch,
         branches: await local_branches(project),
+        worktrees: trees.filter((tree) => !tree.primary && tree.branch),
       };
     }
     if (changing) {
       switching_project = true;
       try {
         if (action === "selectBranch") {
-          const selected = await select_branch(project, input.choice, entry.folder);
-          return await select_project(entry.folder, selected);
+          let warning = "";
+          const selected = await select_branch(project, input.choice, entry.folder, (message) => {
+            warning = message;
+          });
+          return { ...(await select_project(entry.folder, selected)), warning };
         }
         if (action === "selectProject") {
           if (!projects?.some((item) => item.folder === input)) throw new Error("Unknown project.");

@@ -46,7 +46,13 @@ branches and live remote heads (cached refs when unreachable). Selecting a
 branch uses `git switch` in the active checkout or opens the registered checkout
 that already holds it. **+ New branch** creates and switches in place.
 Only **+ New worktree** runs `git worktree add`, creating a sibling checkout
-from the active HEAD on a new named or generated `hush/…` branch.
+from the active HEAD on an automatically named `hush/wt-<8 hex digits>` branch without prompting.
+Linked worktree rows use a layers icon and a **Worktree** label. Their trash
+icon confirms removal by checkout path and branch with `git worktree remove`
+(never forced). Return to `folder` only for active removal. After removal,
+run `git branch -d` only if the generated name matches the checkout directory
+suffix. Report failures without losing the new selection. Unchecked local
+branches also offer confirmed deletion via `git branch -d`.
 `desktop/gateway_git.js` retains project subfolder scope and validates paths against Git.
 The main process blocks selection changes during agent runs.
 The main panel contains the editable composer and scrollable Sessions list.

@@ -66,8 +66,13 @@ New sessions use the current checkout. Click the branch in the header to switch
 to a local or remote branch, or choose **+ New branch** to create and switch to
 a branch from the current commit. If a branch is already checked out elsewhere,
 Hush opens that checkout. **+ New worktree** creates a linked checkout beside
-the active repository from the current commit. Name its new branch or leave
-the name blank for `hush/…`. Uncommitted changes stay in the original checkout.
+the active repository from the current commit. Hush automatically names
+the new branch (for example, `hush/wt-a1b2c3d4`). Uncommitted changes stay in the original checkout.
+The branch menu marks linked checkouts as **Worktree**. Click the trash icon
+on a worktree or unused local branch and confirm to remove it. Removing a
+worktree also deletes its generated branch if Git considers it merged. Other
+branches are kept. Hush returns to the original project only when removing
+the active checkout.
 The agent, file suggestions and session history follow the selected checkout.
 
 Type `@` in the composer to search the selected project by filename or path.

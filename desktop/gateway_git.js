@@ -146,10 +146,14 @@ export async function worktrees(project) {
       ?.slice("branch refs/heads/".length);
     const head = fields.find((field) => field.startsWith("HEAD "))?.slice(5);
     trees.push({
+      directory,
       path: directory === root ? project : resolve(directory, prefix),
       branch,
       head,
       primary: index === 0,
+      managed:
+        /^hush\/wt-[0-9a-f]{8}$/.test(branch) &&
+        basename(directory).endsWith(`-${branch.replace("/", "-")}`),
     });
   }
   return trees;
@@ -176,11 +180,40 @@ async function check_project_folder(project, base) {
   return prefix;
 }
 
-export async function select_branch(project, { action, branch, remote, name }, folder = project) {
+export async function select_branch(
+  project,
+  { action, branch, remote, name, target = project },
+  folder = project,
+  on_warning = console.warn
+) {
   try {
+    if (action === "remove_worktree") {
+      const trees = await worktrees(folder);
+      const tree = trees.find((item) => item.path === target);
+      if (target === folder || !tree || tree.primary || !tree.branch || tree.branch !== branch)
+        throw new Error("Select an available linked worktree to delete.");
+      await validate_worktree(folder, target, trees);
+      await git(folder, ["worktree", "remove", "--", tree.directory], 120000);
+      const selected = target === project ? folder : project;
+      if (tree.managed) {
+        try {
+          await git(selected, ["branch", "-d", "--", branch]);
+        } catch (error) {
+          const reason = error.stderr?.trim().split(/\r?\n/)[0] || error.message;
+          on_warning(`Worktree removed. ${reason}`);
+        }
+      }
+      return selected;
+    }
     const local = await local_branches(project);
+    if (action === "remove_branch") {
+      if (remote || !local.includes(branch)) throw new Error("Select an available local branch.");
+      await git(project, ["branch", "-d", "--", branch]);
+      return project;
+    }
     if (action === "create" || action === "worktree") {
-      if (action === "worktree" && !name) name = `hush/${randomUUID().slice(0, 8)}`;
+      const managed = action === "worktree" && !name;
+      if (managed) name = `hush/wt-${randomUUID().slice(0, 8)}`;
       if (
         typeof name !== "string" ||
         !name ||
@@ -198,7 +231,8 @@ export async function select_branch(project, { action, branch, remote, name }, f
       const root = resolve(await git(project, ["rev-parse", "--show-toplevel"]));
       const prefix = await check_project_folder(project, "HEAD");
       const label = name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
-      const target = join(dirname(root), `${basename(root)}-${label}-${randomUUID().slice(0, 8)}`);
+      const suffix = managed ? label : `${label}-${randomUUID().slice(0, 8)}`;
+      const target = join(dirname(root), `${basename(root)}-${suffix}`);
       await git(
         project,
         ["worktree", "add", "--quiet", "--no-track", "-b", name, "--", target, "HEAD"],
