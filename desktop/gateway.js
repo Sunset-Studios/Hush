@@ -6,7 +6,12 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { postgres_binary, prepare_runtime } from "./gateway_runtime.js";
+import {
+  postgres_args,
+  postgres_binary,
+  prepare_runtime,
+  recover_postgres,
+} from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
 import { price_usage } from "./gateway_usage.js";
 import { Agent } from "./gateway_agent.js";
@@ -180,12 +185,14 @@ export class Gateway {
       } finally {
         await rm(password, { force: true });
       }
+    } else {
+      await recover_postgres(data, signal);
     }
     const port = await free_port();
     this.database = this.launch(
       "PostgreSQL",
       postgres_binary("postgres"),
-      ["-D", data, "-h", host, "-p", String(port), "-c", "unix_socket_directories="],
+      postgres_args(data, port),
       process.env
     );
     let ready = false;

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -45,6 +46,43 @@ export function postgres_binary(name) {
     "bin",
     windows ? `${name}.exe` : name
   );
+}
+
+export function postgres_args(data, port) {
+  return ["-D", data, "-h", "127.0.0.1", "-p", String(port), "-c", "unix_socket_directories="];
+}
+
+// Only reclaim a Hush postmaster reparented to init after its owner exited.
+export async function recover_postgres(data, signal) {
+  const lock = path.join(data, "postmaster.pid");
+  if (windows || !existsSync(lock)) return;
+  try {
+    const [id, directory, , port] = (await readFile(lock, "utf8")).split("\n");
+    const pid = Number(id);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid > 2147483647) return;
+    if (directory !== (await realpath(data)) || !/^\d+$/.test(port)) return;
+
+    const { stdout } = await run("ps", ["-ww", "-p", id, "-o", "ppid=", "-o", "command="], {
+      signal,
+      timeout: 5000,
+    });
+    const command = stdout.trim().match(/^1\s+(.+)$/)?.[1];
+    const binary = postgres_binary("postgres").split("/node_modules/").at(-1);
+    if (!command?.endsWith(`/node_modules/${binary} ${postgres_args(data, port).join(" ")}`))
+      return;
+
+    signal.throwIfAborted();
+    process.kill(pid, "SIGINT");
+    const deadline = Date.now() + 30000;
+    while (existsSync(lock)) {
+      if (Date.now() >= deadline) throw new Error(`PostgreSQL ${pid} shutdown timed out`);
+      await delay(100, null, { signal });
+    }
+  } catch (error) {
+    if (error.code === "ESRCH" || !existsSync(lock)) return;
+    if (error.code === 1 && !error.stdout && !error.stderr) return;
+    throw error;
+  }
 }
 
 export async function prepare_runtime(root, signal) {
