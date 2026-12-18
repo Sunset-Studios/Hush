@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -361,4 +362,114 @@ test("parallel sessions isolate cancellation, replies and cleanup", async (t) =>
   requests.get("two").resolve(done);
   assert.equal(await second, done);
   assert.equal(gateway.runs.size, 0);
+});
+
+async function build_setup(t) {
+  const { gateway, project, events } = await setup(t);
+  gateway.list_models = async () => ({ data: [{ id: "test" }] });
+  const input = { folder: project, run_id: "build", model: "test" };
+  const proposal = { build: "echo build > steps", run: "echo run >> steps" };
+  gateway.request = async () => ({ choices: [{ message: { content: JSON.stringify(proposal) } }] });
+  const build = (options = {}, checkout = project) =>
+    gateway.invoke("build", { ...input, ...options }, (event) => events.push(event), checkout);
+  return { build, gateway, project, events, proposal };
+}
+
+test("Build & Run requires a configured route and discovers with read-only tools before approval", async (t) => {
+  const { build, gateway, project, events, proposal } = await build_setup(t);
+  await assert.rejects(build({ model: "missing" }), /connected model/);
+  await writeFile(path.join(project, "README.md"), "Development instructions");
+  const answer = gateway.request;
+  gateway.request = async (_, { messages, tools }) => {
+    assert.deepEqual(
+      tools.map((tool) => tool.function.name),
+      ["read_file", "list_directory"]
+    );
+    if (messages.length === 2) {
+      assert.match(messages[1].content, /README.md/);
+      return calls(
+        ["run_command", { command: "echo unexpected > steps" }],
+        ["read_file", { path: "README.md" }]
+      );
+    }
+    assert.match(messages.at(-2).content, /Unknown tool/);
+    assert.equal(messages.at(-1).content, "Development instructions");
+    return answer();
+  };
+  const review = await build();
+  assert.deepEqual(review.proposal, proposal);
+  const steps = path.join(project, "steps");
+  await assert.rejects(readFile(steps), { code: "ENOENT" });
+  gateway.request = () => assert.fail("saved commands should not use inference");
+  await build({ key: review.key, approved: proposal });
+  assert.deepEqual((await readFile(steps, "utf8")).trim().split(/\s+/), ["build", "run"]);
+  await build();
+  assert.deepEqual(
+    events.filter((event) => ["build", "run"].includes(event.state)).map((event) => event.state),
+    ["build", "run", "build", "run"]
+  );
+  gateway.request = answer;
+  assert.deepEqual((await build({ configure: true })).proposal, proposal);
+  gateway.request = () => assert.fail("only approved changes should be saved");
+  await build();
+});
+
+test(
+  "Build & Run does not launch after failure and Stop interrupts long-running commands",
+  { timeout: 10000 },
+  async (t) => {
+    const { gateway, build, events, proposal } = await build_setup(t);
+    const { key } = await build();
+    await assert.rejects(build({ key, approved: { ...proposal, build: "exit 12" } }), /exited 12/);
+    assert.ok(!events.some((event) => event.state === "run"));
+    const active = build({
+      key,
+      approved: {
+        build: "",
+        run: `"${process.execPath}" -e "console.log('ready');setTimeout(()=>{},30000)"`,
+      },
+    });
+    const stopped = assert.rejects(active, { name: "AbortError" });
+    await t.waitFor(() =>
+      events.some((event) => event.state === "output" && event.label.includes("ready"))
+    );
+    await assert.rejects(build({ run_id: "duplicate" }), /idle project/);
+    await gateway.invoke("stop", "build");
+    await stopped;
+    assert.equal(gateway.runs.size, 0);
+  }
+);
+
+test("Build & Run scopes approvals to the actual checkout and branch", async (t) => {
+  const { project, build, proposal, events } = await build_setup(t);
+  const git = (...args) => execFileSync("git", args, { cwd: project, stdio: "pipe" });
+  git("init", "-b", "main");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.org",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "initial"
+  );
+  const { key } = await build();
+  await build({ key, approved: proposal });
+  git("switch", "-c", "feature");
+  await assert.rejects(build({ key, approved: proposal }), /Checkout changed/);
+  const feature = await build();
+  assert.notEqual(feature.key, key);
+  const linked = await mkdtemp(path.join(tmpdir(), "hush-linked-"));
+  t.after(() => rm(linked, { recursive: true, force: true }));
+  git("worktree", "add", linked, "main");
+  const tree = await realpath(linked);
+  const linked_review = await build({}, tree);
+  assert.notEqual(linked_review.key, key);
+  assert.equal(events.filter((event) => event.state === "target").at(-1).branch, "main");
+  await build(
+    { key: linked_review.key, approved: { build: "", run: "echo linked > steps" } },
+    tree
+  );
+  assert.equal((await readFile(path.join(tree, "steps"), "utf8")).trim(), "linked");
 });

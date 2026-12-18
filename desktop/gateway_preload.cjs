@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("hush", {
   onDeviceCode: (callback) => ipcRenderer.on("hush:device-code", (_, code) => callback(code)),
   spend: () => invoke("spend"),
   chat: (request) => invoke("chat", request),
+  build: (request) => invoke("build", request),
   agent: (request) => invoke("agent", request),
   onActivity: (callback) => ipcRenderer.on("hush:activity", (_, progress) => callback(progress)),
   stop: (id) => invoke("stop", id),

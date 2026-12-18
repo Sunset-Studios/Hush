@@ -235,10 +235,11 @@ function start_gateway() {
       return;
     }
     const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
-    if (changing || action === "agent") {
+    if (changing || action === "agent" || action === "build") {
       if (switching_project) throw new Error("Project or branch selection in progress.");
     }
-    const entry = projects?.[0];
+    const entry =
+      action === "build" ? projects?.find((item) => item.folder === input.folder) : projects?.[0];
     const project = entry?.selected || entry?.folder;
     if (
       ["branches", "selectBranch", "projectFiles", "agent"].includes(action) &&
@@ -288,7 +289,7 @@ function start_gateway() {
     }
     if (action === "stop" && input !== undefined)
       return gateway.invoke("stop", `${event.sender.id}:${input}`);
-    if (action === "agent" || action === "chat") {
+    if (action === "agent" || action === "chat" || action === "build") {
       const id = input.run_id;
       if (typeof id !== "string" || !id) throw new Error("Missing session ID.");
       input.run_id = `${event.sender.id}:${id}`;
