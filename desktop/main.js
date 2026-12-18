@@ -151,7 +151,7 @@ async function open_action_editor(owner, index) {
   }
   const panel = create_app_window(url.href, {
     width: 440,
-    height: 516,
+    height: 552,
     useContentSize: true,
     resizable: false,
     backgroundColor: "#191f29",

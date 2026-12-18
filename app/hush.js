@@ -544,7 +544,7 @@ export function mount_hush() {
     localStorage.setItem(key, JSON.stringify(sessions));
   }
 
-  function save_turn({ key, entry }, reply, result) {
+  function save_turn({ key, entry, transient }, reply, result) {
     const turn = entry.turns.at(-1);
     Object.assign(turn, {
       running: false,
@@ -554,6 +554,10 @@ export function mount_hush() {
       interrupted: !result,
     });
     publish_turn(entry);
+    if (transient) {
+      if (viewing === entry) open();
+      return;
+    }
     const current = key === history_key();
     const saved = current ? history : JSON.parse(localStorage.getItem(key) || "[]");
     const previous = saved.find((item) => item.id === entry.id);
@@ -674,7 +678,7 @@ export function mount_hush() {
       system,
       turns: [...(previous?.turns ?? []), turn],
     };
-    const task = { key: history_key(), entry, started: Date.now() };
+    const task = { key: history_key(), entry, transient: action?.transient, started: Date.now() };
     runs.set(entry.id, task);
     publish_turn(entry);
     update_rows();
@@ -695,7 +699,7 @@ export function mount_hush() {
         run_id: entry.id,
         model: entry.model,
         messages,
-        summary: { text, previous: previous?.turns.at(-1)?.summary },
+        summary: task.transient ? undefined : { text, previous: previous?.turns.at(-1)?.summary },
       };
       const result = project ? await api.agent({ ...request, project }) : await api.chat(request);
       const reply = result.choices[0].message.content;
@@ -706,8 +710,13 @@ export function mount_hush() {
       const stopped = /abort/i.test(reason.message);
       if (steps.length) {
         if (steps.at(-1).state === "running") steps.at(-1).state = "interrupted";
-        const reply = `${stopped ? "Stopped" : reason.message}. Changes may remain. Open the full session before continuing.\nLast action: ${steps.at(-1).label}`;
+        const warning = `${stopped ? "Stopped" : reason.message}. Changes may remain.`;
+        const reply = `${warning}${task.transient ? "" : " Open the full session before continuing."}\nLast action: ${steps.at(-1).label}`;
         save_turn(task, reply);
+        if (task.transient) {
+          if (project === workspace.path && !menu) notice = warning;
+          else console.warn(warning);
+        }
       } else {
         turn.running = false;
         turn.error = stopped ? "Request stopped" : reason.message;

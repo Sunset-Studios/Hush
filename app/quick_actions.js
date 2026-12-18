@@ -36,7 +36,7 @@ export function create_quick_actions(widgets, launch, report) {
     const popup = window.open(
       "?tray=1&quick-action=1" + (index == null ? "" : `&edit=${index}`),
       "quick-action",
-      "popup,width=440,height=516"
+      "popup,width=440,height=552"
     );
     if (!popup) report(new Error("Allow popups to open the Quick Action editor."));
     else popup.focus();
