@@ -74,6 +74,8 @@ Choose **New action** above Sessions. Enter a name and system prompt, pick a
 colored icon, and save. **Current scope** uses the active checkout or chat;
 picking a saved project switches Hush to that project's selected checkout.
 Enable **Prompt for additional info** to collect input before each run.
+Enable **Transient Session** to show the session only while the action runs.
+It won't be saved to history or available for follow-ups.
 
 Click a button to start a new session with the selected model. Follow-ups keep
 the action's instructions. Actions are saved locally, six per page. Scroll
@@ -122,8 +124,8 @@ For GitHub, configure Git and sign in with `gh auth login` first. Try:
 open a draft PR.” Git and `gh` must be on Hush's PATH.
 
 **Stop** cancels the active request or command and skips remaining tools.
-Completed changes remain. A turn allows 48 tool calls, with two minutes
-per command. Select a row in **Sessions** to read the live transcript with
+Completed changes remain. Project turns have no tool-call cap. Each command
+still has a two-minute timeout. Select a row in **Sessions** to read the live transcript with
 Markdown replies and expandable tool calls. The transcript stays visible after
 completion, with a collapsible **Summary** at the end. Click **Open full session** at the top
 right at any time to see prompts, tool activity and Markdown-formatted replies

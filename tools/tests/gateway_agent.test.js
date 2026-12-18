@@ -186,11 +186,17 @@ test("Stop interrupts the active command and skips queued calls", { timeout: 100
   assert.equal(await run(), done);
 });
 
-test("runaway tool loops stop at the turn budget", async (t) => {
-  const { gateway, run, events } = await setup(t);
-  gateway.request = async () => calls(["unknown", {}]);
-  await assert.rejects(run(), /limit reached/);
-  assert.equal(events.length, 48);
+test("project turns can complete after more than 48 tool calls", async (t) => {
+  const { gateway, project, run, events } = await setup(t);
+  await writeFile(path.join(project, "example.txt"), "Hello");
+  let rounds = 0;
+  gateway.request = async (_, { messages }) => {
+    if (++rounds <= 50) return calls(["read_file", { path: "example.txt" }]);
+    assert.equal(messages.filter((message) => message.role === "tool").length, 50);
+    return done;
+  };
+  assert.equal(await run(), done);
+  assert.equal(events.filter((event) => event.state === "done").length, 50);
 });
 
 test("session transcript keeps intermediate responses in order without duplicating final replies", async (t) => {

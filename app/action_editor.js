@@ -15,6 +15,7 @@ export function mount_action_editor() {
   let scope = existing?.project ? { name: existing.project, path: existing.project } : scopes[0];
   let selecting = false;
   let ask = existing?.ask ?? false;
+  let transient = existing?.transient ?? false;
   let symbol = existing?.icon ?? "bolt";
   let error = index !== null && !existing ? "This action no longer exists." : "";
   focus("name");
@@ -38,7 +39,7 @@ export function mount_action_editor() {
       focus(name ? "system" : "name");
       return;
     }
-    persist({ name, prompt, project: scope.path, ask, icon: symbol });
+    persist({ name, prompt, project: scope.path, ask, transient, icon: symbol });
   }
 
   function delete_action() {
@@ -100,17 +101,22 @@ export function mount_action_editor() {
     label("Action name", 20, 24, 13, muted, 550);
     field("name", "Review changes", 20, 40, width, 36, 14, "text");
     label("System prompt", 20, 98, 13, muted, 550);
-    box(20, 114, width, h - 402, inset, controls.system?.is_focused ? mint : line, 8);
-    field("system", "Review the current diff for regressions…", 31, 124, width - 20, h - 422);
-    label("Project", 20, h - 266, 13, muted, 550);
-    button("Choose project", 20, h - 250, width, 36, () => (selecting = true), inset, line);
-    icon("folder", 39, h - 232, 16, muted);
-    label(scope.name, 56, h - 232, 14, white, 500, width - 72);
-    icon("down", w - 40, h - 232, 14, muted);
-    button("Prompt for additional info", 16, h - 204, w - 32, 36, () => (ask = !ask));
-    box(21, h - 195, 18, 18, ask ? mint : inset, ask ? mint : line, 5);
-    if (ask) icon("check", 30, h - 186, 14, ink, 3);
-    label("Prompt for additional info before running", 50, h - 186, 13, white, 500);
+    box(20, 114, width, h - 438, inset, controls.system?.is_focused ? mint : line, 8);
+    field("system", "Review the current diff for regressions…", 31, 124, width - 56, h - 458);
+    label("Project", 20, h - 302, 13, muted, 550);
+    button("Choose project", 20, h - 286, width, 36, () => (selecting = true), inset, line);
+    icon("folder", 39, h - 268, 16, muted);
+    label(scope.name, 56, h - 268, 14, white, 500, width - 108);
+    icon("down", w - 40, h - 268, 14, muted);
+    button("Prompt for additional info", 16, h - 240, w - 32, 36, () => (ask = !ask));
+    box(21, h - 231, 18, 18, ask ? mint : inset, ask ? mint : line, 5);
+    if (ask) icon("check", 30, h - 222, 14, ink, 3);
+    label("Prompt for additional info before running", 50, h - 222, 13, white, 500);
+    button("Transient Session", 16, h - 204, w - 32, 36, () => (transient = !transient));
+    box(21, h - 195, 18, 18, transient ? mint : inset, transient ? mint : line, 5);
+    if (transient) icon("check", 30, h - 186, 14, ink, 3);
+    label("Transient Session", 50, h - 186, 13, white, 500);
+    label("Remove from Sessions when done", 174, h - 186, 12, muted, 400, w - 194);
     label("Icon", 20, h - 145, 13, muted, 550);
     const icons = Object.entries(action_icons);
     const step = (width + 6) / icons.length;

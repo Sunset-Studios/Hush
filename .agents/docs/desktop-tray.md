@@ -80,6 +80,8 @@ entry still matches the original action. Project pins store the project folder,
 not the worktree. Launch through `selectProject` before running a pinned action
 in another project. Action sessions persist `system` separately from turns;
 the agent combines it with its own instructions in one system message.
+Actions with `transient` set appear through `runs` only. Publish the final turn
+but skip summary generation, history writes and session naming, including on interruption.
 Verify saving seven actions, paging back, prompting for details, and resuming
 an action session after switching projects.
 The header chart toggles the same 30-day model usage breakdown as
