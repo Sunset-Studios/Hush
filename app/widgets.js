@@ -12,6 +12,8 @@ export const inset = "#11161e";
 export const surface = "#232c38";
 const family = '"Inter Variable", system-ui, sans-serif';
 const paths = {
+  terminal: "M4 5l7 7-7 7M13 19h8",
+  play: "M6 3L21 12L6 21Z",
   edit: "M4 16 17 3l4 4L8 20l-5 1ZM14 6l4 4",
   bolt: "M14 2 4 14h7l-1 8 10-12h-7Z",
   up: "M5 15l7-7 7 7",
@@ -61,6 +63,8 @@ export function create_widgets(draw, initial_values = null) {
     h = 0;
   let frame = 0;
   let clicked = null;
+  let shift_click = false;
+  let tooltip = "";
   let list = null;
   let pager = null;
   let drag_offset = null;
@@ -130,6 +134,7 @@ export function create_widgets(draw, initial_values = null) {
     ctx.clearRect(0, 0, width, height);
     ctx.translate(origin_x, origin_y);
     canvas.style.cursor = "";
+    tooltip = "";
     list = pager = null;
     UI.reset_ui(w, h);
     if (!tray) UI.push_draw_command(backdrop);
@@ -147,6 +152,7 @@ export function create_widgets(draw, initial_values = null) {
       () => draw(w, h)
     );
     UI.flush_ui(ctx);
+    if (canvas.title !== tooltip) canvas.title = tooltip;
     input.clicked = false;
     if (clicked) {
       const action = clicked;
@@ -259,7 +265,7 @@ export function create_widgets(draw, initial_values = null) {
     read_only = false,
     on_change = null
   ) {
-    const multiline = type === "multiline",
+    const multiline = type === "multiline" || type === "log",
       search = type === "search";
     const state = UI.input(id, {
       text_edit: true,
@@ -276,7 +282,7 @@ export function create_widgets(draw, initial_values = null) {
       multiline,
       secret: type === "password",
       placeholder,
-      font: `420 ${size}px ${family}`,
+      font: `420 ${size}px ${type === "command" || type === "log" ? "Menlo, monospace" : family}`,
       line_height: Math.round(size * 1.5),
       padding_left: multiline ? 0 : search ? 34 : 11,
       padding_right: multiline ? 5 : search ? 32 : 11,
@@ -390,6 +396,7 @@ export function create_widgets(draw, initial_values = null) {
       return;
     }
     pointer(event);
+    shift_click = event.shiftKey;
     input.clicked = true;
     cancelAnimationFrame(frame);
     paint();
@@ -404,6 +411,12 @@ export function create_widgets(draw, initial_values = null) {
     icon,
     field,
     scroll_list,
+    get shift_click() {
+      return shift_click;
+    },
+    tooltip(text) {
+      tooltip = text;
+    },
     horizontal_pager(top, bottom, scroll) {
       pager = { top, bottom, scroll };
     },

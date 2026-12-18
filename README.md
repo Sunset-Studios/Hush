@@ -55,6 +55,19 @@ one login in `gateway/chatgpt/auth.json` (a private, unencrypted token file).
 **Disconnect** removes this file and its deployment. To revoke a session,
 sign it out in ChatGPT security settings.
 
+## Build & Run
+
+Connect a model or provider, select a project, then click the **play icon**
+in the header next to Model usage. On first use, a tool-capable model inspects files in
+that project's selected checkout using read-only tools. Review or edit the
+proposed shell commands before choosing **Save & Run**. Only run trusted
+projects and commands. Leave Build blank if the run command handles it.
+
+Hush saves commands locally per checkout and branch. Subsequent clicks build
+and launch without another model prompt. Each command starts in the checkout
+folder, and a failed build skips launch. Shift-click the play icon to reconfigure.
+During a run, click the terminal icon to see output and **Stop** the app.
+
 ## Quick Actions
 
 Choose **New action** above Sessions. Enter a name and system prompt, pick a

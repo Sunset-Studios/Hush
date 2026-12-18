@@ -60,9 +60,12 @@ export async function project_files(project) {
   }
 }
 
-export async function current_branch(project) {
+export async function current_branch(project, identify_detached = false) {
   try {
-    return (await git(project, ["branch", "--show-current"])) || "Detached HEAD";
+    const branch = await git(project, ["branch", "--show-current"]);
+    if (!branch && identify_detached)
+      return `Detached HEAD ${await git(project, ["rev-parse", "HEAD"])}`;
+    return branch || "Detached HEAD";
   } catch (error) {
     if (error.code === 128 || error.code === "ENOENT") return "";
     throw error;

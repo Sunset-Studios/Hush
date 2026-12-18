@@ -14,6 +14,7 @@ import {
 } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
 import { price_usage } from "./gateway_usage.js";
+import { build_project } from "./gateway_build.js";
 import { Agent } from "./gateway_agent.js";
 
 const run = promisify(execFile);
@@ -534,6 +535,7 @@ export class Gateway {
         this.runs.get(input)?.controller.abort();
         if (input === undefined) this.configuring?.abort();
         return;
+      case "build":
       case "agent":
       case "chat": {
         if (this.configuring) throw new Error("Finish connecting your account first.");
@@ -544,7 +546,18 @@ export class Gateway {
         const { run_id } = input;
         if (this.runs.has(run_id)) throw new Error("This session is already running.");
         const controller = new AbortController();
-        this.runs.set(run_id, { controller, project: action === "agent" ? project : null });
+        const building = action === "build";
+        if (
+          building &&
+          (!project ||
+            [...this.runs.values()].some((run) => run.building && run.project === project))
+        )
+          throw new Error("Select an idle project for Build & Run.");
+        this.runs.set(run_id, {
+          controller,
+          project: action === "chat" ? null : project,
+          building,
+        });
         try {
           const signal = AbortSignal.any([this.controller.signal, controller.signal]);
           const complete = (messages, tools) =>
@@ -560,6 +573,13 @@ export class Gateway {
               120000,
               signal
             );
+          if (building) {
+            const { data } = await this.list_models();
+            signal.throwIfAborted();
+            if (!data.some(({ id }) => id === input.model))
+              throw new Error("Select a connected model first.");
+            return await build_project(this.root, input, project, complete, on_event, signal);
+          }
           let result;
           if (action === "agent") {
             if (!project || input.project !== project) throw new Error("Select a project first.");
