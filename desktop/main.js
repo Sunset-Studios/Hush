@@ -502,6 +502,10 @@ app
   .then(async () => {
     if (!smoke) {
       if (!app.requestSingleInstanceLock()) return app.quit();
+      if (development && process.send) {
+        if (!process.connected) return app.quit();
+        process.once("disconnect", () => app.quit());
+      }
       start_gateway();
     }
     if (!development) {

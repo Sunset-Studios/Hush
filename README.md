@@ -91,6 +91,13 @@ and launch without another model prompt. Each command starts in the checkout
 folder, and a failed build skips launch. Shift-click the play icon to reconfigure.
 During a run, click the terminal icon to see output and **Stop** the app.
 
+To develop Hush inside Hush, start it with `npm run devtop`, select the Hush
+checkout, leave **Build** blank, and set **Run** to `npm run devtop`. After
+the asset cook succeeds, the original launcher shuts down the desktop and dev
+server, then starts both from the selected checkout. Running the same command
+from another terminal also requests a restart. Keep the original launcher
+running and use the tray icon to reopen the panel.
+
 ## Quick Actions
 
 Choose **New action** above Sessions. Enter a name and system prompt, pick a

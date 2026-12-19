@@ -405,6 +405,12 @@ async function create_dev_server() {
   });
 }
 
+// An orphaned desktop server would block the next launcher on port 3000.
+if (process.send) {
+  if (!process.connected) process.exit(1);
+  process.once("disconnect", () => process.exit(0));
+}
+
 create_dev_server().catch((err) => {
   console.error("Failed to start dev server:", err);
   process.exit(1);
