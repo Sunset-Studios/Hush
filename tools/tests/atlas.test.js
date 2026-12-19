@@ -1,4 +1,5 @@
-import { atlas_search } from "../../app/atlas_search.js";
+import { AtlasLayout, header_height, footer_height } from "../../app/atlas_layout.js";
+import { atlas_search, result_at, reveal_result } from "../../app/atlas_search.js";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -6,7 +7,18 @@ import { mkdir, mkdtemp, rm, writeFile, readFile, symlink } from "node:fs/promis
 import { join } from "node:path";
 import { atlas_terminals } from "../../desktop/gateway_terminal.js";
 import { atlas_project } from "../../desktop/gateway_atlas.js";
-import { tree_layout, zoom_offset, overview_offset } from "../../app/atlas_graph.js";
+import {
+  atlas_ease,
+  wire_visibility,
+  toolbar_hit,
+  layout_toolbar,
+  layout_editor_header,
+  tree_layout,
+  zoom_offset,
+  overview_offset,
+  graph_box_at,
+  overview_box_at,
+} from "../../app/atlas_graph.js";
 import {
   file_callers,
   visible_neighbors,
@@ -178,6 +190,30 @@ test("Atlas tree keeps nested branches distinct and hides collapsed descendants"
     [...tree_layout(root, expanded).keys()],
     [root, directories.get("src"), files[0]]
   );
+});
+
+test("Atlas canvas picks only cards on the requested row and depth", () => {
+  const { files } = index_sources([
+    ["src/a.js", ""],
+    ["src/b.js", ""],
+  ]);
+  const { root } = filesystem_tree(files, "checkout");
+  const layout = tree_layout(root, new Set(["", "src"]));
+  const boxes = Array.from(layout.values());
+  assert.equal(graph_box_at(boxes, 0, 0), layout.get(root));
+  assert.equal(graph_box_at(boxes, 550, 0), layout.get(files[0]));
+  assert.equal(graph_box_at(boxes, 550, 56), layout.get(files[1]));
+  assert.equal(graph_box_at(boxes, 218, 0), null);
+  assert.equal(graph_box_at(boxes, 550, 42), null);
+  assert.equal(graph_box_at(boxes, 550, 120), null);
+});
+
+test("Atlas overview picks the topmost overlapping dot in dense trees", () => {
+  const boxes = [0, 0.25, 0.5].map((y) => ({ dot: { x: 2, y, w: 8, h: 1 } }));
+  assert.equal(overview_box_at(boxes, 3, 0.2), boxes[0]);
+  assert.equal(overview_box_at(boxes, 3, 0.5), boxes[2]);
+  assert.equal(overview_box_at(boxes, 3, 1.5), null);
+  assert.equal(overview_box_at(boxes, 1, 0.5), null);
 });
 
 test("Atlas indexes direct dependents across folders without repeating importers", () => {
@@ -576,4 +612,140 @@ test("Atlas indexes declarations without introducing extra graph nodes", () => {
     functions.map((fn) => fn.name),
     ["View", "run", "lighting.wgsl"]
   );
+});
+
+test("Atlas toolbar hit testing excludes gaps, hidden actions and the far edge", () => {
+  const first = { button: { hidden: true }, x: 0, y: 0, width: 40, height: 40 };
+  const second = { button: { hidden: false }, x: 0, y: 3, width: 38, height: 34 };
+  const items = [first, second];
+  assert.equal(toolbar_hit(items, 0, 3), second);
+  assert.equal(toolbar_hit(items, 37.9, 36.9), second);
+  assert.equal(toolbar_hit(items, 38, 10), null);
+  assert.equal(toolbar_hit(items, 4, 37), null);
+  assert.equal(toolbar_hit(items, 4, 2), null);
+});
+
+test("Atlas keyboard reveal and pointer lookup agree after scrolling the results", () => {
+  const offset = reveal_result(24, 0, 464);
+  assert.equal(offset, 848);
+  assert.equal(result_at(20, offset + 420, 500, 25), 24);
+  assert.equal(result_at(20, offset + 458, 500, 25), -1);
+  assert.equal(reveal_result(23, offset, 464), offset);
+  assert.equal(reveal_result(0, offset, 464), 0);
+  assert.equal(result_at(6, 6, 500, 1), 0);
+  assert.equal(result_at(6, 6, 500, 0), -1);
+  assert.equal(result_at(494, 6, 500, 1), -1);
+});
+
+test("Atlas call transitions follow CSS ease and stop at the endpoints", () => {
+  assert.equal(atlas_ease(-1), 0);
+  assert.equal(atlas_ease(1.2), 1);
+  assert.ok(Math.abs(atlas_ease(0.5) - 0.802403) < 0.00002);
+});
+
+test("Atlas connector visibility follows both scroll fades and clips offscreen anchors", () => {
+  assert.equal(wire_visibility(-5, 200, 0, 0), 0);
+  assert.equal(wire_visibility(200, 200, 0, 0), 0);
+  assert.equal(wire_visibility(24, 200, 48, 0), 0.5);
+  assert.equal(wire_visibility(190, 200, 0, 40), 0.25);
+  assert.equal(wire_visibility(100, 200, 48, 48), 1);
+});
+
+test("Atlas editor heading yields to right-aligned actions without wrapping", () => {
+  const calls = { width: 80, height: 32, y: 11, button: {} };
+  const save = { width: 55, height: 32, y: 11, button: {} };
+  const items = [calls, save];
+  assert.equal(layout_editor_header(items, 400, 10), 213);
+  assert.equal(calls.x, 239);
+  assert.equal(save.x, 329);
+  assert.equal(toolbar_hit(items, 240, 10), null);
+  assert.equal(toolbar_hit(items, 240, 11), calls);
+  assert.equal(toolbar_hit(items, 325, 20), null);
+  assert.equal(layout_editor_header(items, 180, 10), 0);
+  assert.equal(toolbar_hit(items, 110, 20), save);
+  calls.button.hidden = true;
+  assert.equal(layout_editor_header(items, 180, 10), 83);
+  assert.equal(toolbar_hit(items, 25, 20), null);
+});
+
+test("Atlas read-only editor heading uses both gutters but no action gap", () => {
+  assert.equal(layout_editor_header([], 400, 10), 368);
+  assert.equal(layout_editor_header([], 10, 10), 0);
+});
+
+test("Atlas diff toolbar keeps the revert action right-aligned after wrapping", () => {
+  const action = { button: {}, width: 160, height: 32 };
+  const caption = { button: {}, caption: true, grow: true, height: 40 };
+  const revert = { button: {}, width: 40, height: 40 };
+  const items = [action, caption, revert];
+  assert.equal(layout_toolbar(items, 200, 40, 4), 84);
+  assert.equal(caption.width, 156);
+  assert.equal(toolbar_hit(items, 180, 64), revert);
+  assert.equal(toolbar_hit(items, 90, 64), null);
+  assert.equal(layout_toolbar(items, 300, 40, 4), 40);
+  assert.equal(toolbar_hit(items, 280, 20), revert);
+  assert.equal(toolbar_hit(items, 180, 64), null);
+});
+
+test("Atlas preview caption reserves space for page actions and ignores hidden items", () => {
+  const caption = { button: {}, caption: true, grow: true, height: 32 };
+  const label = { button: {}, caption: true, width: 160, height: 32 };
+  const previous = { button: { hidden: true }, width: 28, height: 32 };
+  const next = { button: {}, width: 28, height: 32 };
+  const items = [caption, label, previous, next];
+  assert.equal(layout_toolbar(items, 500, 32, 10), 32);
+  assert.equal(caption.width, 292);
+  assert.equal(toolbar_hit(items, 400, 16), null);
+  assert.equal(toolbar_hit(items, 480, 16), next);
+  previous.button.hidden = false;
+  layout_toolbar(items, 500, 32, 10);
+  assert.equal(caption.width, 254);
+  assert.equal(toolbar_hit(items, 440, 16), previous);
+});
+
+test("Atlas reserves the header and footer before sizing the graph and terminal", () => {
+  const layout = new AtlasLayout();
+  layout.resize(1300, 820);
+  assert.equal(layout.stage_height, 728);
+  layout.set_drawer(true);
+  assert.equal(layout.terminal_height, 820 * 0.34);
+  layout.resize(953, 671);
+  assert.equal(layout.terminal_height, 671 * 0.34);
+  assert.equal(header_height + layout.stage_height + layout.terminal_height + footer_height, 671);
+  layout.set_drawer(false);
+  assert.equal(layout.stage_height, 579);
+});
+
+test("Atlas preserves the dragged drawer height through hiding and temporary window constraints", () => {
+  const layout = new AtlasLayout();
+  layout.resize(1200, 900);
+  layout.set_drawer(true, 466);
+  assert.equal(layout.terminal_height, 400);
+  layout.set_drawer(false);
+  layout.resize(800, 560);
+  layout.set_drawer(true);
+  assert.equal(layout.terminal_height, 260);
+  layout.resize(1200, 900);
+  assert.equal(layout.terminal_height, 400);
+  layout.set_drawer(true, 850);
+  assert.equal(layout.terminal_height, 160);
+  layout.resize(400, 200);
+  assert.equal(layout.stage_height, 0);
+  assert.equal(layout.editor_height, 0);
+});
+
+test("Atlas call columns share the animated editor edges with the wire layer", () => {
+  const layout = new AtlasLayout();
+  layout.resize(1000, 800);
+  layout.columns(0, 0, 0);
+  assert.equal(layout.center_x, 25);
+  assert.equal(layout.center_width, 950);
+  layout.columns(0.09, 0.09, 0.5);
+  assert.equal(layout.gap, 19);
+  assert.equal(layout.center_x, 129.5);
+  assert.equal(layout.center_width, 741);
+  layout.columns(0.34, 0.18, 1);
+  assert.equal(layout.center_x, 386);
+  assert.equal(layout.right_x, 804);
+  assert.equal(layout.center_x + layout.center_width + layout.gap, layout.right_x);
 });

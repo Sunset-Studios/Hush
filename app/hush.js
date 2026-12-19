@@ -957,6 +957,36 @@ export function mount_hush() {
     select_branch({ action: "create", name });
   }
 
+  const switcher_top = 98;
+
+  function switcher_heading(w, title, count, bottom) {
+    const width = label(title, 26, 70, 16, white, 650, w - 102);
+    const badge = 22 + String(count).length * 7;
+    box(36 + width, 60, badge, 20, line, null, 10);
+    label(String(count), 36 + width, 70, 11, white, 550, badge, false, "center");
+    box(24, switcher_top - 6, w - 48, 1, line, null, 0);
+    box(24, bottom - 56, w - 48, 1, line, null, 0);
+  }
+
+  function switcher_action(title, x, y, width, action, primary = true) {
+    const color = primary ? mint : white;
+    const fill = primary ? "#203933" : "#2c3846";
+    const border = primary ? "#365953" : "#425064";
+    if (choosing_project) box(x, y, width, 36, fill, border, 8);
+    else button(title, x, y, width, 36, action, fill, border, 8);
+    icon("add", x + 19, y + 18, 17, color);
+    label(title, x + 36, y + 18, 13, color, 600, width - 44);
+  }
+
+  function switcher_icon(symbol, center, selected, color) {
+    box(26, center - 15, 30, 30, selected ? "#30564b" : "#303c4c", null, 9);
+    icon(symbol, 41, switcher_top + center, 17, selected ? mint : color);
+    if (selected) {
+      box(46, center + 4, 14, 14, mint, null, 7);
+      icon("check", 53, switcher_top + center + 11, 10, ink, 3);
+    }
+  }
+
   function draw_branches(w, h) {
     header(w);
     const list = branch_list;
@@ -1024,21 +1054,28 @@ export function mount_hush() {
       label("Create", w - 111, 148, 13, mint, 550, 88, false, "center");
       return;
     }
-    label("Branches", 26, 70, 15, white, 600);
-    branch_action("+ New branch", w - 271, () => {
+    switcher_heading(w, "Branches & worktrees", entries.length, bottom);
+    const action_width = (w - 52) / 2;
+    switcher_action("New branch", 22, bottom - 46, action_width, () => {
       list.creating = true;
       error = "";
       set_value("new_branch", "");
       focus("new_branch");
     });
-    branch_action("+ New worktree", w - 143, () => select_branch({ action: "worktree" }));
-    const top = 94;
-    box(22, top - 5, w - 44, 1, line, null, 0);
+    switcher_action(
+      "New worktree",
+      30 + action_width,
+      bottom - 46,
+      action_width,
+      () => select_branch({ action: "worktree" }),
+      false
+    );
+    const height = bottom - 62 - switcher_top;
     if (!entries.length) {
       label(
-        loading ? "Loading…" : "No branches found",
+        loading ? "Loading branches…" : "No branches found",
         0,
-        (bottom + top) / 2,
+        switcher_top + height / 2,
         14,
         muted,
         450,
@@ -1048,40 +1085,50 @@ export function mount_hush() {
       );
       return;
     }
-    scroll_list(list, top, bottom - top - 5, entries.length, 36, (index, y, start, visible) => {
+    scroll_list(list, switcher_top, height, entries.length, 48, (index, y, start, visible) => {
       const entry = entries[index];
       const selected = !entry.remote && entry.name === workspace.branch;
       const removable = entry.tree
         ? entry.tree.path !== workspace.folder
         : !entry.remote && !entry.primary && !selected;
-      const kind = entry.tree ? "Worktree" : entry.remote ? "Remote branch" : "Branch";
-      const badge = selected ? `✓ Active · ${kind}` : kind;
-      button(
+      const kind = entry.tree ? "Worktree" : entry.remote ? "Remote" : "Local";
+      const color = entry.tree ? "#f3c78d" : entry.remote ? "#a3ceff" : muted;
+      const center = y + 24;
+      const hovered = button(
         entry.label,
-        16,
+        18,
         start,
-        removable ? w - 72 : w - 36,
+        removable ? w - 74 : w - 38,
         visible,
         () => select_branch({ action: "switch", branch: entry.name, remote: entry.remote }),
-        selected ? "#203933" : null
+        selected ? "#203933" : null,
+        selected ? "#365953" : null,
+        9
       );
-      const center = y + 18;
-      icon(entry.tree ? "layers" : "branch", 34, top + center, 16, selected ? mint : muted);
-      label(entry.label, 52, center, 13, selected ? mint : white, 550, w - 236, true);
-      label(badge, w - 176, center, 11, selected ? mint : muted, 550, 112, false, "right");
+      if (hovered)
+        widgets.tooltip(entry.tree ? `${entry.label} • ${entry.tree.directory}` : entry.label);
+      switcher_icon(entry.tree ? "layers" : "branch", center, selected, color);
+      label(
+        entry.label,
+        68,
+        center - (entry.tree ? 9 : 0),
+        13,
+        selected ? mint : white,
+        550,
+        w - 206,
+        true
+      );
+      if (entry.tree) label(entry.tree.directory, 68, center + 10, 11, muted, 450, w - 206);
+      box(w - 128, center - 10, 68, 20, color + "16", null, 10);
+      label(kind, w - 128, center, 11, color, 550, 68, false, "center");
       if (removable) {
-        const hovered = button(
-          entry.tree ? "Delete worktree" : "Delete branch",
-          w - 54,
-          start,
-          34,
-          visible,
-          () => {
-            list.deleting = entry;
-            error = "";
-          }
-        );
-        icon("trash", w - 37, top + center, 16, hovered ? "#ffada6" : muted);
+        const title = entry.tree ? "Delete worktree" : "Delete branch";
+        const deleting = button(title, w - 56, start, 36, visible, () => {
+          list.deleting = entry;
+          error = "";
+        });
+        if (deleting) widgets.tooltip(title);
+        icon("trash", w - 38, switcher_top + center, 16, deleting ? "#ffada6" : muted);
       }
     });
   }
@@ -1089,37 +1136,47 @@ export function mount_hush() {
   function draw_projects(w, h) {
     header(w);
     const projects = workspace.projects;
-    const bottom = h - (notice || error ? 78 : 51);
-    box(10, 46, w - 20, bottom - 3, surface, line, 11);
-    if (!projects.length)
-      label("No saved projects yet", 0, (bottom + 50) / 2, 14, muted, 450, w, false, "center");
+    const bottom = h - (notice || error ? 36 : 10);
+    box(10, 46, w - 20, bottom - 46, surface, line, 11);
+    switcher_heading(w, "Projects", projects.length, bottom);
+    switcher_action(choosing_project ? "Opening…" : "Add project", 22, bottom - 46, w - 44, () =>
+      folder()
+    );
+    const height = bottom - 62 - switcher_top;
+    if (!projects.length) {
+      const center = switcher_top + height / 2;
+      icon("folder", w / 2, center - 22, 30, mint);
+      label("No saved projects yet", 0, center + 12, 15, white, 600, w, false, "center");
+      label("Add a folder to get started.", 0, center + 34, 13, muted, 450, w, false, "center");
+      return;
+    }
     scroll_list(
       project_scroll,
-      51,
-      bottom - 54,
+      switcher_top,
+      height,
       projects.length,
-      42,
+      56,
       (index, y, start, visible) => {
         const project = projects[index];
         const selected = project.path === workspace.folder;
-        button(
+        const hovered = button(
           project.name,
-          16,
+          18,
           start,
-          w - 36,
+          w - 38,
           visible,
           () => folder(project.path),
-          selected ? "#203933" : null
+          selected ? "#203933" : null,
+          selected ? "#365953" : null,
+          9
         );
-        label(project.name, 29, y + 13, 14, selected ? mint : white, 550, w - 84);
-        label(project.path, 29, y + 30, 12, muted, 400, w - 84);
-        if (selected) label("✓", w - 46, y + 21, 15, mint, 600);
+        if (hovered) widgets.tooltip(project.path);
+        switcher_icon("folder", y + 28, selected, "#a3ceff");
+        label(project.name, 68, y + 18, 14, selected ? mint : white, 600, w - 134);
+        label(project.path, 68, y + 38, 12, muted, 400, w - 134);
+        if (hovered && !selected) icon("next", w - 39, switcher_top + y + 28, 15, white);
       }
     );
-    box(21, bottom, w - 42, 1, line, null, 0);
-    button("Add project", 16, bottom + 4, w - 32, 34, () => folder());
-    icon("add", 35, bottom + 21, 17, mint);
-    label(choosing_project ? "Opening…" : "Add project", 52, bottom + 21, 14, mint, 550);
   }
 
   function primary(w, h, title, action, symbol = "enter") {
@@ -1865,7 +1922,7 @@ export function mount_hush() {
       const y = menu
         ? footer_top - (menu === "connect" || menu === "add" ? 28 : 18)
         : panel_height - 78;
-      const width = w - (menu === "branches" ? 36 : menu ? 145 : 56);
+      const width = w - (menu === "branches" || menu === "projects" ? 36 : menu ? 145 : 56);
       label(error || notice, menu ? 18 : 25, y, 13, error ? "#ffadab" : mint, 450, width);
     }
   }

@@ -1,3 +1,7 @@
+import { call_surface } from "./atlas_calls.js";
+import { toolbar } from "./atlas_shell.js";
+import { family, fit_label, status_colors } from "./atlas_canvas.js";
+import { white, muted } from "./widgets.js";
 import {
   file_callers,
   function_at_line,
@@ -10,7 +14,7 @@ import { BlockType, EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { javascript } from "@codemirror/lang-javascript";
-import { button, draw_revert_icon, element } from "./atlas_graph.js";
+import { button, element } from "./atlas_graph.js";
 
 function editor_extensions(path, text) {
   const extensions = [
@@ -23,7 +27,7 @@ function editor_extensions(path, text) {
   return extensions;
 }
 
-export function create_editors(dirty_changed) {
+export function create_editors(dirty_changed, layout) {
   const drafts = new Map(),
     views = new Map();
   function update_draft(file, text) {
@@ -32,7 +36,7 @@ export function create_editors(dirty_changed) {
     dirty_changed();
   }
   function clear() {
-    for (const view of views.values()) view.destroy();
+    for (const view of views.values()) view.dispose();
     views.clear();
   }
   function mount(parent, fn, save, close, options = {}) {
@@ -40,22 +44,39 @@ export function create_editors(dirty_changed) {
     const { readonly, diff } = options;
     const text = readonly ? file.text : (drafts.get(file.path)?.text ?? file.text);
     const card = element(parent, "article", "source");
-    const head = element(card, "div", "bar");
-    const title = element(head, "strong", "", fn.name);
-    element(head, "span", "grow", file.path);
+    let title = fn.name;
+    const actions = toolbar(card, "source-actions", 54, 10, (ctx, width, height, head_width) => {
+      ctx.font = `700 13px ${family}`;
+      const limit = Math.min(width, head_width * 0.34);
+      ctx.fillStyle = white;
+      ctx.fillText(fit_label(ctx, title, limit), 0, height / 2 + 1);
+      const x = Math.min(limit, ctx.measureText(title).width) + 10;
+      ctx.font = `13px ${family}`;
+      ctx.fillStyle = muted;
+      if (width > x) ctx.fillText(fit_label(ctx, file.path, width - x), x, height / 2 + 1);
+    });
+    const caption = element(actions.canvas, "span");
+    caption.role = "heading";
     if (options.toggle_calls) {
-      const toggle = button(
-        head,
+      const toggle = actions.add(
         "Call graph",
         "Show calls and class or object references",
         options.toggle_calls
       );
-      toggle.ariaPressed = String(options.show_calls);
+      toggle.button.ariaPressed = String(options.show_calls);
     }
     const save_button =
-      !readonly && button(head, "Save", "Save file (Ctrl / Cmd S)", () => save(file));
-    if (close) button(head, "×", "Collapse editor", close);
+      !readonly && actions.add("Saved", "Save file (Ctrl / Cmd S)", () => save(file));
+    if (close) actions.add("×", "Collapse editor", close);
     const extensions = editor_extensions(file.path, text);
+    if (close)
+      extensions.push(
+        EditorView.scrollHandler.of((view, range, options) => {
+          if (options.y !== "start") return false;
+          view.scrollDOM.scrollTop = view.lineBlockAt(range.head).top - options.yMargin;
+          return true;
+        })
+      );
     if (readonly) extensions.push(EditorState.readOnly.of(true));
     if (diff) {
       if (diff.removed) card.classList.add("removed");
@@ -68,8 +89,13 @@ export function create_editors(dirty_changed) {
           })
         );
     }
-    const update_label = () =>
-      save_button && (save_button.textContent = drafts.has(file.path) ? "● Save" : "Saved");
+    const update_label = () => {
+      if (!save_button) return;
+      const label = drafts.has(file.path) ? "● Save" : "Saved";
+      if (save_button.text === label) return;
+      save_button.text = save_button.button.textContent = label;
+      actions.layout();
+    };
     update_label();
     let syncing = false;
     extensions.push(
@@ -107,7 +133,17 @@ export function create_editors(dirty_changed) {
       }
     };
     views.set(fn, view);
-    view.title_element = title;
+    view.set_title = (name) => {
+      if (name === title && caption.ariaLabel) return;
+      title = name;
+      caption.ariaLabel = `${title} ${file.path}`;
+      actions.invalidate();
+    };
+    view.set_title(title);
+    view.dispose = () => {
+      actions.invalidate.dispose();
+      view.destroy();
+    };
     const first = diff && getChunks(view.state)?.chunks[0];
     const pos = first
       ? Math.min(first.fromB, view.state.doc.length)
@@ -118,7 +154,7 @@ export function create_editors(dirty_changed) {
     });
     return view;
   }
-  return { drafts, views, clear, mount, show_calls: false };
+  return { drafts, views, clear, mount, layout, show_calls: false };
 }
 
 function visible_lines(view) {
@@ -139,15 +175,18 @@ function visible_lines(view) {
   return lines;
 }
 
+// Width animations move connectors without changing the indexed references.
+function same_visible_lines(lines, previous) {
+  if (lines.size !== previous?.size) return false;
+  for (const line of lines.keys()) if (!previous.has(line)) return false;
+  return true;
+}
+
 export function draw_code(parent, fn, functions, editors, save, open, diff) {
-  const left = element(parent, "div", "neighbors");
-  const middle = element(parent, "div", "center");
-  const right = element(parent, "div", "neighbors");
-  element(left, "small", "", "↳   CALLERS / USED BY");
-  element(right, "small", "", "↗   CALLEES / USES");
+  const calls = call_surface(parent, editors.show_calls, editors.layout);
+  const { left, middle, right } = calls;
   let callers = diff?.callers;
-  const left_cards = new Map(),
-    right_cards = new Map();
+  let previous_lines;
   let frame;
   function refresh() {
     if (!frame)
@@ -158,17 +197,19 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
         const cursor = main.state.doc.lineAt(main.state.selection.main.head).number;
         const line = lines.has(cursor) ? cursor : lines.keys().next().value;
         const title = (line && function_at_line(fn.file, line)?.name) || fn.file.name;
-        if (main.title_element.textContent !== title) main.title_element.textContent = title;
-        if (!editors.show_calls && !left.offsetWidth) return;
-        callers ??= file_callers(fn.file, functions);
-        const { incoming, outgoing } = visible_neighbors(fn.file, callers, lines);
-        reconcile(left, left_cards, incoming);
-        reconcile(right, right_cards, outgoing);
-        wire(lines);
+        main.set_title(title);
+        if (!editors.show_calls) return;
+        if (!same_visible_lines(lines, previous_lines)) {
+          callers ??= file_callers(fn.file, functions);
+          const { incoming, outgoing } = visible_neighbors(fn.file, callers, lines);
+          reconcile(left, incoming);
+          reconcile(right, outgoing);
+          previous_lines = lines;
+        }
+        calls.update(lines);
       });
   }
-  if (diff) diff.toolbar(middle);
-  left.inert = right.inert = !editors.show_calls;
+  const tools = diff?.toolbar(middle);
   const main = editors.mount(middle, fn, save, null, {
     readonly: diff?.readonly,
     diff,
@@ -177,73 +218,25 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
     toggle_calls(event) {
       editors.show_calls = !editors.show_calls;
       event.currentTarget.ariaPressed = String(editors.show_calls);
-      left.inert = right.inert = !editors.show_calls;
+      calls.toggle(editors.show_calls);
       refresh();
     },
   });
   if (diff) diff.view = main;
-  const paths = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  paths.classList.add("wires");
-  parent.append(paths);
 
-  function wire(lines) {
-    const origin = parent.getBoundingClientRect();
-    const box = main.dom.getBoundingClientRect();
-    for (const column of [left, right]) {
-      const incoming = column === left;
-      const cards = incoming ? left_cards : right_cards;
-      const bounds = column.getBoundingClientRect();
-      const remaining = column.scrollHeight - column.clientHeight - column.scrollTop;
-      const fade_top = Math.min(48, Math.max(0, column.scrollTop));
-      const fade_bottom = Math.min(48, Math.max(0, remaining));
-      column.style.setProperty("--fade-top", `${fade_top}px`);
-      column.style.setProperty("--fade-bottom", `${fade_bottom}px`);
-      const x = (incoming ? box.left : box.right) - origin.left;
-      for (const { card, anchors, path } of cards.values()) {
-        const target = card.getBoundingClientRect();
-        const anchor = target.top + 32;
-        if (anchor <= bounds.top || anchor >= bounds.bottom) {
-          path.removeAttribute("d");
-          continue;
-        }
-        const visibility = Math.min(
-          1,
-          (anchor - bounds.top) / Math.max(1, fade_top),
-          (bounds.bottom - anchor) / Math.max(1, fade_bottom)
-        );
-        path.style.opacity = visibility;
-        const tx = (incoming ? target.right : target.left) - origin.left,
-          ty = anchor - origin.top,
-          mid = (x + tx) / 2;
-        let curves = "";
-        for (const line of anchors) {
-          const y = lines.get(line) - origin.top;
-          curves += `M${x} ${y} C${mid} ${y} ${mid} ${ty} ${tx} ${ty}`;
-        }
-        path.setAttribute("d", curves);
-      }
-    }
-  }
-  function remove_editor(card, other) {
-    if (!card.classList.contains("expanded")) return;
-    editors.views.get(other)?.destroy();
+  function remove_editor(column, entry, other) {
+    if (!entry.expanded) return;
+    editors.views.get(other)?.dispose();
     editors.views.delete(other);
+    entry.expanded = false;
+    column.expanded--;
   }
   function neighbor(column, other, entry) {
-    const card = element(column, "div", "neighbor");
+    const card = element(column.host, "div", "neighbor");
     entry.card = card;
-    const path = document.createElementNS(paths.namespaceURI, "path");
-    entry.path = path;
-    paths.append(path);
-    function highlight() {
-      path.classList.toggle("highlight", card.matches(":hover, :focus-within"));
-    }
-    card.onmouseenter = card.onmouseleave = highlight;
-    card.addEventListener("focusin", highlight);
-    card.addEventListener("focusout", highlight);
     function collapse() {
-      if (card.classList.contains("expanded")) refresh();
-      remove_editor(card, other);
+      if (entry.expanded) refresh();
+      remove_editor(column, entry, other);
       card.replaceChildren();
       card.classList.remove("expanded");
       const local = other === fn || (diff && other.file === fn.file);
@@ -251,7 +244,8 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
         other.kind === "class" || other.kind === "object"
           ? `${other.kind} ${other.name}`
           : other.name;
-      const link = button(card, label, other.file.path, () => {
+      entry.label = label;
+      entry.link = button(card, label, other.file.path, () => {
         if (!local) return open(other);
         const anchor = main.state.doc.line(Math.min(other.line, main.state.doc.lines)).from;
         main.dispatch({
@@ -260,24 +254,27 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
         });
         main.focus();
       });
-      entry.label = element(link, "small", "", `${other.file.name}:${entry.line}`);
+      entry.detail = `${other.file.name}:${entry.line}`;
+      entry.link.ariaLabel = `${label} ${entry.detail}`;
       if (other !== fn)
-        button(card, "+", "Expand alongside", () => {
+        entry.expand = button(card, "+", "Expand alongside", () => {
           if (editors.views.has(other)) return;
           card.replaceChildren();
           card.classList.add("expanded");
+          entry.expanded = true;
+          column.expanded++;
           editors.mount(card, other, save, collapse, { readonly: local && diff?.readonly });
           refresh();
         });
     }
     collapse();
   }
-  function reconcile(column, cards, visible) {
-    for (const [other, { card, path }] of cards) {
+  function reconcile(column, visible) {
+    const { cards } = column;
+    for (const [other, entry] of cards) {
       if (visible.has(other)) continue;
-      remove_editor(card, other);
-      card.remove();
-      path.remove();
+      remove_editor(column, entry, other);
+      entry.card.remove();
       cards.delete(other);
     }
     for (const [other, next] of visible) {
@@ -289,17 +286,21 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
         entry.anchors = next.anchors;
         if (entry.line !== next.line) {
           entry.line = next.line;
-          entry.label.textContent = `${other.file.name}:${entry.line}`;
+          entry.detail = `${other.file.name}:${entry.line}`;
+          entry.measured = null;
+          entry.link.ariaLabel = `${entry.label} ${entry.detail}`;
         }
       }
     }
   }
   refresh();
-  for (const item of [left, right, main.scrollDOM]) item.onscroll = refresh;
+  main.scrollDOM.onscroll = refresh;
   const observer = new ResizeObserver(refresh);
   observer.observe(main.dom);
   return () => {
     cancelAnimationFrame(frame);
+    tools?.invalidate.dispose();
+    calls.dispose();
     observer.disconnect();
   };
 }
@@ -317,15 +318,15 @@ export function draw_diff(parent, file, index, editors, save, revert, open) {
     }
     if (!loading.isConnected) return;
     function add_revert(head) {
-      const discard = button(
-        head,
+      const discard = head.add(
         "",
         "Revert file: discard all changes to this file",
         () => revert(file, data.version),
+        40,
+        40,
         "discard"
-      );
+      ).button;
       discard.setAttribute("aria-label", "Revert file");
-      draw_revert_icon(discard);
       discard.disabled = !data.version;
     }
     const draft = editors.drafts.get(file.path);
@@ -333,9 +334,11 @@ export function draw_diff(parent, file, index, editors, save, revert, open) {
       loading.textContent =
         data.error || "File changed on disk. Your unsaved draft has been retained.";
       const working = index.files.find((entry) => entry.path === file.path);
+      const head = toolbar(loading, "diff-tools", 40, 4);
+      dispose = head.invalidate.dispose;
       if (working?.preview && !data.deleted)
-        button(loading, "Open file", "Open working copy in Filesystem", () => open(working));
-      add_revert(loading);
+        head.add("Open file", "Open working copy in Filesystem", () => open(working));
+      add_revert(head);
       return;
     }
     function compare(staged) {
@@ -355,30 +358,25 @@ export function draw_diff(parent, file, index, editors, save, revert, open) {
         readonly,
         callers: graph.callers,
         toolbar(middle) {
-          const head = element(middle, "div", "bar diff-tools");
+          const head = toolbar(middle, "diff-tools", 40, 4);
           if (!removed) {
-            button(head, "↑", "Previous change", () => goToPreviousChunk(diff.view));
-            button(head, "↓", "Next change", () => goToNextChunk(diff.view));
+            head.add("↑", "Previous change", () => goToPreviousChunk(diff.view));
+            head.add("↓", "Next change", () => goToNextChunk(diff.view));
           }
-          element(head, "span", file.status, file.status);
+          head.caption(file.status, status_colors[file.status]);
           if (data.staged !== undefined) {
-            button(
-              head,
-              "Working copy",
-              "Compare working copy to HEAD",
-              () => compare(false),
-              staged ? "" : "active"
+            const working = head.add("Working copy", "Compare working copy to HEAD", () =>
+              compare(false)
             );
-            button(
-              head,
-              "Staged",
-              "Compare staged changes to HEAD",
-              () => compare(true),
-              staged ? "active" : ""
+            const staged_view = head.add("Staged", "Compare staged changes to HEAD", () =>
+              compare(true)
             );
+            working.button.ariaPressed = String(!staged);
+            staged_view.button.ariaPressed = String(staged);
           }
-          element(head, "span", "grow", diff.readonly ? "Read only" : "vs HEAD");
+          head.caption(diff.readonly ? "Read only" : "vs HEAD", muted, true);
           add_revert(head);
+          return head;
         },
       };
       dispose = draw_code(parent, target, index.functions, editors, save, open, diff);
