@@ -11,7 +11,7 @@ function hex_dump(bytes, offset) {
   return rows.join("\n");
 }
 
-export function draw_preview(parent, file) {
+export function draw_preview(parent, file, edit) {
   const panel = element(parent, "article", "preview");
   const head = element(panel, "div", "bar");
   element(head, "strong", "grow", file.path);
@@ -26,13 +26,20 @@ export function draw_preview(parent, file) {
     load(end);
   });
   const content = element(panel, "pre");
-  async function load(start) {
+  async function load(start, initial = false) {
     offset = start;
     previous.disabled = next.disabled = true;
     content.textContent = "Loading…";
     try {
-      const { link, bytes, size, image } = await window.hush.atlasPreview(file.path, start);
+      const result = initial
+        ? await window.hush.atlasOpen(file.path)
+        : await window.hush.atlasPreview(file.path, start);
       if (!panel.isConnected) return;
+      if (result.text !== undefined) {
+        edit(result.text, panel);
+        return;
+      }
+      const { link, bytes, size, image } = result;
       if (link !== undefined) {
         content.textContent = `Symbolic link → ${link}`;
         return;
@@ -71,7 +78,7 @@ export function draw_preview(parent, file) {
     next.disabled = end >= size || end <= offset;
     label.textContent = `${offset ? offset + "–" : ""}${end} / ${size} bytes · Read only`;
   }
-  load(0);
+  load(0, true);
   return () => {
     if (url) URL.revokeObjectURL(url);
   };

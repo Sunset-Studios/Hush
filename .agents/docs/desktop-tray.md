@@ -193,12 +193,13 @@ rechecks the file and Git state, and discards staged, working and unsaved change
 for that path only. It deletes new files and restores deleted files.
 
 `desktop/gateway_atlas.js` enumerates the checkout independently of Git, including
-empty directories, hidden paths and ignored files. Click files outside the
-source index for a read-only preview. `atlasPreview` reads only inventoried paths,
-returns link destinations without following links, and pages text and hex in
-64 KiB chunks. Supported images up to 16 MiB open inline.
+empty directories, hidden paths and ignored files. `atlasOpen` loads unindexed files on demand.
+Regular, single-link UTF-8 files without NUL bytes open in the editor regardless of
+extension or index size limits. Only a digest is retained for save checks. Links and
+binary files remain read-only. `atlasPreview` pages inventoried files in 64 KiB
+chunks without following links. Supported binary images up to 16 MiB open inline.
 
-The editable index still covers up to 3,000 regular UTF-8 source files (512 KiB
+The source index covers up to 3,000 regular UTF-8 source files (512 KiB
 each, about 24 million characters total). It excludes hidden paths, hard links
 and symlinks. Atlas rejects saves if the branch or source contents have changed.
 The editor reindexes after saving. Expansion state is keyed by path so it

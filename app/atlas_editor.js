@@ -305,6 +305,9 @@ export function draw_diff(parent, file, index, editors, save, revert, open) {
     if (data.error || (draft && draft.original !== data.working)) {
       loading.textContent =
         data.error || "File changed on disk. Your unsaved draft has been retained.";
+      const working = index.files.find((entry) => entry.path === file.path);
+      if (working?.preview && !data.deleted)
+        button(loading, "Open file", "Open working copy in Filesystem", () => open(working));
       add_revert(loading);
       return;
     }

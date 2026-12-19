@@ -22,7 +22,7 @@ async function source_handle(root, file, write = false) {
   const handle = await open(target, write ? "r+" : "r");
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.nlink !== 1 || info.size > limit)
+    if (!info.isFile() || info.nlink !== 1 || (!write && info.size > limit))
       throw new Error(`Unsupported source: ${file}`);
     return handle;
   } catch (error) {
@@ -52,7 +52,32 @@ async function inventory(root) {
   return { paths, directories, errors };
 }
 
-async function preview(root, file, offset) {
+async function read_text(handle, size) {
+  const decoder = new TextDecoder("utf8", { fatal: true, ignoreBOM: true });
+  const buffer = Buffer.alloc(Math.min(size, 65536));
+  const parts = [];
+  for (let offset = 0; offset < size;) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, size - offset),
+      offset
+    );
+    if (!bytesRead) throw new Error("File changed while opening.");
+    offset += bytesRead;
+    const bytes = buffer.subarray(0, bytesRead);
+    if (bytes.includes(0)) return null;
+    try {
+      parts.push(decoder.decode(bytes, { stream: offset < size }));
+    } catch (error) {
+      if (error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") return null;
+      throw error;
+    }
+  }
+  return parts.join("");
+}
+
+async function preview(root, file, offset, edit = false) {
   const target = path.resolve(root, file);
   if (
     !target.startsWith(root + path.sep) ||
@@ -67,6 +92,10 @@ async function preview(root, file, offset) {
   try {
     const { size, ino, dev } = await handle.stat();
     if (ino !== info.ino || dev !== info.dev) throw new Error(`File changed: ${file}`);
+    if (edit && info.nlink === 1) {
+      const text = await read_text(handle, size);
+      if (text !== null) return { text };
+    }
     const image =
       offset === 0 &&
       size <= 16 * 1024 * 1024 &&
@@ -232,6 +261,13 @@ export async function atlas_project(project) {
         saving = false;
       }
     },
+    async open(file) {
+      if (!paths.has(file)) throw new Error("Invalid file request");
+      const result = await preview(root, file, 0, true);
+      if (result.text !== undefined && !sources.has(file))
+        extra_sources.set(file, digest(result.text));
+      return result;
+    },
     async preview(file, offset = 0) {
       if (!paths.has(file) || !Number.isSafeInteger(offset) || offset < 0)
         throw new Error("Invalid preview request");
@@ -239,13 +275,8 @@ export async function atlas_project(project) {
     },
     async save(file, text) {
       const baseline = sources.has(file) ? sources : extra_sources;
-      if (
-        saving ||
-        !baseline.has(file) ||
-        typeof text !== "string" ||
-        Buffer.byteLength(text) > limit
-      )
-        throw new Error("Cannot save this source. Check file size and pending saves.");
+      if (saving || !baseline.has(file) || typeof text !== "string" || text.includes("\0"))
+        throw new Error("Cannot save this source. Check file contents and pending saves.");
       saving = true;
       try {
         if ((await current_branch(root)) !== branch)
@@ -278,7 +309,12 @@ export async function atlas_project(project) {
             await unlink(temp);
             throw error;
           }
-          baseline.set(file, baseline === sources ? text : digest(text));
+          if (baseline === sources && Buffer.byteLength(text) > limit) {
+            sources.delete(file);
+            skipped++;
+          }
+          if (sources.has(file)) sources.set(file, text);
+          else extra_sources.set(file, digest(text));
         } finally {
           await handle.close();
         }

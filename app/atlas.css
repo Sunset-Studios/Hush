@@ -61,8 +61,7 @@
   .grow,
   .card > *,
   .neighbor small,
-  .neighbor > button:first-child,
-  .list button {
+  .neighbor > button:first-child {
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -72,7 +71,6 @@
   .grow,
   small,
   .card span,
-  aside span,
   footer {
     color: var(--muted);
   }
@@ -140,10 +138,6 @@
     pointer-events: none;
     z-index: -1;
   }
-  .flow {
-    stroke-dasharray: 9 6;
-    animation: current 1.4s linear infinite;
-  }
   .node {
     position: absolute;
     display: flex;
@@ -186,7 +180,6 @@
   .neighbor,
   .source,
   .map,
-  aside,
   .preview,
   .results,
   .notice {
@@ -209,47 +202,6 @@
     letter-spacing: 1px;
     font-size: 10px;
     font-weight: 650;
-  }
-  aside {
-    position: absolute;
-    right: 20px;
-    top: 22px;
-    width: 222px;
-    padding: 16px;
-    overflow-wrap: anywhere;
-    cursor: default;
-  }
-  aside h2 {
-    margin: 8px 0;
-    font-size: 18px;
-  }
-  .list {
-    margin-top: 14px;
-    max-height: 26vh;
-    overflow: auto;
-  }
-  .list small {
-    display: block;
-    margin: 8px 10px;
-  }
-  aside button {
-    display: block;
-    width: 100%;
-    text-align: left;
-  }
-  .primary,
-  .primary:hover {
-    font-weight: 650;
-    color: #10251f;
-    background: var(--mint);
-    white-space: nowrap;
-    text-align: center;
-  }
-  .primary:hover {
-    background: #baffde;
-  }
-  aside .primary {
-    margin-top: 10px;
   }
   .preview {
     display: flex;
@@ -421,12 +373,6 @@
     color: var(--mint);
   }
 }
-@keyframes current {
-  to {
-    stroke-dashoffset: -30;
-  }
-}
-
 .atlas {
   .Added,
   .entry b.Added {
