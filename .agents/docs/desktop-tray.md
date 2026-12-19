@@ -45,13 +45,14 @@ Starting a session uses the active checkout. The branch dropdown lists local
 branches and live remote heads (cached refs when unreachable). Selecting a
 branch uses `git switch` in the active checkout or opens the registered checkout
 that already holds it. **+ New branch** creates and switches in place.
-Only **+ New worktree** runs `git worktree add`, creating a sibling checkout
-from the active HEAD on an automatically named `hush/wt-<8 hex digits>` branch without prompting.
+Only **+ New worktree** runs `git worktree add`, creating a sibling of the
+primary checkout from the active HEAD. For example, `project-quiet-fox`
+uses branch `hush/wt-quiet-fox`.
 Linked worktree rows use a layers icon and a **Worktree** label. Their trash
 icon confirms removal by checkout path and branch with `git worktree remove`
 (never forced). Return to `folder` only for active removal. After removal,
 run `git branch -d` only if the generated name matches the checkout directory
-suffix. Report failures without losing the new selection. Unchecked local
+suffix (including legacy eight-digit hex names). Report failures without losing the new selection. Unchecked local
 branches also offer confirmed deletion via `git branch -d`.
 `desktop/gateway_git.js` retains project subfolder scope and validates paths against Git.
 The main process validates agent paths at launch. Each run keeps its original
@@ -84,7 +85,7 @@ Actions with `transient` set appear through `runs` only. Publish the final turn
 but skip summary generation, history writes and session naming, including on interruption.
 Verify saving seven actions, paging back, prompting for details, and resuming
 an action session after switching projects.
-The header chart toggles the same 30-day model usage breakdown as
+The footer chart toggles the same 30-day model usage breakdown as
 **Settings → Model usage**. Both fetch fresh gateway data on open.
 `spend()` runs `desktop/gateway_usage.py` with the gateway runtime for a
 read-only aggregate of LiteLLM spend logs, including zero-cost requests.

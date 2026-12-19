@@ -119,11 +119,28 @@ test("explicit worktrees start at the active checkout's HEAD and can be revisite
     "work"
   );
   const next = await select_branch(tree, { action: "worktree" });
-  assert.match(git(next, "branch", "--show-current"), /^hush\/wt-[0-9a-f]{8}$/);
+  const branch = git(next, "branch", "--show-current");
+  assert.match(branch, /^hush\/wt-[a-z]+-[a-z]+$/);
+  assert.equal(next, `${realpathSync(project)}-${branch.slice("hush/wt-".length)}`);
   assert.equal(git(next, "rev-parse", "HEAD"), git(tree, "rev-parse", "HEAD"));
   assert.equal(await select_branch(next, { action: "switch", branch: "main" }, project), project);
   assert.equal(await select_branch(project, { action: "switch", branch: "fix/ui" }), tree);
   assert.equal((await worktrees(project)).length, 3);
+});
+
+test("recreating worktrees after legacy cleanup keeps the primary directory name", async (t) => {
+  const { project } = repositories(t);
+  let selected = `${realpathSync(project)}-hush-wt-1234abcd`;
+  git(project, "worktree", "add", "-b", "hush/wt-1234abcd", selected);
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const branch = git(selected, "branch", "--show-current");
+    selected = await select_branch(selected, { action: "remove_worktree", branch }, project);
+    assert.equal(selected, project);
+    assert.ok(!(await local_branches(project)).includes(branch));
+    selected = await select_branch(selected, { action: "worktree" }, project);
+    const next = git(selected, "branch", "--show-current");
+    assert.equal(selected, `${realpathSync(project)}-${next.slice("hush/wt-".length)}`);
+  }
 });
 
 test("only removes a clean linked checkout matching the active branch", async (t) => {

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { readdir, realpath } from "node:fs/promises";
-import { basename, dirname, join, resolve, sep } from "node:path";
-import { randomUUID } from "node:crypto";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
+import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -134,16 +134,63 @@ async function remote_base(project, remote, branch, reuse) {
   return ref;
 }
 
+const adjectives =
+  "amber blue bright calm cedar cool dawn golden green misty quiet red silver soft swift warm".split(
+    " "
+  );
+const nouns =
+  "brook cloud comet dune falcon fern fox grove lake moon owl pine ridge river star wolf".split(
+    " "
+  );
+
+async function worktree_label(root, local) {
+  const count = adjectives.length * nouns.length;
+  const start = randomInt(count);
+  for (let offset = 0; offset < count; offset++) {
+    const index = (start + offset) % count;
+    const label = `${adjectives[Math.floor(index / nouns.length)]}-${nouns[index % nouns.length]}`;
+    if (local.includes(`hush/wt-${label}`)) continue;
+    try {
+      await lstat(`${root}-${label}`);
+    } catch (error) {
+      if (error.code === "ENOENT") return label;
+      throw error;
+    }
+  }
+  throw new Error("No worktree names available.");
+}
+
+function managed_worktree(branch, directory, primary) {
+  if (!branch?.startsWith("hush/wt-")) return false;
+  const label = branch.slice("hush/wt-".length);
+  if (/^[0-9a-f]{8}$/.test(label)) return basename(directory).endsWith(`-hush-wt-${label}`);
+  const [adjective, noun, extra] = label.split("-");
+  return (
+    extra === undefined &&
+    adjectives.includes(adjective) &&
+    nouns.includes(noun) &&
+    directory === `${primary}-${label}`
+  );
+}
+
+async function worktree_records(project) {
+  const output = await git(project, ["worktree", "list", "--porcelain", "-z"]);
+  return output
+    .split("\0\0")
+    .filter(Boolean)
+    .map((record) => {
+      const fields = record.split("\0");
+      return { directory: resolve(fields[0].slice("worktree ".length)), fields };
+    });
+}
+
 export async function worktrees(project) {
   const root = resolve(await git(project, ["rev-parse", "--show-toplevel"]));
   const prefix = await git(project, ["rev-parse", "--show-prefix"]);
-  const output = await git(project, ["worktree", "list", "--porcelain", "-z"]);
+  const records = await worktree_records(project);
   const trees = [];
-  for (const [index, record] of output.split("\0\0").entries()) {
-    const fields = record.split("\0");
-    if (!record || fields.includes("bare") || fields.some((field) => field.startsWith("prunable")))
-      continue;
-    const directory = resolve(fields[0].slice("worktree ".length));
+  for (const [index, { directory, fields }] of records.entries()) {
+    if (fields.includes("bare") || fields.some((field) => field.startsWith("prunable"))) continue;
     const branch = fields
       .find((field) => field.startsWith("branch refs/heads/"))
       ?.slice("branch refs/heads/".length);
@@ -154,9 +201,7 @@ export async function worktrees(project) {
       branch,
       head,
       primary: index === 0,
-      managed:
-        /^hush\/wt-[0-9a-f]{8}$/.test(branch) &&
-        basename(directory).endsWith(`-${branch.replace("/", "-")}`),
+      managed: managed_worktree(branch, directory, records[0].directory),
     });
   }
   return trees;
@@ -230,8 +275,15 @@ export async function select_branch(
       return project;
     }
     if (action === "create" || action === "worktree") {
-      const managed = action === "worktree" && !name;
-      if (managed) name = `hush/wt-${randomUUID().slice(0, 8)}`;
+      let root, generated;
+      if (action === "worktree") {
+        const [primary] = await worktree_records(project);
+        root = primary.directory;
+        if (!name) {
+          generated = await worktree_label(root, local);
+          name = `hush/wt-${generated}`;
+        }
+      }
       if (
         typeof name !== "string" ||
         !name ||
@@ -247,11 +299,10 @@ export async function select_branch(
         await git(project, ["switch", "-c", name], 120000);
         return project;
       }
-      const root = resolve(await git(project, ["rev-parse", "--show-toplevel"]));
       const prefix = await check_project_folder(project, "HEAD");
       const label = name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
-      const suffix = managed ? label : `${label}-${randomUUID().slice(0, 8)}`;
-      const target = join(dirname(root), `${basename(root)}-${suffix}`);
+      const suffix = generated ?? `${label}-${randomUUID().slice(0, 8)}`;
+      const target = `${root}-${suffix}`;
       await git(
         project,
         ["worktree", "add", "--quiet", "--no-track", "-b", name, "--", target, "HEAD"],
