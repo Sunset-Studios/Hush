@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld("hush", {
   sessionStatus: (status) => ipcRenderer.send("hush:session-status", status),
   hidePanel: () => ipcRenderer.send("hush:hide-panel"),
   openAtlas: (project) => invoke("openAtlas", { project }),
+  atlasTerminal: (request) => invoke("atlasTerminal", request),
+  onAtlasTerminal: (callback) => {
+    ipcRenderer.on("hush:terminal", (_, event) => callback(event));
+  },
   atlasMinimize: () => invoke("atlasMinimize"),
   atlasMaximize: () => invoke("atlasMaximize"),
   atlasIndex: () => invoke("atlasIndex"),

@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
+import { atlas_terminals } from "../../desktop/gateway_terminal.js";
 import { atlas_project } from "../../desktop/gateway_atlas.js";
 import { execution_layout, tree_layout } from "../../app/atlas_graph.js";
 import {
@@ -322,3 +323,49 @@ function again() { second(); }`,
     assert.equal(visible().outgoing.size, 0);
   }
 });
+
+test(
+  "Atlas terminals isolate shell output and apply resizes in the checkout",
+  {
+    skip: process.platform === "win32",
+    timeout: 10000,
+  },
+  async (t) => {
+    const cwd = join(process.cwd(), "tools");
+    const output = new Map();
+    const exits = new Map();
+    const terminals = atlas_terminals(cwd, ({ id, data, exitCode }) => {
+      if (data === undefined) return exits.get(id)(exitCode);
+      output.set(id, (output.get(id) || "") + data);
+      terminals.request({ action: "ack", id, data: data.length });
+    });
+    t.after(terminals.dispose);
+    const previous = process.env.SHELL;
+    process.env.SHELL = "/bin/sh";
+    try {
+      for (const id of [1, 2]) terminals.request({ action: "open", id, cols: 80, rows: 24 });
+    } finally {
+      if (previous === undefined) delete process.env.SHELL;
+      else process.env.SHELL = previous;
+    }
+    assert.throws(
+      () => terminals.request({ action: "resize", id: 1, cols: 0, rows: 20 }),
+      /dimensions/
+    );
+    terminals.request({ action: "resize", id: 1, cols: 96, rows: 32 });
+    const codes = await Promise.all(
+      [1, 2].map(
+        (id) =>
+          new Promise((resolve) => {
+            exits.set(id, resolve);
+            terminals.request({ action: "write", id, data: `pwd; stty size; exit ${id}\r` });
+          })
+      )
+    );
+    assert.deepEqual(codes, [1, 2]);
+    assert.ok(output.get(1).includes(cwd));
+    assert.match(output.get(1), /32 96/);
+    assert.match(output.get(2), /24 80/);
+    assert.doesNotMatch(output.get(2), /32 96/);
+  }
+);

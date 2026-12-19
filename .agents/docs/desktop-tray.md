@@ -27,7 +27,7 @@ device-independent pixels. Set `icon` to an app-relative image path (if you
 change the path, include the new file in `build.files` in `package.json`).
 `open_label` and `quit_label` set the text of the native tray menu.
 macOS uses the monochrome `robotTemplate.png` for menu bar contrast. The
-header and other trays use `hush.png` from `desktop/icons/robot.svg`.
+header uses `desktop/icons/robot.svg` directly; other trays use its `hush.png` export.
 The panel sends `hush:session-status` through the preload for both chat and
 project runs. `running` and `ready` show an amber clock and a green checkmark
 at the upper right. macOS selects `Light` and `Dark` variants via `nativeTheme`
@@ -70,7 +70,7 @@ commands in `gateway/builds` under user data. Discovery only exposes directory
 listing and file reads. Test a first launch, reconfiguration, a failing build,
 and stopping a server after hiding and reopening the panel.
 
-The main panel contains the editable composer, Quick Actions and scrollable Sessions.
+The main panel contains the editable composer, scrollable Sessions and Quick Actions, in that order.
 `app/quick_actions.js` pages six buttons at a time. The single `?quick-action=1`
 editor uses `app/action_editor.js` and can only read the workspace through the
 bridge. Saving writes `hush.quickActions` in local storage; the panel listens for
@@ -173,6 +173,13 @@ follow declaration order and scope depth, with external callers on the left and
 callees on the right. Double-click a function for Code. Press Escape to step up a level. Back and Forward (Alt+Left
 and Alt+Right outside text inputs) restore visited views, including graph pan
 and expanded folders. View history uses paths and symbols to survive reindexing.
+
+The terminal button (Ctrl+backtick) toggles `app/atlas_terminal.js` below the workspace.
+Each tab runs a local shell with the user's permissions, starting in the Atlas checkout.
+Only the Atlas window can use `atlasTerminal`. `desktop/gateway_terminal.js` owns the
+PTYs, pauses output until xterm catches up, and releases shells on tab close, navigation
+or window teardown. Hiding the drawer leaves them running. Test by running commands
+in two tabs, switching views, dragging the divider and hiding and reopening the drawer.
 
 Atlas starts in Changes when a branch is available. The branch icon beside search
 toggles local Git status filtering, not a comparison against another branch. Refresh it with the circular arrow. Git paths are scoped to the

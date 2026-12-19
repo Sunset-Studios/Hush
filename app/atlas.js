@@ -10,6 +10,7 @@ import {
 } from "./atlas_graph.js";
 import { create_editors, draw_code, draw_diff } from "./atlas_editor.js";
 import { draw_preview } from "./atlas_preview.js";
+import { mount_terminal } from "./atlas_terminal.js";
 import "./atlas.css";
 
 const filesystem = 0,
@@ -92,6 +93,7 @@ export async function mount_atlas() {
   const world = element(stage, "section", "world");
   const details = element(stage, "aside");
   const map = element(stage, "div", "map");
+  mount_terminal(header, root, warn);
   const footer = element(root, "footer", "bar");
   element(footer, "span", "", project.branch || project.name);
   const message = element(footer, "span", "grow");

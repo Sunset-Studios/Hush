@@ -822,10 +822,9 @@ export function mount_hush() {
   function header(w) {
     const show_build = !choosing_project && workspace.folder && build_model();
     const show_atlas = !choosing_project && workspace.path && api?.openAtlas;
-    const small = w < (show_build ? 476 : 426);
-    icon("logo", 27, 25, 25);
-    if (!small) label("Hush", 45, 25, 16, white, 650);
-    const start = small ? 49 : 99;
+    box(9, 7, 36, 36, "#203639", "#365953", 12);
+    icon("logo", 27, 25, 28);
+    const start = 55;
     box(start, 17, 1, 16, line, null, 0);
     const interactive = !choosing_project;
     const right = w - (show_build ? 36 : 0) - (show_atlas ? 36 : 0);
@@ -1856,8 +1855,9 @@ export function mount_hush() {
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
       if (!choosing_project && !files.draw(w, panel_height, footer_top - panel_height)) {
-        draw_actions(w, panel_height, actions_height);
-        draw_sessions(w, panel_height + actions_height, footer_top - panel_height - actions_height);
+        const actions_top = footer_top - actions_height;
+        draw_sessions(w, panel_height, actions_top - panel_height);
+        draw_actions(w, actions_top, actions_height);
       }
     }
     if (show_footer) draw_footer(w, footer_top);

@@ -1,5 +1,5 @@
 import * as UI from "../engine/src/ui/2d/immediate.js";
-import robot_url from "../desktop/icons/hush.png";
+import robot_url from "../desktop/icons/robot.svg";
 import "./hush.css";
 
 export const mint = "#92efc5";

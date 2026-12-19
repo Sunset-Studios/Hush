@@ -49,6 +49,12 @@ export function draw_revert_icon(parent) {
   });
 }
 
+export function draw_terminal_icon(parent) {
+  const svg = toolbar_icon(parent);
+  vector(svg, "rect", { x: 2, y: 3, width: 20, height: 18, rx: 4 });
+  vector(svg, "path", { d: "M6 8l4 4-4 4M13 16h5", "stroke-linecap": "round" });
+}
+
 export function draw_branch_icon(parent) {
   const svg = toolbar_icon(parent);
   vector(svg, "path", { d: "M6 8v8M6 13C6 10 18 15 18 9" });
