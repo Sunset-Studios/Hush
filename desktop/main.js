@@ -288,6 +288,7 @@ async function atlas_request(atlas, action, input) {
       return response === 1;
     });
   }
+  if (action === "atlasOpen" && atlas.index) return (await atlas.index).open(input.file);
   if (action === "atlasPreview" && atlas.index)
     return (await atlas.index).preview(input.file, input.offset);
   if (action === "atlasSave" && atlas.index)

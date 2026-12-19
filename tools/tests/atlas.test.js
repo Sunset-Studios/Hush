@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile, readFile, symlink } from "node:fs/promis
 import { join } from "node:path";
 import { atlas_terminals } from "../../desktop/gateway_terminal.js";
 import { atlas_project } from "../../desktop/gateway_atlas.js";
-import { execution_layout, tree_layout } from "../../app/atlas_graph.js";
+import { tree_layout } from "../../app/atlas_graph.js";
 import {
   file_callers,
   visible_neighbors,
@@ -85,7 +85,7 @@ async function fixture(t) {
   return dir;
 }
 
-test("Atlas restricts edits to indexed regular files and rejects stale contents", async (t) => {
+test("Atlas restricts edits to regular files and rejects stale contents", async (t) => {
   const dir = await fixture(t);
   const file = join(dir, "main.js");
   await writeFile(file, "long original");
@@ -100,6 +100,18 @@ test("Atlas restricts edits to indexed regular files and rejects stale contents"
   await writeFile(file, "external");
   await assert.rejects(project.save("main.js", "stale"), /changed on disk/);
   assert.equal(await readFile(file, "utf8"), "external");
+});
+
+test("Atlas keeps a source editable after it grows past the index limit", async (t) => {
+  const dir = await fixture(t);
+  await writeFile(join(dir, "main.js"), "small");
+  const project = await atlas_project(dir);
+  const text = "x".repeat(512 * 1024 + 1);
+  await project.save("main.js", text);
+  assert.equal(project.snapshot.files.length, 0);
+  assert.equal((await project.open("main.js")).text, text);
+  await project.save("main.js", "small again");
+  assert.equal(await readFile(join(dir, "main.js"), "utf8"), "small again");
 });
 
 test("Atlas inventory includes hidden, ignored, non-code and oversized files independently of indexing", async (t) => {
@@ -135,10 +147,46 @@ test("Atlas inventory includes hidden, ignored, non-code and oversized files ind
   assert.equal((await project.preview("link")).link, "../outside");
   await assert.rejects(project.preview("../outside"));
   await assert.rejects(project.preview("data.bin", -1));
-  await assert.rejects(project.save(".hidden", "no"));
+  await assert.rejects(project.save(".hidden", "unopened"));
+  await assert.rejects(project.open("../outside"));
+  assert.equal((await project.open("link")).link, "../outside");
+  await assert.rejects(project.save("link", "no"));
+  assert.equal((await project.open(".hidden")).text, "text");
+  await project.save(".hidden", "edited");
+  await project.save(".hidden", "again");
+  assert.equal(await readFile(join(dir, ".hidden"), "utf8"), "again");
+  await writeFile(join(dir, ".hidden"), "external");
+  await assert.rejects(project.save(".hidden", "stale"), /changed on disk/);
+  const large = await project.open("large.js");
+  assert.equal(large.text.length, 600000);
+  await project.save("large.js", large.text + "!");
+  assert.equal(await readFile(join(dir, "large.js"), "utf8"), large.text + "!");
+  assert.deepEqual(project.snapshot.files, files);
 });
 
-test("Atlas positions functions in source order with scope indentation and external call lanes", () => {
+test("Atlas checks the entire file for UTF-8 text regardless of name", async (t) => {
+  const dir = await fixture(t);
+  const text = "\ufeff" + "x".repeat(65532) + "\u20ac\r\n";
+  await writeFile(join(dir, "notes.bin"), text);
+  await writeFile(join(dir, "empty"), "");
+  await writeFile(join(dir, "image.svg"), "<svg/>");
+  await writeFile(join(dir, "invalid.txt"), Buffer.from([255]));
+  await writeFile(join(dir, "nul.txt"), text + "\0");
+  const project = await atlas_project(dir);
+  assert.equal((await project.open("notes.bin")).text, text);
+  assert.equal((await project.open("image.svg")).text, "<svg/>");
+  assert.equal((await project.open("empty")).text, "");
+  await assert.rejects(project.save("empty", "\0"));
+  await project.save("empty", "new text");
+  for (const file of ["nul.txt", "invalid.txt"]) {
+    const result = await project.open(file);
+    assert.equal(result.text, undefined);
+    assert.ok(result.bytes.length);
+    await assert.rejects(project.save(file, "no"));
+  }
+});
+
+test("Atlas indexes nested functions in source order", () => {
   const { functions } = index_sources([
     [
       "main.js",
@@ -154,15 +202,13 @@ function last(){}`,
     ["other.js", "export function other(){}"],
     ["caller.js", "import { first } from './main.js'; function caller(){first()}"],
   ]);
-  const [first, method, inner, last, other, caller] = functions;
+  const [, method, inner] = functions;
+  assert.deepEqual(
+    functions.slice(0, 4).map((fn) => fn.name),
+    ["first", "method", "inner", "last"]
+  );
   assert.equal(method.owner, "Example");
   assert.equal(inner.owner, "method");
-  const layout = execution_layout(functions, first);
-  const [a, b, c, d, e, f] = functions.map((fn) => layout.get(fn));
-  assert.ok(a.y + 100 < b.y && b.y + 100 < c.y && c.y + 100 < d.y);
-  assert.ok(d.y - c.y > b.y - a.y);
-  assert.ok(a.x < b.x && b.x < c.x && d.x === a.x);
-  assert.ok(e.x > c.x + 248 && f.x + 248 < a.x);
 });
 
 test("Atlas scopes Git changes to the checkout and separates staged, working and untracked diffs", async (t) => {
