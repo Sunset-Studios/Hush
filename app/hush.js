@@ -812,7 +812,7 @@ export function mount_hush() {
     const start = small ? 49 : 99;
     box(start, 17, 1, 16, line, null, 0);
     const interactive = !choosing_project;
-    const right = interactive ? w - (show_build ? 72 : 36) : w;
+    const right = show_build ? w - 36 : w;
     const max_name = Math.max(0, Math.min(140, right - start - (workspace.branch ? 222 : 130)));
     const title = workspace.name;
     const width = label(title, start + 37, 25, 13, white, 500, max_name);
@@ -841,21 +841,23 @@ export function mount_hush() {
         icon(showing ? "up" : "down", branch + size + 27, 25, 13, color);
       }
     }
-    if (interactive) {
-      if (show_build) builds.launcher(workspace, right - 43);
-      button(
-        "Model usage",
-        w - 79,
-        8,
-        34,
-        34,
-        () => open(spend ? "" : "spend"),
-        spend ? "#2c3846" : null
-      );
-      icon("chart", w - 62, 25, 19, spend ? "#91baff" : muted);
-      button("Settings", w - 43, 8, 34, 34, () => open("settings"));
-      icon("gear", w - 26, 25, 19, muted);
-    }
+    if (show_build) builds.launcher(workspace, w - 43);
+  }
+
+  function draw_footer(w, top) {
+    box(12, top, w - 24, 1, line, null, 0);
+    button(
+      "Model usage",
+      w - 79,
+      top + 5,
+      34,
+      34,
+      () => open(spend ? "" : "spend"),
+      spend ? "#2c3846" : null
+    );
+    icon("chart", w - 62, top + 22, 19, spend ? "#91baff" : muted);
+    button("Settings", w - 43, top + 5, 34, 34, () => open("settings"));
+    icon("gear", w - 26, top + 22, 19, muted);
   }
 
   function draw_sessions(w, top, height) {
@@ -1797,20 +1799,25 @@ export function mount_hush() {
     }
   }
   function draw(w, h) {
-    const panel_height = Math.min(232, Math.max(164, h - 248));
-    const actions_height = Math.min(164, Math.max(122, h - panel_height - 84));
-    if (menu) draw_menu(w, h);
+    const show_footer = !choosing_project && (!menu || (spend && !spend.from_settings));
+    const footer_top = show_footer ? h - 44 : h;
+    const panel_height = Math.min(232, Math.max(164, footer_top - 248));
+    const actions_height = Math.min(164, Math.max(122, footer_top - panel_height - 84));
+    if (menu) draw_menu(w, footer_top);
     else {
       header(w);
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
-      if (!choosing_project && !files.draw(w, panel_height, h - panel_height)) {
+      if (!choosing_project && !files.draw(w, panel_height, footer_top - panel_height)) {
         draw_actions(w, panel_height, actions_height);
-        draw_sessions(w, panel_height + actions_height, h - panel_height - actions_height);
+        draw_sessions(w, panel_height + actions_height, footer_top - panel_height - actions_height);
       }
     }
+    if (show_footer) draw_footer(w, footer_top);
     if (menu !== "account" && menu !== "session" && (error || notice)) {
-      const y = menu ? h - (menu === "connect" || menu === "add" ? 28 : 18) : panel_height - 78;
+      const y = menu
+        ? footer_top - (menu === "connect" || menu === "add" ? 28 : 18)
+        : panel_height - 78;
       const width = w - (menu === "branches" ? 36 : menu ? 145 : 56);
       label(error || notice, menu ? 18 : 25, y, 13, error ? "#ffadab" : mint, 450, width);
     }

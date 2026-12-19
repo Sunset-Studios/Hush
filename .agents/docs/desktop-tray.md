@@ -84,7 +84,7 @@ Actions with `transient` set appear through `runs` only. Publish the final turn
 but skip summary generation, history writes and session naming, including on interruption.
 Verify saving seven actions, paging back, prompting for details, and resuming
 an action session after switching projects.
-The header chart toggles the same 30-day model usage breakdown as
+The footer chart toggles the same 30-day model usage breakdown as
 **Settings → Model usage**. Both fetch fresh gateway data on open.
 `spend()` runs `desktop/gateway_usage.py` with the gateway runtime for a
 read-only aggregate of LiteLLM spend logs, including zero-cost requests.
