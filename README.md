@@ -24,17 +24,25 @@ Browser-only `npm run dev` and smoke tests skip them.
 Select a project in the desktop panel and click the **layers** button beside
 **Build & Run**. Atlas opens Git checkouts in **Changes** by default. Click the
 **Git branch icon** beside search to switch to the full filesystem.
-Click folders to toggle them and UTF-8 text files to edit them, including hidden,
+Changes expands all folders on entry. Use **Expand all** or **Collapse all** in either view,
+scroll to zoom around the pointer, or drag the lower-left overview to pan quickly.
+Click the zoom percentage to reset to 100%. Click folders to toggle them and UTF-8 text files to edit them, including hidden,
 ignored and unindexed files. Binary files and links open in a read-only preview. Drag to pan, press **Esc** to step back, and use
-**Ctrl/Cmd K** to find a folder, file or symbol.
+**Ctrl/Cmd K** to find a folder, file or symbol. Prefix with **@** for definitions only
+(e.g. `@RTGI.add_passes`). Use **↑ / ↓** to select, **Enter** to open and **Esc** to dismiss.
+Open a definition to jump to its line in the working copy,
+even from Changes. Search covers indexed JS/TS declarations and WGSL functions, structs,
+aliases, constants and overrides. Save to refresh the index.
 Use **← / →** in the header to revisit earlier and later views. Changes shows staged, unstaged and untracked files in their original
 folders. Click a changed file to see additions and deletions inline in the code editor.
-Scroll through code or diffs to see callers of visible functions on the left and calls on visible lines on the right. Compare
+Select **Call graph** in code or diffs to see callers and usage sites on the left, and callees and referenced class or object definitions on the right as you scroll.
+Select it again to return to the wide editor. Compare
 the editable working copy or read-only staged version against HEAD. The red **Revert file** arrow discards staged and local changes after
 confirmation, restoring deleted files or deleting newly added ones.
 Expand neighbors with **+** and save with **Ctrl/Cmd S**. Reopen Atlas to pick up external changes.
 
-Function and import links are static estimates for JavaScript and TypeScript.
+Function and import links are static estimates for JavaScript and TypeScript. When a field can hold several
+classes, Atlas shows possible method targets based on `new` assignments, including those in imported files.
 
 Click the **terminal icon** or press **Ctrl + backtick** to toggle a shell below the workspace.
 Use **+** or **Ctrl + Shift + backtick** for another tab in the same checkout. Drag the top
