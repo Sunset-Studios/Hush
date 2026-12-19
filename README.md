@@ -127,7 +127,11 @@ sideways over the buttons or use the arrows to change pages.
 
 Auto uses the first available model. Press Enter to run or Shift+Enter for a new
 line. Attach multiple text files or images (up to 5 MB each) with the paperclip,
-drag and drop, or paste. Open the project dropdown and choose **Add project** to save a folder.
+drag and drop, or paste.
+
+**Home** is the default project for general questions and tasks. It's always
+first in the projects dropdown and can't be removed. Agent tools and commands
+start in your user home directory. Choose **Add project** to work in another folder.
 Hush remembers the last project and its selected worktree.
 
 The composer is ready for a new session as soon as you send. Start another

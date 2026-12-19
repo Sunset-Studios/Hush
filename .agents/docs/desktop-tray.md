@@ -36,8 +36,10 @@ Showing or hiding the panel clears only the ready state.
 Verify a hidden successful turn chimes once and shows the check,
 then verify Stop clears the clock without a chime.
 
-The project dropdown lists folders from `projects.json` in Electron's user
-data directory, most recent first. Only **Add project** opens a native dialog.
+The project dropdown always lists **Home** (`app.getPath("home")`) first,
+then folders from `projects.json` in Electron's user data directory, most recent
+first. Home is the initial selection and never switches worktrees. The first
+entry in the main process list remains the active project regardless of display order. Only **Add project** opens a native dialog.
 Saved entries contain `folder` and optional `selected` worktree paths. The loader
 also accepts legacy strings. `workspace.folder` identifies the project while
 `workspace.path` scopes sessions, file suggestions and agent tools to the checkout.

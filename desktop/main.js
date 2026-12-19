@@ -34,34 +34,44 @@ let smoke_session = null;
 let gateway = null;
 let quitting = false;
 const projects_file = path.join(app.getPath("userData"), "projects.json");
+const home_folder = app.getPath("home");
 let projects;
 
 async function load_projects() {
+  let paths;
   try {
-    const paths = JSON.parse(await readFile(projects_file, "utf8"));
-    if (!Array.isArray(paths)) throw new Error("Invalid saved project list.");
-    return paths.map((item) => {
-      const entry = typeof item === "string" ? { folder: item } : item;
-      if (typeof entry?.folder !== "string" || !path.isAbsolute(entry.folder))
-        throw new Error("Invalid saved project folder.");
-      return entry;
-    });
+    paths = JSON.parse(await readFile(projects_file, "utf8"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
-    return app.isPackaged ? [] : [{ folder: app.getAppPath() }];
+    paths = app.isPackaged ? [] : [home_folder, app.getAppPath()];
   }
+  if (!Array.isArray(paths)) throw new Error("Invalid saved project list.");
+  const entries = [];
+  let has_home = false;
+  for (const item of paths) {
+    const entry = typeof item === "string" ? { folder: item } : item;
+    if (typeof entry?.folder !== "string" || !path.isAbsolute(entry.folder))
+      throw new Error("Invalid saved project folder.");
+    if (path.relative(home_folder, entry.folder) === "") {
+      if (!has_home) entries.push({ folder: home_folder });
+      has_home = true;
+    } else entries.push(entry);
+  }
+  if (!has_home) entries.push({ folder: home_folder });
+  return entries;
 }
 
 async function describe_workspace(paths) {
-  const folders = paths.map(({ folder }) => ({
-    path: folder,
-    name: path.basename(folder) || folder,
-  }));
+  const folders = [{ path: home_folder, name: "Home" }];
+  for (const { folder } of paths) {
+    if (folder !== home_folder)
+      folders.push({ path: folder, name: path.basename(folder) || folder });
+  }
   const entry = paths[0];
   if (!entry || !(await project_available(entry.folder)))
     return { name: "Projects", branch: "", projects: folders, path: null };
   const { folder } = entry;
-  const branch = await current_branch(folder);
+  const branch = folder === home_folder ? "" : await current_branch(folder);
   const trees =
     branch && entry.selected && entry.selected !== folder ? await worktrees(folder) : [];
   if (
@@ -74,7 +84,7 @@ async function describe_workspace(paths) {
   const active = entry.selected || folder;
   if (active !== folder) await validate_worktree(folder, active, trees);
   return {
-    name: folders[0].name,
+    name: folder === home_folder ? "Home" : path.basename(folder) || folder,
     branch: active === folder ? branch : await current_branch(active),
     projects: folders,
     folder,
@@ -92,6 +102,7 @@ async function project_available(folder) {
 }
 
 async function select_project(folder, selected) {
+  if (path.relative(home_folder, folder) === "") folder = home_folder;
   const entry = projects.find((item) => item.folder === folder) || { folder };
   const paths = [
     selected ? { folder, selected } : { ...entry },
@@ -353,6 +364,8 @@ function start_gateway() {
       throw new Error("Select an available project first.");
     if (action === "openAtlas") return open_atlas(project);
     if (action === "projectFiles") return project_files(project);
+    if (project === home_folder && (action === "branches" || action === "selectBranch"))
+      throw new Error("Home does not support branch switching.");
     if (action === "branches") {
       if (input.remote) return remote_branches(project);
       const trees = await worktrees(entry.folder);
