@@ -821,13 +821,14 @@ export function mount_hush() {
 
   function header(w) {
     const show_build = !choosing_project && workspace.folder && build_model();
-    const small = w < (show_build ? 440 : 390);
+    const show_atlas = !choosing_project && workspace.path && api?.openAtlas;
+    const small = w < (show_build ? 476 : 426);
     icon("logo", 27, 25, 25);
     if (!small) label("Hush", 45, 25, 16, white, 650);
     const start = small ? 49 : 99;
     box(start, 17, 1, 16, line, null, 0);
     const interactive = !choosing_project;
-    const right = show_build ? w - 36 : w;
+    const right = w - (show_build ? 36 : 0) - (show_atlas ? 36 : 0);
     const max_name = Math.max(0, Math.min(140, right - start - (workspace.branch ? 222 : 130)));
     const title = workspace.name;
     const width = label(title, start + 37, 25, 13, white, 500, max_name);
@@ -855,6 +856,13 @@ export function mount_hush() {
         button("Branches", branch - 12, 8, size + 52, 34, showing ? () => open() : show_branches);
         icon(showing ? "up" : "down", branch + size + 27, 25, 13, color);
       }
+    }
+    if (show_atlas) {
+      const hovered = button("Atlas", right - 7, 8, 34, 34, () =>
+        api.openAtlas(workspace.path).catch(report)
+      );
+      icon("layers", right + 10, 25, 19, muted);
+      if (hovered) widgets.tooltip("Atlas · Spatial IDE");
     }
     if (show_build) builds.launcher(workspace, w - 43);
   }

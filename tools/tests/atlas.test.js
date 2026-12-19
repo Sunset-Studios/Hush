@@ -1,0 +1,324 @@
+import { execFileSync } from "node:child_process";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile, readFile, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { atlas_project } from "../../desktop/gateway_atlas.js";
+import { execution_layout, tree_layout } from "../../app/atlas_graph.js";
+import {
+  file_callers,
+  visible_neighbors,
+  filesystem_tree,
+  index_sources,
+  revision_graph,
+  function_at_line,
+} from "../../app/atlas_index.js";
+
+test("Atlas resolves relative module, system and call edges with line numbers", () => {
+  const { groups, functions } = index_sources([
+    [
+      "app/start.ts",
+      `import { render } from '../engine/paint';\nexport const start = (input: number) => {\n render(input);\n};`,
+    ],
+    ["engine/paint.ts", "export function render(value: number) {}"],
+    ["engine/main.rs", "fn main() {}"],
+  ]);
+  const app = groups.find((g) => g.name === "app");
+  assert.equal(app.links[0].to.name, "engine");
+  const fn = functions.find((f) => f.name === "start");
+  assert.equal(fn.line, 2);
+  assert.equal(fn.links[0].line, 3);
+  assert.equal(fn.links[0].to.name, "render");
+  assert.ok(fn.variables.includes("input"));
+  assert.ok(functions.some((fn) => fn.name === "main.rs"));
+});
+
+test("Atlas keeps nested calls separate and skips ambiguous targets", () => {
+  const { functions } = index_sources([
+    [
+      "a.js",
+      "class A {run() { function nested(){ render() } nested(); }} class B {run() {}} function render(){this.run()}",
+    ],
+  ]);
+  assert.equal(functions[0].links[0].to.name, "nested");
+  assert.equal(functions[1].links[0].to.name, "render");
+  assert.equal(functions.at(-1).links.length, 0);
+});
+
+test("Atlas tree keeps nested branches distinct and hides collapsed descendants", () => {
+  const { files } = index_sources([
+    ["main.js", ""],
+    ["src/a/index.js", ""],
+    ["src/b/index.js", ""],
+  ]);
+  const { root, directories } = filesystem_tree(files, "checkout");
+  const expanded = new Set(["", "src", "src/a"]);
+  const visible = tree_layout(root, expanded);
+  assert.equal(files[1].parent, directories.get("src/a"));
+  assert.ok(visible.get(files[1]).x > visible.get(files[1].parent).x);
+  assert.ok(visible.get(files[0]).y > visible.get(directories.get("src/b")).y);
+  assert.ok(!visible.has(files[2]));
+  expanded.delete("src");
+  assert.deepEqual(
+    [...tree_layout(root, expanded).keys()],
+    [root, directories.get("src"), files[0]]
+  );
+});
+
+test("Atlas indexes direct dependents across folders without repeating importers", () => {
+  const {
+    files: [entry, shared, leaf],
+  } = index_sources([
+    ["main.js", "import './lib/shared'; import './lib/shared.js'"],
+    ["lib/shared.js", "import '../leaf.js'"],
+    ["leaf.js", ""],
+  ]);
+  assert.deepEqual([...shared.dependents], [entry]);
+  assert.deepEqual([...leaf.dependents], [shared]);
+  assert.equal(shared.links[0].to, leaf);
+});
+
+async function fixture(t) {
+  const dir = await mkdtemp("atlas-test-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("Atlas restricts edits to indexed regular files and rejects stale contents", async (t) => {
+  const dir = await fixture(t);
+  const file = join(dir, "main.js");
+  await writeFile(file, "long original");
+  await symlink("main.js", join(dir, "alias.js"));
+  const project = await atlas_project(dir);
+  assert.equal(project.snapshot.files.length, 1);
+  await assert.rejects(project.save("alias.js", ""));
+  await assert.rejects(project.save("../other.js", ""));
+  await project.save("main.js", "short");
+  assert.equal(await readFile(file, "utf8"), "short");
+  assert.equal(project.snapshot.files[0][1], "short");
+  await writeFile(file, "external");
+  await assert.rejects(project.save("main.js", "stale"), /changed on disk/);
+  assert.equal(await readFile(file, "utf8"), "external");
+});
+
+test("Atlas inventory includes hidden, ignored, non-code and oversized files independently of indexing", async (t) => {
+  const dir = await fixture(t);
+  await mkdir(join(dir, "empty"));
+  await mkdir(join(dir, "node_modules"));
+  await writeFile(join(dir, "node_modules/a.js"), "a");
+  await writeFile(join(dir, ".hidden"), "text");
+  await writeFile(join(dir, "main.js"), "import './data.bin'");
+  await writeFile(join(dir, "data.bin"), Buffer.from([0, 255]));
+  await writeFile(join(dir, "large.js"), "x".repeat(600000));
+  await symlink("../outside", join(dir, "link"));
+  const project = await atlas_project(dir);
+  const { files, paths, directories } = project.snapshot;
+  assert.deepEqual(paths.sort(), [
+    ".hidden",
+    "data.bin",
+    "large.js",
+    "link",
+    "main.js",
+    "node_modules/a.js",
+  ]);
+  const index = index_sources(files, paths);
+  assert.equal(index.files.length, paths.length);
+  assert.equal(index.files[0].links[0].to.path, "data.bin");
+  assert.ok(index.files[0].links[0].to.preview);
+  const tree = filesystem_tree(index.files, "checkout", directories);
+  assert.deepEqual(tree.directories.get("empty").children, []);
+  assert.equal((await project.preview(".hidden")).bytes.toString(), "text");
+  assert.deepEqual([...(await project.preview("data.bin")).bytes], [0, 255]);
+  assert.equal((await project.preview("large.js")).bytes.length, 65536);
+  assert.equal((await project.preview("large.js", 599999)).bytes.length, 1);
+  assert.equal((await project.preview("link")).link, "../outside");
+  await assert.rejects(project.preview("../outside"));
+  await assert.rejects(project.preview("data.bin", -1));
+  await assert.rejects(project.save(".hidden", "no"));
+});
+
+test("Atlas positions functions in source order with scope indentation and external call lanes", () => {
+  const { functions } = index_sources([
+    [
+      "main.js",
+      `import {other} from './other.js';
+function first(){other();}
+class Example {
+  method() {function inner(){} }
+}
+
+
+function last(){}`,
+    ],
+    ["other.js", "export function other(){}"],
+    ["caller.js", "import { first } from './main.js'; function caller(){first()}"],
+  ]);
+  const [first, method, inner, last, other, caller] = functions;
+  assert.equal(method.owner, "Example");
+  assert.equal(inner.owner, "method");
+  const layout = execution_layout(functions, first);
+  const [a, b, c, d, e, f] = functions.map((fn) => layout.get(fn));
+  assert.ok(a.y + 100 < b.y && b.y + 100 < c.y && c.y + 100 < d.y);
+  assert.ok(d.y - c.y > b.y - a.y);
+  assert.ok(a.x < b.x && b.x < c.x && d.x === a.x);
+  assert.ok(e.x > c.x + 248 && f.x + 248 < a.x);
+});
+
+test("Atlas scopes Git changes to the checkout and separates staged, working and untracked diffs", async (t) => {
+  const dir = await fixture(t);
+  const git = (...args) => execFileSync("git", args, { cwd: dir });
+  git("init", "-q");
+  await mkdir(join(dir, "pkg/sub"), { recursive: true });
+  await writeFile(join(dir, "pkg/sub/[file].js"), "original\n");
+  await writeFile(join(dir, "pkg/lost.txt"), "removed\n");
+  git("add", ".");
+  await writeFile(join(dir, "pkg/sub/[file].js"), "modified\n");
+  await rm(join(dir, "pkg/lost.txt"));
+  await writeFile(join(dir, "pkg/sub/new file"), "new\n");
+  await writeFile(join(dir, "other"), "outside");
+  const project = await atlas_project(join(dir, "pkg"));
+  const changes = await project.changes();
+  assert.equal(changes.length, 3);
+  assert.equal(changes.find((f) => f.path === "lost.txt").status, "Deleted");
+  assert.equal(changes.find((f) => f.path === "sub/new file").status, "Added");
+  const diff = await project.diff("sub/[file].js");
+  assert.equal(diff.original, "");
+  assert.equal(diff.staged, "original\n");
+  assert.equal(diff.working, "modified\n");
+  assert.equal((await project.diff("lost.txt")).staged, "removed\n");
+  const added = await project.diff("sub/new file");
+  assert.equal(added.working, "new\n");
+  await project.save("sub/new file", "edited");
+  assert.equal((await project.diff("sub/new file")).working, "edited");
+  await assert.rejects(project.diff("../other"));
+});
+
+test("Atlas reverts only the reviewed file and refreshes the source index", async (t) => {
+  const dir = await fixture(t);
+  const git = (...args) => execFileSync("git", args, { cwd: dir });
+  git("init", "-q");
+  await mkdir(join(dir, "pkg"));
+  const file = join(dir, "pkg/[x].js");
+  await writeFile(file, "before\n\n");
+  await writeFile(join(dir, "pkg/x.js"), "other");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "start");
+  await writeFile(file, "staged\n");
+  git("add", ".");
+  await writeFile(file, "working\n");
+  await rm(join(dir, "pkg/x.js"));
+  const project = await atlas_project(join(dir, "pkg"));
+  const diff = await project.diff("[x].js");
+  assert.equal(diff.original, "before\n\n");
+  assert.equal(diff.staged, "staged\n");
+  assert.equal(diff.working, "working\n");
+  assert.equal(await project.revert("[x].js", diff.version, () => false), false);
+  assert.equal(await readFile(file, "utf8"), "working\n");
+  await project.revert("[x].js", diff.version, () => true);
+  assert.equal(await readFile(file, "utf8"), "before\n\n");
+  assert.deepEqual(await project.changes(), [{ path: "x.js", status: "Deleted" }]);
+  const deleted = await project.diff("x.js");
+  assert.equal(deleted.original, "other");
+  await project.revert("x.js", deleted.version, () => true);
+  assert.equal(new Map(project.snapshot.files).get("x.js"), "other");
+  assert.deepEqual(await project.changes(), []);
+});
+
+test("Atlas refuses stale reverts and confirms deletion of new files", async (t) => {
+  const dir = await fixture(t);
+  const git = (...args) => execFileSync("git", args, { cwd: dir });
+  git("init", "-q");
+  await writeFile(join(dir, "added.js"), "staged");
+  git("add", ".");
+  await writeFile(join(dir, "new"), "untracked");
+  const project = await atlas_project(dir);
+  const diff = await project.diff("new");
+  await assert.rejects(
+    project.revert("new", diff.version, async () => {
+      await writeFile(join(dir, "new"), "external changes");
+      return true;
+    }),
+    /changed during confirmation/
+  );
+  assert.equal(await readFile(join(dir, "new"), "utf8"), "external changes");
+  for (const file of ["new", "added.js"]) {
+    const { version } = await project.diff(file);
+    await project.revert(file, version, (added) => added);
+    assert.ok(!project.snapshot.paths.includes(file));
+  }
+  assert.deepEqual(await project.changes(), []);
+});
+
+test("Atlas resolves diff callers and callees against a revision without changing the checkout graph", () => {
+  const index = index_sources([
+    ["main.ts", "import { run } from './task';\nfunction start(){ run(); }"],
+    ["task.ts", "export function run() {}"],
+    ["lib.ts", "export function print() {}"],
+  ]);
+  const [start, original, print] = index.functions;
+  const { file, callers } = revision_graph(
+    index,
+    "task.ts",
+    `import { print } from './lib';
+export function run(){
+  function inner(){ print(); }
+  inner();
+}`
+  );
+  const run = function_at_line(file, 2);
+  const inner = function_at_line(file, 3);
+  assert.equal(function_at_line(file, 1), run);
+  assert.equal(function_at_line(file, 4), run);
+  assert.equal(callers.get(run).get(start), 2);
+  assert.equal(callers.get(inner).get(run), 4);
+  assert.equal(inner.links[0].to, print);
+  assert.equal(start.links[0].to, original);
+  assert.deepEqual(original.links, []);
+});
+
+test("Atlas resolves callers of deleted files missing from the working tree", () => {
+  const index = index_sources([["main.js", "import { run } from './missing'; run();"]]);
+  const { file, callers } = revision_graph(index, "missing.js", "export function run() {}");
+  assert.equal(callers.get(file.functions[0]).get(index.functions[0]), 1);
+  assert.deepEqual(index.functions[0].links, []);
+});
+
+test("Atlas follows visible call sites across functions and folds in code and revisions", () => {
+  const source = `function first() {
+  show();
+  hide();
+  show();
+}
+function second() { hide(); }
+function show() {}
+function hide() {}`;
+  const index = index_sources([
+    ["task.js", source],
+    [
+      "app.js",
+      `import { first, second } from './task';
+function start() { first(); second(); }
+function again() { second(); }`,
+    ],
+  ]);
+  const [file] = index.files;
+  const [, , , , start, again] = index.functions;
+  for (const graph of [
+    { file, callers: file_callers(file, index.functions) },
+    revision_graph(index, file.path, source),
+  ]) {
+    const [, , show, hide] = graph.file.functions;
+    const visible = (...lines) => visible_neighbors(graph.file, graph.callers, new Set(lines));
+    const folded = visible(2, 4);
+    assert.deepEqual([...folded.incoming.keys()], [start]);
+    assert.deepEqual([...folded.outgoing.keys()], [show]);
+    assert.deepEqual([...folded.outgoing.get(show).anchors], [2, 4]);
+    const both = visible(4, 5, 6);
+    assert.deepEqual([...both.incoming.get(start).anchors], [4, 6]);
+    assert.deepEqual([...both.incoming.keys()], [start, again]);
+    assert.deepEqual([...both.outgoing.keys()], [show, hide]);
+    assert.deepEqual([...visible(6).outgoing.keys()], [hide]);
+    assert.equal(visible().incoming.size, 0);
+    assert.equal(visible().outgoing.size, 0);
+  }
+});

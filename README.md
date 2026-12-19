@@ -19,6 +19,25 @@ versions in `desktop/requirements.txt`. No Docker or system Python is required.
 Later launches reuse the installation. Quit Hush to stop both services.
 Browser-only `npm run dev` and smoke tests skip them.
 
+## Atlas spatial IDE
+
+Select a project in the desktop panel and click the **layers** button beside
+**Build & Run**. Atlas opens Git checkouts in **Changes** by default. Click the
+**Git branch icon** beside search to switch to the full filesystem.
+Click folders to toggle them and indexed files to open their execution graphs.
+Functions follow source order, with nested scopes indented. Double-click a
+function to edit it. Click other files (including hidden and ignored files) for a read-only
+text, image or hex preview. Drag to pan, press **Esc** to step back, and use
+**Ctrl/Cmd K** to find a folder, file or symbol.
+Use **← / →** in the header to revisit earlier and later views. Changes shows staged, unstaged and untracked files in their original
+folders. Click a changed file to see additions and deletions inline in the code editor.
+Scroll through code or diffs to see callers of visible functions on the left and calls on visible lines on the right. Compare
+the editable working copy or read-only staged version against HEAD. The red **Revert file** arrow discards staged and local changes after
+confirmation, restoring deleted files or deleting newly added ones.
+Expand neighbors with **+** and save with **Ctrl/Cmd S**. Reopen Atlas to pick up external changes.
+
+Function and import links are static estimates for JavaScript and TypeScript.
+
 ## Connect a provider
 
 Open **Auto → Add provider** and choose a provider.
