@@ -1,3 +1,4 @@
+import { create_build_run } from "./build_run.js";
 import { create_file_picker } from "./file_picker.js";
 import { create_quick_actions } from "./quick_actions.js";
 import { create_transcript } from "./transcript_view.js";
@@ -31,7 +32,8 @@ async function play_ready_chime() {
 
 export function mount_hush() {
   const api = window.hush;
-  const widgets = create_widgets(draw);
+  const initial = {};
+  const widgets = create_widgets(draw, initial);
   const {
     box,
     label,
@@ -79,6 +81,13 @@ export function mount_hush() {
     model = localStorage.getItem("hush.model") || "",
     spend = null,
     attachment = null;
+  function build_model() {
+    if (!api?.build || status !== "ready") return;
+    const connected = (id) =>
+      !id.startsWith("account/") && (!id.startsWith("free/") || id.endsWith(":free"));
+    return models.includes(model) && connected(model) ? model : models.find(connected);
+  }
+  const builds = create_build_run(widgets, initial, open, menu_header, build_model);
   let history = [];
   const runs = new Map();
   let rows = [];
@@ -551,7 +560,7 @@ export function mount_hush() {
     localStorage.setItem(key, JSON.stringify(sessions));
   }
 
-  function save_turn({ key, entry }, reply, result) {
+  function save_turn({ key, entry, transient }, reply, result) {
     const turn = entry.turns.at(-1);
     Object.assign(turn, {
       running: false,
@@ -561,6 +570,10 @@ export function mount_hush() {
       interrupted: !result,
     });
     publish_turn(entry);
+    if (transient) {
+      if (viewing === entry) open();
+      return;
+    }
     const current = key === history_key();
     const saved = current ? history : JSON.parse(localStorage.getItem(key) || "[]");
     const previous = saved.find((item) => item.id === entry.id);
@@ -682,7 +695,13 @@ export function mount_hush() {
       system,
       turns: [...(previous?.turns ?? []), turn],
     };
-    const task = { key: history_key(), entry, project, started: Date.now() };
+    const task = {
+      key: history_key(),
+      entry,
+      project,
+      transient: action?.transient,
+      started: Date.now(),
+    };
     runs.set(entry.id, task);
     publish_turn(entry);
     update_rows();
@@ -698,12 +717,13 @@ export function mount_hush() {
     }
     redraw();
     const request = {
-      entry,
+      entry: task.transient ? undefined : entry,
+      transient: task.transient,
       started: task.started,
       run_id: entry.id,
       model: entry.model,
       messages,
-      summary: { text, previous: previous?.turns.at(-1)?.summary },
+      summary: task.transient ? undefined : { text, previous: previous?.turns.at(-1)?.summary },
     };
     return execute_turn(task, request, { action, previous, revision, submitted_attachment });
   }
@@ -729,10 +749,16 @@ export function mount_hush() {
       const stopped = /abort/i.test(reason.message);
       if (steps.length || !request) {
         if (steps.at(-1)?.state === "running") steps.at(-1).state = "interrupted";
-        let reply = stopped ? "Stopped" : reason.message;
-        if (steps.length)
-          reply += `. Changes may remain. Open the full session before continuing.\nLast action: ${steps.at(-1).label}`;
+        const message = stopped ? "Stopped" : reason.message;
+        const warning = `${message}. Changes may remain.`;
+        const reply = steps.length
+          ? `${warning}${task.transient ? "" : " Open the full session before continuing."}\nLast action: ${steps.at(-1).label}`
+          : message;
         save_turn(task, reply);
+        if (task.transient) {
+          if (project === workspace.path && !menu) notice = warning;
+          else console.warn(warning);
+        }
       } else {
         turn.running = false;
         turn.error = stopped ? "Request stopped" : reason.message;
@@ -779,13 +805,14 @@ export function mount_hush() {
   }
 
   function header(w) {
-    const small = w < 390;
+    const show_build = !choosing_project && workspace.folder && build_model();
+    const small = w < (show_build ? 440 : 390);
     icon("logo", 27, 25, 25);
     if (!small) label("Hush", 45, 25, 16, white, 650);
     const start = small ? 49 : 99;
     box(start, 17, 1, 16, line, null, 0);
     const interactive = !choosing_project;
-    const right = interactive ? w - 36 : w;
+    const right = interactive ? w - (show_build ? 72 : 36) : w;
     const max_name = Math.max(0, Math.min(140, right - start - (workspace.branch ? 222 : 130)));
     const title = workspace.name;
     const width = label(title, start + 37, 25, 13, white, 500, max_name);
@@ -815,16 +842,17 @@ export function mount_hush() {
       }
     }
     if (interactive) {
+      if (show_build) builds.launcher(workspace, right - 43);
       button(
         "Model usage",
-        right - 43,
+        w - 79,
         8,
         34,
         34,
         () => open(spend ? "" : "spend"),
         spend ? "#2c3846" : null
       );
-      icon("chart", right - 26, 25, 19, spend ? "#91baff" : muted);
+      icon("chart", w - 62, 25, 19, spend ? "#91baff" : muted);
       button("Settings", w - 43, 8, 34, 34, () => open("settings"));
       icon("gear", w - 26, 25, 19, muted);
     }
@@ -1135,7 +1163,8 @@ export function mount_hush() {
     );
     button("Choose model", 54, h - 45, width + 62, 34, () => open("models"), "#ffffff06", line, 9);
     icon("down", 100 + width, h - 28, 13, muted);
-    primary(w, h, "Run", run);
+    button("Send", w - 46, h - 45, 34, 34, run, mint, null, 9);
+    icon("enter", w - 29, h - 28, 15, ink, 2.3);
   }
   function draw_session(w, h) {
     const entry = viewing;
@@ -1616,6 +1645,7 @@ export function mount_hush() {
     if (menu === "settings") return draw_settings(w, h);
     if (menu === "session") return draw_session(w, h);
     if (menu === "branches") return draw_branches(w, h);
+    if (menu === "build") return builds.draw(w, h);
     if (menu === "projects") return draw_projects(w, h);
     if (menu === "models") return draw_models(w, h);
     if (menu === "providers") return draw_providers(w, h);

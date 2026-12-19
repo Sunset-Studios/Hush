@@ -152,7 +152,7 @@ async function open_action_editor(owner, index) {
   }
   const panel = create_app_window(url.href, {
     width: 440,
-    height: 516,
+    height: 552,
     useContentSize: true,
     resizable: false,
     backgroundColor: "#191f29",
@@ -242,10 +242,11 @@ function start_gateway() {
       return;
     }
     const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
-    if (changing || action === "agent") {
+    if (changing || action === "agent" || action === "build") {
       if (switching_project) throw new Error("Project or branch selection in progress.");
     }
-    const entry = projects?.[0];
+    const entry =
+      action === "build" ? projects?.find((item) => item.folder === input.folder) : projects?.[0];
     const project = entry?.selected || entry?.folder;
     if (
       ["branches", "selectBranch", "projectFiles", "agent"].includes(action) &&
@@ -298,6 +299,28 @@ function start_gateway() {
     if (action === "savedSession") {
       event.sender.session.flushStorageData();
       return sessions.finish(event.sender, input);
+    }
+    if (action === "build" || ((action === "agent" || action === "chat") && input.transient)) {
+      const id = input.run_id;
+      if (typeof id !== "string" || !id) throw new Error("Missing session ID.");
+      input.run_id = `${event.sender.id}:${id}`;
+      const cancel = () => gateway.runs.get(input.run_id)?.controller.abort();
+      event.sender.once("destroyed", cancel);
+      event.sender.once("did-start-navigation", cancel);
+      try {
+        return await gateway.invoke(
+          action,
+          input,
+          (progress) => {
+            if (!event.sender.isDestroyed())
+              event.sender.send("hush:activity", { ...progress, id });
+          },
+          project
+        );
+      } finally {
+        event.sender.off("destroyed", cancel);
+        event.sender.off("did-start-navigation", cancel);
+      }
     }
     if (action === "stop" && input !== undefined) {
       sessions.finish(event.sender, input);

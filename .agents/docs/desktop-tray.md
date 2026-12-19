@@ -57,6 +57,18 @@ branches also offer confirmed deletion via `git branch -d`.
 The main process validates agent paths at launch. Each run keeps its original
 checkout. Selection can change during a run, but `select_branch` protects busy
 checkouts from in-place switches and worktree removal.
+
+`app/build_run.js` adds a header play icon for the active project when a model
+is available. Shift-click to configure; click the terminal icon to reopen progress.
+Pass `workspace.folder` to the gateway and track jobs by `workspace.path`. The main process resolves the saved folder's selected checkout
+without changing the current project. The `build` gateway action tracks setup
+and execution in `gateway.runs` for checkout protection and cancellation.
+`desktop/gateway_build.js` validates linked checkouts, scopes approvals to the
+folder, real path and branch (commit for detached HEAD), and stores reviewed
+commands in `gateway/builds` under user data. Discovery only exposes directory
+listing and file reads. Test a first launch, reconfiguration, a failing build,
+and stopping a server after hiding and reopening the panel.
+
 The main panel contains the editable composer, Quick Actions and scrollable Sessions.
 `app/quick_actions.js` pages six buttons at a time. The single `?quick-action=1`
 editor uses `app/action_editor.js` and can only read the workspace through the
@@ -68,6 +80,8 @@ entry still matches the original action. Project pins store the project folder,
 not the worktree. Launch through `selectProject` before running a pinned action
 in another project. Action sessions persist `system` separately from turns;
 the agent combines it with its own instructions in one system message.
+Actions with `transient` set appear through `runs` only. Publish the final turn
+but skip summary generation, history writes and session naming, including on interruption.
 Verify saving seven actions, paging back, prompting for details, and resuming
 an action session after switching projects.
 The header chart toggles the same 30-day model usage breakdown as
