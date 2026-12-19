@@ -1,5 +1,3 @@
-const mint = "#92efc5";
-
 export function element(parent, tag, style = "", text = "") {
   const item = document.createElement(tag);
   item.className = style;
@@ -13,54 +11,58 @@ export function button(parent, text, title, action, style = "") {
   item.onclick = action;
   return item;
 }
-function vector(parent, tag, attributes) {
-  const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attributes)) item.setAttribute(key, value);
-  parent.append(item);
-  return item;
+// Keep editor actions on one row, giving the title whatever space remains.
+export function layout_editor_header(items, width, gap) {
+  let right = width - 16;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.button.hidden) continue;
+    item.x = right - item.width;
+    right = item.x - gap;
+  }
+  return Math.max(0, right - 16);
 }
 
-function toolbar_icon(parent) {
-  return vector(parent, "svg", {
-    viewBox: "0 0 24 24",
-    width: 18,
-    height: 18,
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": 1.85,
-    "aria-hidden": true,
-    style: "display: block",
-  });
+// A flexible caption takes the space left by fixed actions on its row.
+export function layout_toolbar(items, width, height, gap) {
+  let x = 0,
+    y = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.button.hidden) continue;
+    let required = item.width;
+    if (item.grow) {
+      required = 0;
+      for (let j = i + 1; j < items.length; j++) {
+        if (!items[j].button.hidden) required += gap + items[j].width;
+      }
+    }
+    if (x && x + required > width) {
+      y += height + gap;
+      x = 0;
+    }
+    if (item.grow) item.width = Math.max(0, width - x - required);
+    item.x = x;
+    item.y = y + (height - item.height) / 2;
+    x += item.width + gap;
+  }
+  return y + height;
 }
 
-export function draw_atlas_icon(parent) {
-  const svg = toolbar_icon(parent);
-  svg.setAttribute("stroke-linejoin", "round");
-  vector(svg, "path", { d: "M2 7 12 2 22 7 12 12Z", fill: "currentColor" });
-  vector(svg, "path", { d: "M2 12 12 17 22 12", stroke: "#54d6bf" });
-  vector(svg, "path", { d: "M2 17 12 22 22 17", stroke: "#52aac8" });
-}
-
-export function draw_revert_icon(parent) {
-  vector(toolbar_icon(parent), "path", {
-    d: "M9 3L3 9l6 6M3 9h12a6 6 0 0 1 0 12h-4",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-  });
-}
-
-export function draw_terminal_icon(parent) {
-  const svg = toolbar_icon(parent);
-  vector(svg, "rect", { x: 2, y: 3, width: 20, height: 18, rx: 4 });
-  vector(svg, "path", { d: "M6 8l4 4-4 4M13 16h5", "stroke-linecap": "round" });
-}
-
-export function draw_branch_icon(parent) {
-  const svg = toolbar_icon(parent);
-  vector(svg, "path", { d: "M6 8v8M6 13C6 10 18 15 18 9" });
-  vector(svg, "circle", { cx: 6, cy: 5, r: 3 });
-  vector(svg, "circle", { cx: 6, cy: 19, r: 3 });
-  vector(svg, "circle", { cx: 18, cy: 6, r: 3 });
+export function toolbar_hit(items, x, y) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (
+      !item.caption &&
+      !item.button.hidden &&
+      x >= item.x &&
+      x < item.x + item.width &&
+      y >= item.y &&
+      y < item.y + item.height
+    )
+      return item;
+  }
+  return null;
 }
 
 export function zoom_offset(offset, anchor, zoom, next_zoom) {
@@ -87,33 +89,61 @@ export function tree_layout(root, expanded) {
   return positions;
 }
 
-export function draw_tree(parent, root, expanded, selected, open) {
-  const positions = tree_layout(root, expanded);
-  const svg = vector(parent, "svg", { class: "connections", width: 1, height: 1 });
-  for (const [node, box] of positions) {
-    const item = button(parent, "", node.path || node.name, () => open(node), "node card entry");
-    box.item = item;
-    item.style.left = box.x + "px";
-    item.style.top = box.y + "px";
-    item.classList.toggle("selected", node === selected);
-    const active = expanded.has(node.path);
-    element(item, "b", node.status, node.children ? (active ? "▾" : "▸") : node.status?.[0] || "◇");
-    element(item, "strong", "", node.name);
-    if (node.children) {
-      item.ariaExpanded = String(active);
-      element(item, "span", "", String(node.children.length));
-    }
-    if (!node.parent) continue;
-    const start = positions.get(node.parent);
-    const x = start.x + start.w,
-      y = start.y + start.h / 2;
-    const end = box.y + box.h / 2;
-    vector(svg, "path", {
-      d: `M${x} ${y} H${x + 26} V${end} H${box.x}`,
-      fill: "none",
-      stroke: node === selected ? mint : "#566879",
-      "stroke-width": 1.5,
-    });
+// DFS layout is ordered by row, including nested folders sharing their first child's row.
+export function first_row(boxes, y) {
+  let low = 0,
+    high = boxes.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (boxes[mid].y < y) low = mid + 1;
+    else high = mid;
   }
-  return positions;
+  return low;
+}
+
+export function graph_box_at(boxes, x, y) {
+  for (let i = first_row(boxes, y - 42); i < boxes.length; i++) {
+    const box = boxes[i];
+    if (box.y > y) break;
+    if (x >= box.x && x < box.x + box.w && y < box.y + box.h) return box;
+  }
+  return null;
+}
+
+export function overview_box_at(boxes, x, y) {
+  let low = 0,
+    high = boxes.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (boxes[mid].dot.y <= y) low = mid + 1;
+    else high = mid;
+  }
+  for (let i = low - 1; i >= 0; i--) {
+    const dot = boxes[i].dot;
+    if (y >= dot.y + dot.h) break;
+    if (x >= dot.x && x < dot.x + dot.w && y >= dot.y) return boxes[i];
+  }
+  return null;
+}
+
+// Invert the time component of CSS ease (0.25, 0.1, 0.25, 1).
+export function atlas_ease(progress) {
+  if (progress <= 0) return 0;
+  if (progress >= 1) return 1;
+  let low = 0,
+    high = 1;
+  for (let i = 0; i < 16; i++) {
+    const t = (low + high) / 2;
+    if (t * (0.75 + t * (t - 0.75)) < progress) low = t;
+    else high = t;
+  }
+  const t = (low + high) / 2;
+  return t * (0.3 + t * (2.4 - 1.7 * t));
+}
+
+export function wire_visibility(anchor, height, top, bottom) {
+  return Math.max(
+    0,
+    Math.min(1, anchor / Math.max(1, top), (height - anchor) / Math.max(1, bottom))
+  );
 }

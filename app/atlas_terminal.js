@@ -1,28 +1,46 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { button, element, draw_terminal_icon } from "./atlas_graph.js";
+import { toolbar } from "./atlas_shell.js";
+import { family, surface_renderer } from "./atlas_canvas.js";
+import { muted, mint } from "./widgets.js";
+import { element } from "./atlas_graph.js";
 
-export function mount_terminal(header, root, warn) {
-  const toggle = button(header, "", "Terminal (Ctrl+`)", toggle_panel);
+export function mount_terminal(tools, panel, warn, set_drawer) {
+  const toggle = tools.add("", "Terminal (Ctrl+`)", toggle_panel, 38, 34, "terminal").button;
   toggle.ariaLabel = "Terminal";
   toggle.ariaExpanded = "false";
-  draw_terminal_icon(toggle);
-  const panel = element(root, "section", "terminal-panel");
   panel.ariaLabel = "Terminal";
   panel.hidden = true;
-  const grip = element(panel, "div", "terminal-grip");
+  const grip = element(panel, "canvas", "terminal-grip");
+  const repaint_grip = surface_renderer(grip, (ctx, width) => {
+    if (!grip.matches(":hover, :active")) return;
+    ctx.fillStyle = mint;
+    ctx.fillRect(0, 3, width, 2);
+  });
+  grip.onpointerenter = grip.onpointerleave = grip.onlostpointercapture = repaint_grip;
   grip.title = "Drag to resize terminal";
   const bar = element(panel, "div", "terminal-bar");
-  element(bar, "strong", "", "Terminal");
+  const title = toolbar(bar, "terminal-title", 28);
+  title.caption("Terminal", "#e3ebf3", false, `700 12px ${family}`);
   const strip = element(bar, "div", "terminal-tabs");
-  const add = button(bar, "+", "New terminal (Ctrl+Shift+`)", create_tab);
-  add.ariaLabel = "New terminal";
-  button(bar, "Clear", "Clear scrollback", () => {
-    active.term.clear();
-    active.term.focus();
-  });
-  button(bar, "−", "Hide terminal (Ctrl+`)", toggle_panel).ariaLabel = "Hide terminal";
+  const controls = toolbar(bar, "terminal-actions", 28, 4);
+  const add = controls.add("+", "New terminal (Ctrl+Shift+`)", create_tab, 28, 28, "window");
+  add.button.ariaLabel = "New terminal";
+  const clear = controls.add(
+    "Clear",
+    "Clear scrollback",
+    () => {
+      active.term.clear();
+      active.term.focus();
+    },
+    46,
+    24
+  );
+  const hide = controls.add("−", "Hide terminal (Ctrl+`)", toggle_panel, 28, 28, "window");
+  hide.button.ariaLabel = "Hide terminal";
+  add.color = hide.color = clear.color = muted;
+  clear.font = `12px ${family}`;
   const tabs = new Map();
   let active,
     sequence = 0;
@@ -32,9 +50,8 @@ export function mount_terminal(header, root, warn) {
       if (active) select(active);
       else create_tab();
     } else {
-      panel.hidden = true;
+      set_drawer(false);
       toggle.ariaExpanded = "false";
-      toggle.classList.remove("active");
       toggle.focus();
     }
   }
@@ -42,14 +59,14 @@ export function mount_terminal(header, root, warn) {
   function select(tab) {
     if (active) {
       active.pane.hidden = true;
-      active.item.classList.remove("selected");
+      active.close.color = muted;
       active.label.ariaPressed = "false";
     }
     active = tab;
-    tab.pane.hidden = panel.hidden = false;
+    tab.pane.hidden = false;
+    if (panel.hidden) set_drawer(true);
     toggle.ariaExpanded = "true";
-    toggle.classList.add("active");
-    tab.item.classList.add("selected");
+    tab.close.color = mint;
     tab.label.ariaPressed = "true";
     tab.item.scrollIntoView({ block: "nearest", inline: "nearest" });
     tab.fit.fit();
@@ -63,6 +80,7 @@ export function mount_terminal(header, root, warn) {
     if (!tab.exited) request(tab, "close");
     tab.term.dispose();
     tab.pane.remove();
+    tab.tools.invalidate.dispose();
     tab.item.remove();
     if (active !== tab) return;
     active = null;
@@ -81,10 +99,23 @@ export function mount_terminal(header, root, warn) {
   function create_tab() {
     if (tabs.size >= 16) return warn("Close a terminal before opening another (16 maximum).");
     const id = ++sequence;
-    const item = element(strip, "div", "terminal-tab");
-    const label = button(item, `Shell ${id}`, `Terminal ${id}`, () => select(tab));
-    button(item, "×", `Close terminal ${id}`, () => close(tab), "close").ariaLabel =
-      `Close terminal ${id}`;
+    const tools = toolbar(strip, "terminal-tab", 26, 0);
+    const item = tools.canvas;
+    const shell = tools.add(
+      `Shell ${id}`,
+      `Terminal ${id}`,
+      () => select(tab),
+      undefined,
+      24,
+      "shell"
+    );
+    shell.font = `12px ${family}`;
+    shell.inset = 30;
+    const label = shell.button;
+    const close_button = tools.add("×", `Close terminal ${id}`, () => close(tab), 26, 26);
+    close_button.font = `16px ${family}`;
+    shell.color = close_button.color = muted;
+    item.onfocusin = () => item.scrollIntoView({ block: "nearest", inline: "nearest" });
     const pane = element(panel, "div", "terminal-pane");
     const term = new Terminal({
       fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
@@ -105,14 +136,30 @@ export function mount_terminal(header, root, warn) {
       },
     });
     const fit = new FitAddon();
-    const tab = { id, item, label, pane, term, fit, exited: false };
+    const tab = {
+      id,
+      tools,
+      shell,
+      close: close_button,
+      item,
+      label,
+      pane,
+      term,
+      fit,
+      exited: false,
+    };
     tabs.set(id, tab);
     term.loadAddon(fit);
-    panel.hidden = false;
+    if (panel.hidden) set_drawer(true);
     term.open(pane);
     select(tab);
     request(tab, "open").then((shell) => {
-      if (shell) label.textContent = `${shell} ${id}`;
+      if (shell && tabs.has(id)) {
+        tab.shell.text = label.textContent = `${shell} ${id}`;
+        tools.layout();
+        if (tab === active && !panel.hidden)
+          item.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     });
     term.onData((text) => request(tab, "write", text));
     term.onResize(() => {
@@ -122,7 +169,8 @@ export function mount_terminal(header, root, warn) {
 
   function finish(tab, message) {
     tab.exited = true;
-    tab.item.classList.add("exited");
+    tab.shell.exited = true;
+    tab.tools.invalidate();
     tab.label.title = message;
     tab.term.options.disableStdin = true;
     tab.term.writeln(`\r\n\x1b[90m[${message}]\x1b[0m`);
@@ -137,10 +185,12 @@ export function mount_terminal(header, root, warn) {
     });
   });
 
-  grip.onpointerdown = (event) => grip.setPointerCapture(event.pointerId);
+  grip.onpointerdown = (event) => {
+    grip.setPointerCapture(event.pointerId);
+  };
   grip.onpointermove = (event) => {
     if (grip.hasPointerCapture(event.pointerId)) {
-      panel.style.height = `${panel.getBoundingClientRect().bottom - event.clientY}px`;
+      set_drawer(true, event.clientY);
     }
   };
   const observer = new ResizeObserver(() => {

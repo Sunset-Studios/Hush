@@ -24,9 +24,15 @@ Browser-only `npm run dev` and smoke tests skip them.
 Select a project in the desktop panel and click the **layers** button beside
 **Build & Run**. Atlas opens Git checkouts in **Changes** by default. Click the
 **Git branch icon** beside search to switch to the full filesystem.
+Atlas draws the graph, toolbars, breadcrumbs, search results, status bar, editor headers,
+call hierarchy, diff controls, file previews and terminal tabs on demand using Sundown’s
+immediate 2D UI. Each editor draws its title and actions on a single canvas. A shared
+layout model positions the workspace, editor columns and terminal drawer. CodeMirror handles editing and xterm.js renders shell output. Native
+scrolling, text selection and animated image playback are preserved.
 Changes expands all folders on entry. Use **Expand all** or **Collapse all** in either view,
 scroll to zoom around the pointer, or drag the lower-left overview to pan quickly.
-Click the zoom percentage to reset to 100%. Click folders to toggle them and UTF-8 text files to edit them, including hidden,
+Click the zoom percentage to reset to 100%. Tab to the filesystem canvas and use **↑ / ↓** to browse visible entries and **Enter** to open or toggle one.
+Click folders to toggle them and UTF-8 text files to edit them, including hidden,
 ignored and unindexed files. Binary files and links open in a read-only preview. Drag to pan, press **Esc** to step back, and use
 **Ctrl/Cmd K** to find a folder, file or symbol. Prefix with **@** for definitions only
 (e.g. `@RTGI.add_passes`). Use **↑ / ↓** to select, **Enter** to open and **Esc** to dismiss.

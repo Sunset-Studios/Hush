@@ -55,3 +55,17 @@ export function atlas_search(
   }
   return { search, definitions };
 }
+
+export const row_height = 52;
+export const list_padding = 6;
+
+export function result_at(x, y, width, count) {
+  if (x < list_padding || x >= width - list_padding) return -1;
+  const index = Math.floor((y - list_padding) / row_height);
+  return index >= 0 && index < count ? index : -1;
+}
+
+export function reveal_result(index, scroll, height) {
+  const top = index * row_height;
+  return Math.max(0, Math.min(top, Math.max(scroll, top + row_height + 2 * list_padding - height)));
+}
