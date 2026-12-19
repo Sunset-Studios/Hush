@@ -43,6 +43,15 @@ export function create_editors(dirty_changed) {
     const head = element(card, "div", "bar");
     const title = element(head, "strong", "", fn.name);
     element(head, "span", "grow", file.path);
+    if (options.toggle_calls) {
+      const toggle = button(
+        head,
+        "Call graph",
+        "Show calls and class or object references",
+        options.toggle_calls
+      );
+      toggle.ariaPressed = String(options.show_calls);
+    }
     const save_button =
       !readonly && button(head, "Save", "Save file (Ctrl / Cmd S)", () => save(file));
     if (close) button(head, "×", "Collapse editor", close);
@@ -109,7 +118,7 @@ export function create_editors(dirty_changed) {
     });
     return view;
   }
-  return { drafts, views, clear, mount };
+  return { drafts, views, clear, mount, show_calls: false };
 }
 
 function visible_lines(view) {
@@ -134,9 +143,9 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
   const left = element(parent, "div", "neighbors");
   const middle = element(parent, "div", "center");
   const right = element(parent, "div", "neighbors");
-  element(left, "small", "", "↳   CALLERS");
-  element(right, "small", "", "↗   CALLS");
-  const callers = diff?.callers ?? file_callers(fn.file, functions);
+  element(left, "small", "", "↳   CALLERS / USED BY");
+  element(right, "small", "", "↗   CALLEES / USES");
+  let callers = diff?.callers;
   const left_cards = new Map(),
     right_cards = new Map();
   let frame;
@@ -150,6 +159,8 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
         const line = lines.has(cursor) ? cursor : lines.keys().next().value;
         const title = (line && function_at_line(fn.file, line)?.name) || fn.file.name;
         if (main.title_element.textContent !== title) main.title_element.textContent = title;
+        if (!editors.show_calls && !left.offsetWidth) return;
+        callers ??= file_callers(fn.file, functions);
         const { incoming, outgoing } = visible_neighbors(fn.file, callers, lines);
         reconcile(left, left_cards, incoming);
         reconcile(right, right_cards, outgoing);
@@ -157,7 +168,19 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
       });
   }
   if (diff) diff.toolbar(middle);
-  const main = editors.mount(middle, fn, save, null, { readonly: diff?.readonly, diff, refresh });
+  left.inert = right.inert = !editors.show_calls;
+  const main = editors.mount(middle, fn, save, null, {
+    readonly: diff?.readonly,
+    diff,
+    refresh,
+    show_calls: editors.show_calls,
+    toggle_calls(event) {
+      editors.show_calls = !editors.show_calls;
+      event.currentTarget.ariaPressed = String(editors.show_calls);
+      left.inert = right.inert = !editors.show_calls;
+      refresh();
+    },
+  });
   if (diff) diff.view = main;
   const paths = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   paths.classList.add("wires");
@@ -224,7 +247,11 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
       card.replaceChildren();
       card.classList.remove("expanded");
       const local = other === fn || (diff && other.file === fn.file);
-      const link = button(card, other.name, other.file.path, () => {
+      const label =
+        other.kind === "class" || other.kind === "object"
+          ? `${other.kind} ${other.name}`
+          : other.name;
+      const link = button(card, label, other.file.path, () => {
         if (!local) return open(other);
         const anchor = main.state.doc.line(Math.min(other.line, main.state.doc.lines)).from;
         main.dispatch({

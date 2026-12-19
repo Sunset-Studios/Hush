@@ -1,3 +1,4 @@
+import { atlas_search } from "../../app/atlas_search.js";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -5,7 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile, readFile, symlink } from "node:fs/promis
 import { join } from "node:path";
 import { atlas_terminals } from "../../desktop/gateway_terminal.js";
 import { atlas_project } from "../../desktop/gateway_atlas.js";
-import { tree_layout } from "../../app/atlas_graph.js";
+import { tree_layout, zoom_offset, overview_offset } from "../../app/atlas_graph.js";
 import {
   file_callers,
   visible_neighbors,
@@ -41,9 +42,122 @@ test("Atlas keeps nested calls separate and skips ambiguous targets", () => {
       "class A {run() { function nested(){ render() } nested(); }} class B {run() {}} function render(){this.run()}",
     ],
   ]);
-  assert.equal(functions[0].links[0].to.name, "nested");
-  assert.equal(functions[1].links[0].to.name, "render");
+  const [run, nested] = functions.filter((fn) => fn.kind === "function");
+  assert.equal(run.links[0].to.name, "nested");
+  assert.equal(nested.links[0].to.name, "render");
   assert.equal(functions.at(-1).links.length, 0);
+});
+
+test("Atlas follows possible external method targets across assignments and callbacks", () => {
+  const index = index_sources([
+    [
+      "renderer.js",
+      `import { RTGI } from './rtgi';
+import { DDGI } from './ddgi';
+import { Bloom } from './bloom';
+class Renderer {
+  draw() {
+    profile(label, () => this.gi.add_passes());
+    const bloom = new Bloom();
+    bloom.add_passes();
+  }
+  setup(ray) {
+    if (ray) this.gi = new RTGI();
+    else this.gi = new DDGI();
+  }
+}
+class Other { gi = new Bloom(); draw() { this.gi.add_passes(); } }`,
+    ],
+    ["rtgi.js", "export class RTGI { add_passes() {} }"],
+    ["ddgi.js", "export class DDGI { add_passes() {} }"],
+    ["bloom.js", "export class Bloom { add_passes() {} }"],
+  ]);
+  const [renderer, rtgi] = index.files;
+  const [draw, , other] = renderer.functions.filter((fn) => fn.method);
+  assert.equal(draw.name, "draw");
+  assert.deepEqual(
+    draw.links.map(({ to, line }) => [to.owner || to.name, line]),
+    [
+      ["RTGI", 6],
+      ["DDGI", 6],
+      ["Bloom", 7],
+      ["Bloom", 8],
+    ]
+  );
+  assert.deepEqual(
+    other.links.map(({ to }) => to.owner),
+    ["Bloom"]
+  );
+  for (const { file, callers } of [
+    { file: rtgi, callers: file_callers(rtgi, index.functions) },
+    revision_graph(index, rtgi.path, rtgi.text),
+  ])
+    assert.deepEqual([...callers.get(file.functions.find((fn) => fn.method))], [[draw, 6]]);
+});
+
+test("Atlas connects class and object uses to definitions in code and revisions", () => {
+  const index = index_sources([
+    [
+      "types.js",
+      `export default class RTGI {}
+export const Modes = Object.freeze({ full: 1 });
+export const settings = { mode: Modes.full };`,
+    ],
+    [
+      "app.js",
+      `import GI, { Modes as Options, settings } from './types';
+class Custom extends GI {}
+function setup() {
+  const gi = new GI();
+  if (gi instanceof GI) use(settings, Options.full);
+}
+function shadow(settings) { return settings.mode; }
+function ignore() { return { Options: 'GI' }; }`,
+    ],
+  ]);
+  const [types, app] = index.files;
+  const [custom, setup] = app.functions;
+  for (const { file, callers } of [
+    { file: types, callers: file_callers(types, index.functions) },
+    revision_graph(index, types.path, types.text),
+  ]) {
+    const [gi, modes, settings] = file.functions;
+    assert.equal(gi.kind, "class");
+    assert.equal(modes.kind, "object");
+    assert.deepEqual(
+      [...callers.get(gi)],
+      [
+        [custom, 2],
+        [setup, 4],
+      ]
+    );
+    assert.deepEqual(
+      [...callers.get(modes)],
+      [
+        [settings, 3],
+        [setup, 5],
+      ]
+    );
+    assert.deepEqual([...callers.get(settings)], [[setup, 5]]);
+    const { incoming } = visible_neighbors(file, callers, new Set([1]));
+    assert.equal(incoming.get(setup).line, 4);
+  }
+  const { outgoing } = visible_neighbors(app, new Map(), new Set([4, 5]));
+  assert.deepEqual([...outgoing.get(types.functions[0]).anchors], [4, 5]);
+  assert.equal(outgoing.size, 3);
+});
+
+test("Atlas zoom keeps the graph point under the pointer and reverses cleanly", () => {
+  const offset = zoom_offset(-100, 300, 0.5, 2);
+  assert.equal((300 - offset) / 2, (300 + 100) / 0.5);
+  assert.equal(zoom_offset(offset, 300, 2, 0.5), -100);
+});
+
+test("Atlas overview scales drags to graph bounds and limits overshoot", () => {
+  assert.equal(overview_offset(-100, 10, 200, 4000, 800), -300);
+  assert.equal(overview_offset(-100, -10, 200, 4000, 800), 100);
+  assert.equal(overview_offset(-100, 300, 200, 4000, 800), -3600);
+  assert.equal(overview_offset(-100, -300, 200, 4000, 800), 400);
 });
 
 test("Atlas tree keeps nested branches distinct and hides collapsed descendants", () => {
@@ -202,10 +316,11 @@ function last(){}`,
     ["other.js", "export function other(){}"],
     ["caller.js", "import { first } from './main.js'; function caller(){first()}"],
   ]);
-  const [, method, inner] = functions;
+  const [, example, method, inner] = functions;
+  assert.equal(example.kind, "class");
   assert.deepEqual(
-    functions.slice(0, 4).map((fn) => fn.name),
-    ["first", "method", "inner", "last"]
+    functions.slice(0, 5).map((fn) => fn.name),
+    ["first", "Example", "method", "inner", "last"]
   );
   assert.equal(method.owner, "Example");
   assert.equal(inner.owner, "method");
@@ -415,3 +530,50 @@ test(
     assert.doesNotMatch(output.get(2), /32 96/);
   }
 );
+
+test("Atlas prioritizes qualified definitions, shares them with Changes and caps partial matches", () => {
+  const { files } = index_sources(
+    [
+      ["src/rtgi.js", "class RTGI {\n add_passes() {}\n}\nconst Config = Object.freeze({});"],
+      ["other.js", "class Other { add_passes() {} }"],
+    ],
+    Array.from({ length: 40 }, (_, i) => `add_passes/${i}.js`)
+  );
+  const full = atlas_search(filesystem_tree(files, "Project"), files);
+  const hits = full.search("add_passes");
+  assert.equal(hits.length, 25);
+  assert.equal(hits[0].owner, "RTGI");
+  assert.equal(hits[0].line, 2);
+  assert.deepEqual(full.search("@passes"), hits.slice(0, 2));
+  assert.deepEqual(full.search("RTGI.ADD_passes"), [hits[0]]);
+  assert.equal(full.search("@config").length, 1);
+  assert.equal(full.search("rtgi.js")[0].path, "src/rtgi.js");
+  const changed = atlas_search(filesystem_tree([], "Project"), [], full.definitions);
+  assert.deepEqual(changed.search("@rtgi.add_passes"), [hits[0]]);
+  assert.deepEqual(changed.search("rtgi.js"), []);
+});
+
+test("Atlas indexes declarations without introducing extra graph nodes", () => {
+  const { files, functions } = index_sources([
+    [
+      "types.ts",
+      `interface Settings {}\ntype Id = number;\nenum Mode { A }\nconst LIMIT = 42;\nclass View { size = 1; }\nconst run = () => { const local = 1; };`,
+    ],
+    ["lighting.wgsl", `// fn ignored(){}\n/* struct Hidden {} */\nstruct Light {}\nfn shade() {}`],
+  ]);
+  const { search } = atlas_search(filesystem_tree(files, "Project"), files);
+  for (const [i, name] of ["Settings", "Id", "Mode", "LIMIT", "View.size", "run"].entries()) {
+    assert.deepEqual(
+      search(`@${name}`).map((node) => node.line),
+      [i + 1]
+    );
+  }
+  assert.equal(search("@light")[0].line, 3);
+  assert.equal(search("@shade")[0].line, 4);
+  for (const name of ["ignored", "hidden", "local", "lighting.wgsl"])
+    assert.deepEqual(search(`@${name}`), []);
+  assert.deepEqual(
+    functions.map((fn) => fn.name),
+    ["View", "run", "lighting.wgsl"]
+  );
+});

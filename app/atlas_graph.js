@@ -63,6 +63,17 @@ export function draw_branch_icon(parent) {
   vector(svg, "circle", { cx: 18, cy: 6, r: 3 });
 }
 
+export function zoom_offset(offset, anchor, zoom, next_zoom) {
+  return anchor + (offset - anchor) * (next_zoom / zoom);
+}
+
+// Keep the graph reachable even when a captured drag leaves the overview.
+export function overview_offset(origin, delta, map_size, graph_size, stage_size) {
+  const offset = origin - (delta * graph_size) / map_size;
+  const margin = Math.min(stage_size, graph_size) / 2;
+  return Math.max(margin - graph_size, Math.min(stage_size - margin, offset));
+}
+
 export function tree_layout(root, expanded) {
   const positions = new Map();
   let row = 0;
