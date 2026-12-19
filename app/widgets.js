@@ -1,5 +1,4 @@
 import * as UI from "../engine/src/ui/2d/immediate.js";
-import wallpaper_url from "./dusk.jpg";
 import robot_url from "../desktop/icons/hush.png";
 import "./hush.css";
 
@@ -56,8 +55,7 @@ export function create_widgets(draw, initial_values = null) {
   const robot = new Image();
   robot.src = robot_url;
   UI.bind_text_input(canvas, redraw);
-  let wallpaper = null,
-    origin_x = 0,
+  let origin_x = 0,
     origin_y = 0,
     w = 0,
     h = 0;
@@ -80,29 +78,14 @@ export function create_widgets(draw, initial_values = null) {
       for (const field of UI.UIContext.text_input.visible) field.dirty = true;
       redraw();
     }),
-    !tray &&
-      fetch(wallpaper_url)
-        .then((response) => response.blob())
-        .then(createImageBitmap.bind(window))
-        .then((image) => {
-          wallpaper = image;
-          redraw();
-        }),
   ]);
 
   function backdrop(ctx) {
     ctx.save();
     const width = canvas.clientWidth,
       height = canvas.clientHeight;
-    if (wallpaper) {
-      const zoom = Math.max(width / wallpaper.width, height / wallpaper.height);
-      const dw = wallpaper.width * zoom,
-        dh = wallpaper.height * zoom;
-      ctx.drawImage(wallpaper, (w - dw) / 2, (h - dh) / 2, dw, dh);
-    } else {
-      ctx.fillStyle = "#364661";
-      ctx.fillRect(-origin_x, -origin_y, width, height);
-    }
+    ctx.fillStyle = "#364661";
+    ctx.fillRect(-origin_x, -origin_y, width, height);
     ctx.shadowColor = "#04112299";
     ctx.shadowBlur = 50 * devicePixelRatio;
     ctx.shadowOffsetY = 18 * devicePixelRatio;

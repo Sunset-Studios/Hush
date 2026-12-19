@@ -17,6 +17,54 @@ async function git(cwd, args, timeout = 3000) {
   return stdout.replace(/\r?\n$/, "");
 }
 
+export async function checkout_changes(root) {
+  const prefix = await git(root, ["rev-parse", "--show-prefix"]);
+  const status = await git(
+    root,
+    ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."],
+    10000
+  );
+  const changes = new Map();
+  for (const row of status.split("\0")) {
+    if (!row) continue;
+    const path = row.slice(3);
+    if (!path.startsWith(prefix)) continue;
+    const file = path.slice(prefix.length);
+    const flags = row.slice(0, 2);
+    changes.set(file, (changes.get(file) || "") + flags);
+  }
+  return changes;
+}
+
+export async function checkout_versions(root, file, flags) {
+  const added = /^[A?]|^ A/.test(flags);
+  const conflict = /U|AA|DD/.test(flags);
+  const head =
+    added || conflict ? null : await git(root, ["rev-parse", "--verify", `HEAD:./${file}`]);
+  const staged = !conflict && ![" ", "?"].includes(flags[0]);
+  const index =
+    staged && flags[0] !== "D" ? await git(root, ["rev-parse", "--verify", `:./${file}`]) : null;
+  return { head, index, staged, conflict };
+}
+
+export async function checkout_blob(root, oid, limit) {
+  if (!oid) return Buffer.alloc(0);
+  if (Number(await git(root, ["cat-file", "-s", oid])) > limit) return null;
+  const { stdout } = await execute("git", ["cat-file", "blob", oid], {
+    cwd: root,
+    encoding: "buffer",
+    maxBuffer: limit,
+    timeout: 5000,
+    windowsHide: true,
+  });
+  return stdout;
+}
+
+export async function restore_file(root, file, added) {
+  const args = added ? ["rm", "-f"] : ["restore", "--source=HEAD", "--staged", "--worktree"];
+  await git(root, ["--literal-pathspecs", ...args, "--", file], 10000);
+}
+
 async function folder_files(project) {
   const files = [];
   const folders = [""];

@@ -161,3 +161,44 @@ Run `npm run test:tray` for popup placement tests. To verify interactions on a
 target desktop, open the panel from the tray, use its button, dismiss it with
 Escape and by clicking away, reopen to confirm state is retained, then quit
 through the tray's native menu.
+
+## Atlas
+
+The layers button launches `?atlas=1` in a frameless window scoped to the
+checkout selected at launch. Repeated clicks restore and focus the same window.
+Close Atlas before opening another checkout. Drag the header to move it. Click a folder
+to toggle its children or a file to open its execution graph or preview.
+Local functions
+follow declaration order and scope depth, with external callers on the left and
+callees on the right. Double-click a function for Code. Press Escape to step up a level. Back and Forward (Alt+Left
+and Alt+Right outside text inputs) restore visited views, including graph pan
+and expanded folders. View history uses paths and symbols to survive reindexing.
+
+Atlas starts in Changes when a branch is available. The branch icon beside search
+toggles local Git status filtering, not a comparison against another branch. Refresh it with the circular arrow. Git paths are scoped to the
+selected folder; renames appear as deletions and additions. The code editor compares HEAD inline
+with the working copy (including unsaved drafts) or the read-only staged version.
+The graph follows the visible editor lines, resolving the displayed file revision against the
+indexed checkout. Deleted files show the read-only HEAD source.
+Regular UTF-8 text files up to 512 KiB are editable in Changes, including untracked
+files. Saving writes the working tree only. Revert requires native confirmation,
+rechecks the file and Git state, and discards staged, working and unsaved changes
+for that path only. It deletes new files and restores deleted files.
+
+`desktop/gateway_atlas.js` enumerates the checkout independently of Git, including
+empty directories, hidden paths and ignored files. Click files outside the
+source index for a read-only preview. `atlasPreview` reads only inventoried paths,
+returns link destinations without following links, and pages text and hex in
+64 KiB chunks. Supported images up to 16 MiB open inline.
+
+The editable index still covers up to 3,000 regular UTF-8 source files (512 KiB
+each, about 24 million characters total). It excludes hidden paths, hard links
+and symlinks. Atlas rejects saves if the branch or source contents have changed.
+The editor reindexes after saving. Expansion state is keyed by path so it
+survives reindexing. Returning to the tree reveals the selected file.
+Relative ES imports and unambiguous
+same-name calls in a file or its imports form the static graph. These are not
+runtime guarantees. Other supported source types open as file-level nodes.
+
+Run `node --test tools/tests/atlas.test.js` to check indexing, graph layout,
+save guards, previews and Git diffs.

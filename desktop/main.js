@@ -16,6 +16,7 @@ import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
 import { start_tray } from "./tray.js";
 import { create_app_window } from "./window.js";
 import { GatewaySessions } from "./gateway_sessions.js";
+import { atlas_project } from "./gateway_atlas.js";
 import { Gateway } from "./gateway.js";
 
 const development = !app.isPackaged && process.argv.includes("--development");
@@ -207,6 +208,83 @@ async function open_session(owner, snapshot) {
   }
 }
 
+let active_atlas = null;
+
+async function open_atlas(project) {
+  if (active_atlas && !active_atlas.panel.isDestroyed()) {
+    const { panel } = active_atlas;
+    if (panel.isMinimized()) panel.restore();
+    panel.show();
+    panel.focus();
+    return;
+  }
+
+  const url = new URL(app_url);
+  url.searchParams.set("atlas", "1");
+  const panel = create_app_window(url.href, {
+    width: 1440,
+    height: 930,
+    minWidth: 800,
+    minHeight: 580,
+    backgroundColor: "#191f29",
+    frame: false,
+  });
+  if (process.platform !== "darwin") panel.removeMenu();
+  const contents = panel.webContents;
+  active_atlas = { project, panel, contents };
+  panel.once("closed", () => {
+    if (active_atlas?.panel === panel) active_atlas = null;
+  });
+  contents.on("will-prevent-unload", (event) => {
+    if (
+      dialog.showMessageBoxSync(panel, {
+        message: "Discard unsaved Atlas edits?",
+        buttons: ["Cancel", "Discard"],
+        cancelId: 0,
+      }) === 1
+    )
+      event.preventDefault();
+  });
+  try {
+    await panel.loadURL(url.href);
+  } catch (error) {
+    if (!panel.isDestroyed()) panel.destroy();
+    throw error;
+  }
+}
+
+async function atlas_request(atlas, action, input) {
+  if (action === "atlasMinimize") return atlas.panel.minimize();
+  if (action === "atlasMaximize") {
+    if (atlas.panel.isMaximized()) return atlas.panel.unmaximize();
+    return atlas.panel.maximize();
+  }
+  if (action === "atlasIndex") {
+    atlas.index ??= atlas_project(atlas.project);
+    return (await atlas.index).snapshot;
+  }
+  if (action === "atlasChanges" && atlas.index) return (await atlas.index).changes();
+  if (action === "atlasDiff" && atlas.index) return (await atlas.index).diff(input.file);
+  if (action === "atlasRevert" && atlas.index) {
+    return (await atlas.index).revert(input.file, input.version, async (added) => {
+      const { response } = await dialog.showMessageBox(atlas.panel, {
+        type: "warning",
+        message: added ? "Permanently delete this new file?" : "Revert this file to HEAD?",
+        detail: `${input.file}\n\nAll staged, unstaged and unsaved Atlas edits to this file will be lost. This cannot be undone.`,
+        buttons: ["Cancel", added ? "Delete file" : "Revert file"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return response === 1;
+    });
+  }
+  if (action === "atlasPreview" && atlas.index)
+    return (await atlas.index).preview(input.file, input.offset);
+  if (action === "atlasSave" && atlas.index)
+    return (await atlas.index).save(input.file, input.text);
+  throw new Error("Invalid Atlas request");
+}
+
 let sessions;
 
 function start_gateway() {
@@ -221,6 +299,7 @@ function start_gateway() {
     if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
       throw new Error("Invalid Hush caller");
     }
+    if (active_atlas?.contents === event.sender) return atlas_request(active_atlas, action, input);
     if (session_windows.has(event.sender)) {
       if (action === "readSession") {
         const viewer = session_windows.get(event.sender);
@@ -257,10 +336,11 @@ function start_gateway() {
       action === "build" ? projects?.find((item) => item.folder === input.folder) : projects?.[0];
     const project = entry?.selected || entry?.folder;
     if (
-      ["branches", "selectBranch", "projectFiles", "agent"].includes(action) &&
+      ["branches", "selectBranch", "projectFiles", "agent", "openAtlas"].includes(action) &&
       (!project || input.project !== project)
     )
       throw new Error("Select an available project first.");
+    if (action === "openAtlas") return open_atlas(project);
     if (action === "projectFiles") return project_files(project);
     if (action === "branches") {
       if (input.remote) return remote_branches(project);
