@@ -80,7 +80,9 @@ export function mount_hush() {
     query = "",
     model = localStorage.getItem("hush.model") || "",
     spend = null,
-    attachment = null;
+    attachments = [],
+    attachment_page = 0,
+    loading_attachments = 0;
   function build_model() {
     if (!api?.build || status !== "ready") return;
     const connected = (id) =>
@@ -290,7 +292,8 @@ export function mount_hush() {
   }
   function reset() {
     clear_session();
-    clear_attachment();
+    close_attachments(attachments);
+    attachments = [];
     error = "";
     set_value("prompt", "");
     open();
@@ -393,11 +396,11 @@ export function mount_hush() {
   async function pick_file() {
     try {
       if (api) {
-        const file = await api.openAttachment();
-        if (file) await attach(new File([file.bytes], file.name, { type: file.type }));
+        const files = await api.openAttachment();
+        await attach(files.map((file) => new File([file.bytes], file.name, { type: file.type })));
       } else if (window.showOpenFilePicker) {
-        const [handle] = await window.showOpenFilePicker();
-        await attach(await handle.getFile());
+        const handles = await window.showOpenFilePicker({ multiple: true });
+        await attach(await Promise.all(handles.map((handle) => handle.getFile())));
       } else {
         notice = "Drop or paste a file to attach it.";
         redraw();
@@ -406,40 +409,49 @@ export function mount_hush() {
       if (reason.name !== "AbortError") report(reason);
     }
   }
-  function clear_attachment() {
-    attachment?.image?.close();
-    attachment = null;
+  function close_attachments(items) {
+    for (const item of items) item.image?.close();
   }
-  async function attach(file) {
-    if (!file || menu) return;
-    if (file.size > 5 * 1024 * 1024) {
-      notice = "Choose a file smaller than 5 MB.";
-      redraw();
-      return;
-    }
+  async function attach(files) {
+    if (!files.length || menu || choosing_project) return;
+    const draft = attachments;
+    const batch = [];
+    loading_attachments++;
     try {
-      const item = { name: file.name };
-      if (["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-        const reader = new FileReader();
-        item.url = await new Promise((resolve, reject) => {
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
-        item.image = await createImageBitmap(file, { resizeWidth: 62, resizeHeight: 40 });
-      } else {
-        item.text = await file.text();
-        if (item.text.includes("\0"))
-          throw new Error("Choose a text file or a PNG, JPEG or WebP image.");
+      for (const file of files) batch.push(await read_attachment(file));
+      if (draft !== attachments) {
+        close_attachments(batch);
+        return;
       }
-      clear_attachment();
-      attachment = item;
-      notice = "";
-      error = "";
-      focus("prompt");
+      attachments.push(...batch);
+      attachment_page = Infinity;
+      notice = error = "";
+      if (!menu) focus("prompt");
     } catch (reason) {
-      report(reason);
+      close_attachments(batch);
+      if (draft === attachments) report(reason);
+    } finally {
+      loading_attachments--;
+      redraw();
     }
+  }
+  async function read_attachment(file) {
+    if (file.size > 5 * 1024 * 1024) throw new Error(`${file.name} exceeds 5 MB.`);
+    const item = { name: file.name };
+    if (["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      const reader = new FileReader();
+      item.url = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      item.image = await createImageBitmap(file, { resizeWidth: 62, resizeHeight: 40 });
+    } else {
+      item.text = await file.text();
+      if (item.text.includes("\0"))
+        throw new Error("Choose a text file or a PNG, JPEG or WebP image.");
+    }
+    return item;
   }
   async function save_provider() {
     if (saving) return;
@@ -618,6 +630,11 @@ export function mount_hush() {
 
   async function run(action = null) {
     if ((menu && menu !== "details") || choosing_project) return;
+    if (loading_attachments) {
+      notice = "Wait for attachments to finish loading.";
+      redraw();
+      return;
+    }
     const details = action?.ask ? controls.details.value.trim() : "";
     if (action?.ask && !details) {
       notice = "Enter additional info first.";
@@ -645,7 +662,7 @@ export function mount_hush() {
     }
     if (action) {
       if (action.project && action.project !== workspace.folder) {
-        if (prompt().value || attachment) {
+        if (prompt().value || attachments.length) {
           notice = "Clear your draft before switching projects.";
           redraw();
           return;
@@ -664,16 +681,14 @@ export function mount_hush() {
       clear_session();
       open();
     }
-    const content = action
-      ? text
-      : attachment?.url
-        ? [
-            { type: "text", text },
-            { type: "image_url", image_url: { url: attachment.url } },
-          ]
-        : attachment
-          ? `${text}\n\n${attachment.name}:\n${attachment.text}`
-          : text;
+    const submitted_attachments = action ? [] : attachments;
+    let content = text;
+    const images = [];
+    for (const item of submitted_attachments) {
+      if (item.url) images.push({ type: "image_url", image_url: { url: item.url } });
+      else content += `\n\n${item.name}:\n${item.text}`;
+    }
+    if (images.length) content = [{ type: "text", text: content }, ...images];
     const project = workspace.path;
     const previous = session;
     const system = action?.prompt || previous?.system;
@@ -708,12 +723,11 @@ export function mount_hush() {
     session_scroll.offset = 0;
     clear_session();
     const revision = composer_revision;
-    const submitted_attachment = action ? null : attachment;
     api.sessionStatus("running");
     error = notice = "";
     if (!action) {
       set_value("prompt", "");
-      attachment = null;
+      attachments = [];
     }
     redraw();
     const request = {
@@ -725,14 +739,14 @@ export function mount_hush() {
       messages,
       summary: task.transient ? undefined : { text, previous: previous?.turns.at(-1)?.summary },
     };
-    return execute_turn(task, request, { action, previous, revision, submitted_attachment });
+    return execute_turn(task, request, { action, previous, revision, submitted_attachments });
   }
 
   async function execute_turn(task, request, draft = {}) {
     const { entry, project } = task;
     const turn = entry.turns.at(-1);
     const { text, steps } = turn;
-    const { action, previous, revision, submitted_attachment } = draft;
+    const { action, previous, revision, submitted_attachments = [] } = draft;
     let completed = false;
     try {
       const result = !request
@@ -769,10 +783,11 @@ export function mount_hush() {
             !action &&
             revision === composer_revision &&
             !prompt().value &&
-            !attachment &&
+            !attachments.length &&
+            !loading_attachments &&
             !choosing_project
           ) {
-            attachment = submitted_attachment;
+            attachments = submitted_attachments;
             session = previous;
             set_value("prompt", text);
           }
@@ -781,7 +796,7 @@ export function mount_hush() {
         } else if (!stopped) console.warn("Session failed:", reason);
       }
     } finally {
-      if (submitted_attachment !== attachment) submitted_attachment?.image?.close();
+      if (submitted_attachments !== attachments) close_attachments(submitted_attachments);
       runs.delete(entry.id);
       update_rows();
       api.sessionStatus(runs.size ? "running" : completed ? "ready" : "idle");
@@ -1107,29 +1122,38 @@ export function mount_hush() {
     icon(symbol, w - 31, h - 28, 15, color, 2.3);
     label(title, w - 92, h - 28, 13, color, 650, 48, false, "center");
   }
-  function compose(w, h) {
-    field(
-      "prompt",
-      session ? "Ask a follow-up…" : "What would you like to do?",
-      25,
-      61,
-      w - 50,
-      h - 122 - (attachment || notice || error ? 36 : 0),
-      15,
-      "multiline",
-      choosing_project,
-      files.change
-    );
-    if (attachment && !error && !notice) {
-      const chip = Math.min(w - 50, 210, attachment.name.length * 8 + (attachment.image ? 76 : 44));
+  function draw_attachments(w, h) {
+    const count = attachments.length;
+    const available = w - 50;
+    const paged = count * 136 > available;
+    const width = available - (paged ? 100 : 0);
+    const per_page = paged ? Math.max(1, Math.floor(width / 136)) : count;
+    const pages = Math.ceil(count / per_page);
+    attachment_page = Math.min(attachment_page, pages - 1);
+    const start = attachment_page * per_page;
+    const chip = Math.min(210, (width + 6) / per_page - 6);
+    if (pages > 1) {
+      if (attachment_page > 0) {
+        button("Previous attachments", w - 125, h - 94, 30, 30, () => attachment_page--);
+        icon("back", w - 110, h - 79, 14);
+      }
+      label(`${attachment_page + 1}/${pages}`, w - 75, h - 79, 12, muted, 450, 40, false, "center");
+      if (attachment_page + 1 < pages) {
+        button("Next attachments", w - 55, h - 94, 30, 30, () => attachment_page++);
+        icon("next", w - 40, h - 79, 14);
+      }
+    }
+    for (let i = start; i < Math.min(count, start + per_page); i++) {
+      const attachment = attachments[i];
+      const x = 25 + (i - start) * (chip + 6);
       button(
-        "Remove attachment",
-        25,
+        `Remove ${attachment.name}`,
+        x,
         h - 94,
         chip,
         30,
         () => {
-          clear_attachment();
+          close_attachments(attachments.splice(i, 1));
           focus("prompt");
         },
         surface,
@@ -1140,16 +1164,31 @@ export function mount_hush() {
         decorate((ctx) => {
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(30, h - 89, 31, 20, 4);
+          ctx.roundRect(x + 5, h - 89, 31, 20, 4);
           ctx.clip();
-          ctx.drawImage(attachment.image, 30, h - 89, 31, 20);
+          ctx.drawImage(attachment.image, x + 5, h - 89, 31, 20);
           ctx.restore();
         });
       }
       const offset = attachment.image ? 43 : 9;
-      label(attachment.name, 25 + offset, h - 79, 13, white, 450, chip - offset - 26);
-      icon("close", 25 + chip - 14, h - 79, 14, muted);
+      label(attachment.name, x + offset, h - 79, 13, white, 450, chip - offset - 26);
+      icon("close", x + chip - 14, h - 79, 14, muted);
     }
+  }
+  function compose(w, h) {
+    field(
+      "prompt",
+      session ? "Ask a follow-up…" : "What would you like to do?",
+      25,
+      61,
+      w - 50,
+      h - 122 - (attachments.length || notice || error ? 36 : 0),
+      15,
+      "multiline",
+      choosing_project,
+      files.change
+    );
+    if (attachments.length && !error && !notice) draw_attachments(w, h);
     if (choosing_project) return;
     button("Attach file", 12, h - 45, 34, 34, pick_file, surface, line, 9);
     icon("attach", 30, h - 28, 17, white);
@@ -1844,12 +1883,12 @@ export function mount_hush() {
   window.addEventListener("dragover", (event) => event.preventDefault());
   window.addEventListener("drop", (event) => {
     event.preventDefault();
-    attach(event.dataTransfer.files[0]);
+    attach(Array.from(event.dataTransfer.files));
   });
   window.addEventListener("paste", (event) => {
     if (event.clipboardData.files.length) {
       event.preventDefault();
-      attach(event.clipboardData.files[0]);
+      attach(Array.from(event.clipboardData.files));
     }
   });
   return { redraw, ready, prompt };
