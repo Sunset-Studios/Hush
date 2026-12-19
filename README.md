@@ -95,6 +95,13 @@ row to follow progress or **Stop** just that session. Use separate worktrees
 for concurrent edits to the same files. Hush won't switch branches in place
 or remove a worktree while an agent is using that checkout.
 
+After **Quit**, a force quit, or a crash, relaunch Hush to resume running
+sessions automatically, even with the panel closed. **Stop** cancels a session
+permanently. While a turn is pending, Hush stores its request, attachments and
+tool results locally. It retries unfinished model requests, which may incur
+another charge. If a tool was interrupted, its changes may remain; Hush asks
+the agent to check the current state rather than replaying the tool.
+
 New sessions use the current checkout. Click the branch in the header to switch
 to a local or remote branch, or choose **+ New branch** to create and switch to
 a branch from the current commit. If a branch is already checked out elsewhere,
@@ -143,7 +150,7 @@ uses the saved summary.
 
 Hush keeps the last 30 sessions per working folder.
 Prompts, summaries, replies and tool labels (including command text) are saved locally;
-raw tool results and attachments aren't restored. Choose **New chat** beside
+raw tool results and attachments aren't kept in completed history. Choose **New chat** beside
 **Sessions** to start fresh.
 
 Click the chart icon beside **Settings** or open **Settings → Model usage**

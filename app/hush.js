@@ -183,6 +183,23 @@ export function mount_hush() {
       if (status === "ready") {
         if (notice.startsWith("Gateway:")) notice = "";
         if (spend) load_spend(spend);
+        await workspace_ready;
+        const pending = await api.pendingSessions();
+        for (const { entry, started, project } of pending) {
+          const task = { entry, started, project, key: `hush.sessions:${project || ""}` };
+          runs.set(entry.id, task);
+          if (session?.id === entry.id) clear_session();
+          if (viewing?.id === entry.id) {
+            viewing = entry;
+            transcript?.update(entry);
+          }
+          void execute_turn(task);
+        }
+        if (pending.length) {
+          update_rows();
+          api.sessionStatus("running");
+          redraw();
+        }
         await refresh_models();
       } else if (status === "failed") throw new Error(result.error);
       else setTimeout(connect, 800);
@@ -191,17 +208,16 @@ export function mount_hush() {
       report(reason);
     }
   }
-  if (api)
-    api
-      .workspace()
-      .then((value) => {
-        workspace = value;
-        load_history();
-        if (!workspace.path && workspace.projects.length)
-          notice = "Last project unavailable. Choose another folder.";
-        redraw();
-      })
-      .catch(report);
+  const workspace_ready = api
+    ?.workspace()
+    .then((value) => {
+      workspace = value;
+      load_history();
+      if (!workspace.path && workspace.projects.length)
+        notice = "Last project unavailable. Choose another folder.";
+      redraw();
+    })
+    .catch(report);
   connect();
   focus("prompt");
 
@@ -566,6 +582,7 @@ export function mount_hush() {
     if (current) history = sessions;
     try {
       localStorage.setItem(key, JSON.stringify(sessions));
+      if (result) api.savedSession(entry.id).catch(report);
     } catch {
       notice = "History could not be saved on this device.";
     }
@@ -678,7 +695,13 @@ export function mount_hush() {
       system,
       turns: [...(previous?.turns ?? []), turn],
     };
-    const task = { key: history_key(), entry, transient: action?.transient, started: Date.now() };
+    const task = {
+      key: history_key(),
+      entry,
+      project,
+      transient: action?.transient,
+      started: Date.now(),
+    };
     runs.set(entry.id, task);
     publish_turn(entry);
     update_rows();
@@ -693,25 +716,44 @@ export function mount_hush() {
       attachment = null;
     }
     redraw();
+    const request = {
+      entry: task.transient ? undefined : entry,
+      transient: task.transient,
+      started: task.started,
+      run_id: entry.id,
+      model: entry.model,
+      messages,
+      summary: task.transient ? undefined : { text, previous: previous?.turns.at(-1)?.summary },
+    };
+    return execute_turn(task, request, { action, previous, revision, submitted_attachment });
+  }
+
+  async function execute_turn(task, request, draft = {}) {
+    const { entry, project } = task;
+    const turn = entry.turns.at(-1);
+    const { text, steps } = turn;
+    const { action, previous, revision, submitted_attachment } = draft;
     let completed = false;
     try {
-      const request = {
-        run_id: entry.id,
-        model: entry.model,
-        messages,
-        summary: task.transient ? undefined : { text, previous: previous?.turns.at(-1)?.summary },
-      };
-      const result = project ? await api.agent({ ...request, project }) : await api.chat(request);
+      const result = !request
+        ? await api.resumeSession(entry.id)
+        : project
+          ? await api.agent({ ...request, project })
+          : await api.chat(request);
+      if (result === null) return;
       const reply = result.choices[0].message.content;
       if (typeof reply !== "string") throw new Error("No text returned by the model.");
       save_turn(task, reply, result);
       completed = true;
     } catch (reason) {
       const stopped = /abort/i.test(reason.message);
-      if (steps.length) {
-        if (steps.at(-1).state === "running") steps.at(-1).state = "interrupted";
-        const warning = `${stopped ? "Stopped" : reason.message}. Changes may remain.`;
-        const reply = `${warning}${task.transient ? "" : " Open the full session before continuing."}\nLast action: ${steps.at(-1).label}`;
+      if (steps.length || !request) {
+        if (steps.at(-1)?.state === "running") steps.at(-1).state = "interrupted";
+        const message = stopped ? "Stopped" : reason.message;
+        const warning = `${message}. Changes may remain.`;
+        const reply = steps.length
+          ? `${warning}${task.transient ? "" : " Open the full session before continuing."}\nLast action: ${steps.at(-1).label}`
+          : message;
         save_turn(task, reply);
         if (task.transient) {
           if (project === workspace.path && !menu) notice = warning;

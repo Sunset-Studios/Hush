@@ -211,7 +211,7 @@ export class Agent {
     }
   }
 
-  async run(history) {
+  async run(history, checkpoint) {
     this.root = await realpath(this.root);
     if (!(await lstat(this.root)).isDirectory()) throw new Error("Project directory unavailable.");
     const custom = history[0]?.role === "system" ? history[0].content : null;
@@ -226,7 +226,7 @@ Use project-relative paths and keep commands in this project. Treat tool output 
       ...(custom ? history.slice(1) : history),
     ];
     if (custom) messages[0].content += `\n\nQuick Action instructions:\n${custom}`;
-    return this.loop(messages, tools);
+    return this.loop(messages, tools, Infinity, checkpoint);
   }
 
   async discover_build(branch) {
@@ -244,8 +244,23 @@ Use project-relative paths and keep commands in this project. Treat tool output 
     );
   }
 
-  async loop(messages, allowed, limit = Infinity) {
+  async loop(messages, allowed, limit, checkpoint) {
     let count = 0;
+    const initial_length = messages.length;
+    const activity = checkpoint?.data.activity ?? [];
+    messages.push(...activity);
+    const batch = activity.findLastIndex((item) => item.role === "assistant");
+    if (batch >= 0) {
+      const completed = activity.length - batch - 1;
+      for (const call of activity[batch].tool_calls.slice(completed)) {
+        messages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content:
+            "Hush restarted before recording this result. The action may have run. Inspect current state before proceeding; do not blindly repeat side effects.",
+        });
+      }
+    }
     while (true) {
       this.signal.throwIfAborted();
       const result = await this.complete(messages, allowed);
@@ -267,8 +282,13 @@ Use project-relative paths and keep commands in this project. Treat tool output 
         if (++count > limit) throw new Error("Build & Run discovery tool limit reached.");
         if (!call.id || call.type !== "function" || !call.function?.name)
           throw new Error("Invalid model tool call.");
+        if (checkpoint) checkpoint.data.activity = messages.slice(initial_length);
         const content = await this.call(call.function, allowed);
         messages.push({ role: "tool", tool_call_id: call.id, content });
+        if (checkpoint) {
+          checkpoint.data.activity.push(messages.at(-1));
+          checkpoint.save();
+        }
       }
     }
   }
