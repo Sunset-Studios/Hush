@@ -38,6 +38,10 @@ Expand neighbors with **+** and save with **Ctrl/Cmd S**. Reopen Atlas to pick u
 
 Function and import links are static estimates for JavaScript and TypeScript.
 
+Click the **terminal icon** or press **Ctrl + backtick** to toggle a shell below the workspace.
+Use **+** or **Ctrl + Shift + backtick** for another tab in the same checkout. Drag the top
+edge to resize. Hiding the drawer keeps shells running; closing a tab or Atlas ends them.
+
 ## Connect a provider
 
 Open **Auto → Add provider** and choose a provider.

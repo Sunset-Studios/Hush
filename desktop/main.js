@@ -16,6 +16,7 @@ import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
 import { start_tray } from "./tray.js";
 import { create_app_window } from "./window.js";
 import { GatewaySessions } from "./gateway_sessions.js";
+import { atlas_terminals } from "./gateway_terminal.js";
 import { atlas_project } from "./gateway_atlas.js";
 import { Gateway } from "./gateway.js";
 
@@ -231,7 +232,15 @@ async function open_atlas(project) {
   });
   if (process.platform !== "darwin") panel.removeMenu();
   const contents = panel.webContents;
-  active_atlas = { project, panel, contents };
+  const terminals = atlas_terminals(project, (event) => {
+    if (!contents.isDestroyed()) contents.send("hush:terminal", event);
+  });
+  contents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame && !event.isSameDocument) terminals.dispose();
+  });
+  contents.on("render-process-gone", terminals.dispose);
+  contents.once("destroyed", terminals.dispose);
+  active_atlas = { project, panel, contents, terminals };
   panel.once("closed", () => {
     if (active_atlas?.panel === panel) active_atlas = null;
   });
@@ -254,6 +263,7 @@ async function open_atlas(project) {
 }
 
 async function atlas_request(atlas, action, input) {
+  if (action === "atlasTerminal") return atlas.terminals.request(input);
   if (action === "atlasMinimize") return atlas.panel.minimize();
   if (action === "atlasMaximize") {
     if (atlas.panel.isMaximized()) return atlas.panel.unmaximize();
