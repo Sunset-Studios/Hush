@@ -105,9 +105,17 @@ async function select_project(folder, selected) {
 }
 
 async function open_attachment(parent) {
-  const result = await dialog.showOpenDialog(parent, { properties: ["openFile"] });
-  if (result.canceled) return null;
-  const filename = result.filePaths[0];
+  const result = await dialog.showOpenDialog(parent, {
+    properties: ["openFile", "multiSelections"],
+  });
+  const files = [];
+  if (!result.canceled) {
+    for (const filename of result.filePaths) files.push(await read_attachment(filename));
+  }
+  return files;
+}
+
+async function read_attachment(filename) {
   const file = await open(filename, "r");
   try {
     const stat = await file.stat();
