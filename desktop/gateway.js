@@ -498,7 +498,7 @@ export class Gateway {
     }
   }
 
-  async invoke(action, input, on_event, project) {
+  async invoke(action, input, on_event, project, checkpoint) {
     if (action === "status") return { state: this.state, error: this.error };
     if (this.state !== "ready") throw new Error(`Hush gateway: ${this.state}`);
     switch (action) {
@@ -561,10 +561,13 @@ export class Gateway {
               signal
             );
           let result;
-          if (action === "agent") {
+          const saved_reply = checkpoint?.data.entry.turns.at(-1).reply;
+          if (typeof saved_reply === "string") {
+            result = { choices: [{ message: { content: saved_reply } }] };
+          } else if (action === "agent") {
             if (!project || input.project !== project) throw new Error("Select a project first.");
             const agent = new Agent(project, complete, on_event, signal);
-            result = await agent.run(input.messages);
+            result = await agent.run(input.messages, checkpoint);
           } else {
             result = await complete(input.messages);
           }

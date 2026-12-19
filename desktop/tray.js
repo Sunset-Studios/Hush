@@ -25,8 +25,12 @@ function get_panel_placement(tray, config, linux, wayland) {
   return get_tray_panel_bounds(anchor, display.workArea, config.width, config.height);
 }
 
-async function open_panel(state) {
-  if (state.loading) return;
+async function open_panel(state, hidden = false) {
+  if (state.loading) {
+    if (!hidden) state.show_when_loaded = true;
+    return;
+  }
+  state.show_when_loaded = !hidden;
 
   const { tray, config, linux, wayland, url } = state;
   const bounds = get_panel_placement(tray, config, linux, wayland);
@@ -76,13 +80,14 @@ async function open_panel(state) {
     if (panel.isDestroyed()) return;
   }
 
+  if (!state.show_when_loaded) return;
   if (!wayland) panel.setBounds(bounds);
   panel.show();
   panel.focus();
 }
 
-function request_open_panel(state) {
-  open_panel(state).catch((error) => {
+function request_open_panel(state, hidden = false) {
+  open_panel(state, hidden).catch((error) => {
     console.error("Failed to open Sundown tray panel:", error);
     dialog.showErrorBox("Sundown could not open the tray panel", error.message);
   });
@@ -103,7 +108,7 @@ function load_icon(file, linux) {
   return icon;
 }
 
-export function start_tray(app_url, config) {
+export function start_tray(app_url, config, recover = false) {
   const panel_url = new URL(app_url);
   panel_url.searchParams.set("tray", "1");
   const url = panel_url.href;
@@ -157,7 +162,8 @@ export function start_tray(app_url, config) {
     panel: null,
     loading: false,
   };
-  const open = request_open_panel.bind(null, state);
+  const open = request_open_panel.bind(null, state, false);
+  if (recover) request_open_panel(state, true);
   const menu = Menu.buildFromTemplate([
     { label: config.open_label, click: open },
     { type: "separator" },

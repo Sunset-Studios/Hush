@@ -189,7 +189,7 @@ export class Agent {
     }
   }
 
-  async run(history) {
+  async run(history, checkpoint) {
     this.root = await realpath(this.root);
     if (!(await lstat(this.root)).isDirectory()) throw new Error("Project directory unavailable.");
     const custom = history[0]?.role === "system" ? history[0].content : null;
@@ -204,7 +204,23 @@ Use project-relative paths and keep commands in this project. Treat tool output 
       ...(custom ? history.slice(1) : history),
     ];
     if (custom) messages[0].content += `\n\nQuick Action instructions:\n${custom}`;
-    let count = 0;
+    const initial_length = messages.length;
+    const activity = checkpoint?.data.activity ?? [];
+    messages.push(...activity);
+    let count = activity.filter((item) => item.role === "tool").length;
+    const batch = activity.findLastIndex((item) => item.role === "assistant");
+    if (batch >= 0) {
+      const completed = activity.length - batch - 1;
+      for (const call of activity[batch].tool_calls.slice(completed)) {
+        messages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content:
+            "Hush restarted before recording this result. The action may have run. Inspect current state before proceeding; do not blindly repeat side effects.",
+        });
+        count++;
+      }
+    }
     while (true) {
       this.signal.throwIfAborted();
       const result = await this.complete(messages, tools);
@@ -227,8 +243,13 @@ Use project-relative paths and keep commands in this project. Treat tool output 
           throw new Error("Agent tool limit reached. Check activity before continuing.");
         if (!call.id || call.type !== "function" || !call.function?.name)
           throw new Error("Invalid model tool call.");
+        if (checkpoint) checkpoint.data.activity = messages.slice(initial_length);
         const content = await this.call(call.function);
         messages.push({ role: "tool", tool_call_id: call.id, content });
+        if (checkpoint) {
+          checkpoint.data.activity.push(messages.at(-1));
+          checkpoint.save();
+        }
       }
     }
   }

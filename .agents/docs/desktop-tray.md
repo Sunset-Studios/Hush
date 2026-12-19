@@ -7,7 +7,7 @@ test window, regardless of tray settings.
 
 ## Panel behavior
 
-- No renderer starts until the panel is opened. On macOS the tray app does not
+- The panel loads on first open, or hidden at startup when sessions need recovery. On macOS the tray app does not
   keep a Dock icon; on Windows the panel does not get a taskbar button.
 - On macOS and Windows, clicking the icon opens the panel near it, within that
   display's usable area. Right-click the icon for the native menu.
@@ -101,7 +101,7 @@ switching projects or archiving a session is safe. Untitled sessions display
 the original prompt. The gateway uses the prior summary,
 prompt text and final reply to update the summary without tools. The summary
 prompt and output stay outside the conversation history. Every new
-or resumed project turn uses `hush:gateway`
+or follow-up project turn uses `hush:gateway`
 with action `agent`; the main process checks the project against the current
 selection. `desktop/gateway_agent.js` owns the tool loop and reports activity
 through `hush:activity`. File tools use project-relative paths. The command
@@ -110,7 +110,21 @@ The composer resets at launch. The panel tracks live turns by session ID and
 history key. The gateway scopes run IDs to the sending panel; activity and Stop
 are per session. The tray stays running until the last request finishes.
 Hiding the panel keeps work running; renderer navigation or destruction cancels
-that panel's runs and gateway shutdown cancels all runs.
+the current requests, as does gateway shutdown. Neither clears recovery data.
+
+`desktop/gateway_sessions.js` writes one atomic checkpoint per active turn in
+`pending` (`pending-dev` for the development origin) under Electron user data.
+The panel requests pending sessions once the gateway and workspace are ready.
+`resumeSession` accepts only an ID; the main process uses the saved model,
+messages and original project, validating registered worktrees without changing
+the current selection. Agent tool calls and results are checkpointed around
+execution. Missing results are reported to the model as uncertain; never
+replay a saved command directly. A saved reply skips straight to summarization.
+Stop and terminal errors remove the checkpoint; successful turns are cleared
+when the panel acknowledges history storage with `savedSession`.
+Test both tray Quit and a forced process exit mid-turn. Relaunch without
+opening the panel and verify the clock, then check the original history for
+a single completed turn. A manually stopped session must not restart.
 Verify overlapping actions and prompts across two checkouts, stop one from its
 live transcript, and confirm replies land in the original histories without
 replacing a new draft or another open transcript.

@@ -15,6 +15,7 @@ import { serve_asset } from "./protocol.js";
 import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
 import { start_tray } from "./tray.js";
 import { create_app_window } from "./window.js";
+import { GatewaySessions } from "./gateway_sessions.js";
 import { Gateway } from "./gateway.js";
 
 const development = !app.isPackaged && process.argv.includes("--development");
@@ -198,8 +199,14 @@ async function open_session(owner, snapshot) {
   }
 }
 
+let sessions;
+
 function start_gateway() {
   gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
+  sessions = new GatewaySessions(
+    gateway,
+    path.join(app.getPath("userData"), development ? "pending-dev" : "pending")
+  );
   let switching_project = false;
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;
@@ -260,6 +267,7 @@ function start_gateway() {
       switching_project = true;
       try {
         if (action === "selectBranch") {
+          if (sessions.restoring()) throw new Error("Wait for pending sessions to restart.");
           let warning = "";
           const selected = await select_branch(
             project,
@@ -286,30 +294,17 @@ function start_gateway() {
         switching_project = false;
       }
     }
-    if (action === "stop" && input !== undefined)
-      return gateway.invoke("stop", `${event.sender.id}:${input}`);
-    if (action === "agent" || action === "chat") {
-      const id = input.run_id;
-      if (typeof id !== "string" || !id) throw new Error("Missing session ID.");
-      input.run_id = `${event.sender.id}:${id}`;
-      const cancel = () => gateway.runs.get(input.run_id)?.controller.abort();
-      event.sender.once("destroyed", cancel);
-      event.sender.once("did-start-navigation", cancel);
-      try {
-        return await gateway.invoke(
-          action,
-          input,
-          (progress) => {
-            if (!event.sender.isDestroyed())
-              event.sender.send("hush:activity", { ...progress, id });
-          },
-          project
-        );
-      } finally {
-        event.sender.off("destroyed", cancel);
-        event.sender.off("did-start-navigation", cancel);
-      }
+    if (action === "pendingSessions") return sessions.pending();
+    if (action === "savedSession") {
+      event.sender.session.flushStorageData();
+      return sessions.finish(event.sender, input);
     }
+    if (action === "stop" && input !== undefined) {
+      sessions.finish(event.sender, input);
+      return gateway.invoke("stop", `${event.sender.id}:${input}`);
+    }
+    if (["agent", "chat", "resumeSession"].includes(action))
+      return sessions.run(event.sender, action, input, projects);
     if (action === "openAttachment")
       return open_attachment(BrowserWindow.fromWebContents(event.sender));
     if (action === "openRouterKeys")
@@ -397,7 +392,7 @@ app
     }
 
     if (tray_mode) {
-      start_tray(app_url, tray_config);
+      start_tray(app_url, tray_config, sessions.records.size > 0);
       return;
     }
 

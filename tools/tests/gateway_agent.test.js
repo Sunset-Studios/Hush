@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import { render_transcript } from "../../app/session_markdown.js";
 import { transcript_entries } from "../../app/transcript.js";
+import { EventEmitter } from "node:events";
+import { GatewaySessions } from "../../desktop/gateway_sessions.js";
 import { Gateway } from "../../desktop/gateway.js";
 
 async function setup(t) {
@@ -361,4 +363,143 @@ test("parallel sessions isolate cancellation, replies and cleanup", async (t) =>
   requests.get("two").resolve(done);
   assert.equal(await second, done);
   assert.equal(gateway.runs.size, 0);
+});
+
+function session_request(input) {
+  const id = crypto.randomUUID();
+  return {
+    ...input,
+    run_id: id,
+    started: Date.now(),
+    summary: { text: "Work here" },
+    entry: { id, model: input.model, turns: [{ text: "Work here", steps: [], running: true }] },
+  };
+}
+
+function panel() {
+  return Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false, send() {} });
+}
+
+function wait_for_abort(url, request, key, timeout, signal) {
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+test("quit preserves running chats, not stopped chats, and recovery reuses the original request", async (t) => {
+  const { gateway, project } = await setup(t);
+  const directory = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, directory);
+  const sender = panel();
+  const input = session_request({
+    model: "original",
+    messages: [
+      { role: "system", content: "Action" },
+      {
+        role: "user",
+        content: [{ type: "image_url", image_url: { url: "data:image/png;base64,abc" } }],
+      },
+    ],
+  });
+  const other = session_request({ model: "other", messages: [] });
+  gateway.request = wait_for_abort;
+  const running = sessions.run(sender, "chat", input);
+  const stopped = sessions.run(sender, "chat", other);
+  sessions.finish(sender, other.run_id);
+  await gateway.invoke("stop", `1:${other.run_id}`);
+  await assert.rejects(stopped, /abort/i);
+  await gateway.stop();
+  assert.equal(await running, null);
+  const next = new Gateway(project);
+  next.state = "ready";
+  const restored = new GatewaySessions(next, directory);
+  assert.deepEqual(restored.pending(), [
+    { entry: input.entry, started: input.started, project: null },
+  ]);
+  const requests = [];
+  next.request = async (url, body) => {
+    requests.push(body);
+    return done;
+  };
+  await restored.run(sender, "resumeSession", input.run_id);
+  assert.equal(requests[0].model, input.model);
+  assert.deepEqual(requests[0].messages, input.messages);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(restored.pending(), []);
+  const before_ack = new GatewaySessions(next, directory);
+  const completed = await before_ack.run(sender, "resumeSession", input.run_id);
+  assert.equal(completed.summary, "Done");
+  assert.equal(requests.length, 2);
+  before_ack.finish(sender, input.run_id);
+  assert.deepEqual(new GatewaySessions(next, directory).pending(), []);
+});
+
+test("reload during a tool batch preserves results, flags unknown actions and resumes in the original checkout", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const directory = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, directory);
+  const sender = panel();
+  const request = session_request(input);
+  let snapshot;
+  sender.send = (channel, event) => {
+    if (event.state === "running" && event.label.includes("second.txt"))
+      snapshot = new GatewaySessions(gateway, directory);
+  };
+  let turn = 0;
+  gateway.request = async () =>
+    turn++
+      ? done
+      : calls(
+          ["write_file", { path: "first.txt", content: "first" }],
+          ["write_file", { path: "second.txt", content: "second" }]
+        );
+  await sessions.run(sender, "agent", request, [{ folder: project }]);
+  const [restored] = snapshot.pending();
+  assert.equal(restored.project, project);
+  assert.deepEqual(
+    restored.entry.turns[0].steps.map((step) => step.state),
+    ["done", "interrupted"]
+  );
+  await writeFile(path.join(project, "second.txt"), "changed");
+  const requests = [];
+  gateway.request = async (url, body) => {
+    requests.push(body);
+    return done;
+  };
+  await snapshot.run(sender, "resumeSession", request.run_id, [
+    { folder: directory },
+    { folder: project },
+  ]);
+  assert.equal(requests[0].messages.at(-2).content, "File written.");
+  assert.match(requests[0].messages.at(-1).content, /may have run/);
+  assert.equal(await readFile(path.join(project, "second.txt"), "utf8"), "changed");
+});
+
+test("restart during summarization never resends the answered prompt", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const directory = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, directory);
+  const sender = panel();
+  const request = session_request(input);
+  let turn = 0;
+  gateway.request = async () => {
+    if (turn++) {
+      await gateway.stop();
+      throw new Error("quit");
+    }
+    return done;
+  };
+  assert.equal(await sessions.run(sender, "agent", request, [{ folder: project }]), null);
+  const next = new Gateway(project);
+  next.state = "ready";
+  const restored = new GatewaySessions(next, directory);
+  const requests = [];
+  next.request = async (url, body) => {
+    requests.push(body);
+    return done;
+  };
+  const result = await restored.run(sender, "resumeSession", request.run_id, [{ folder: project }]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].tools, undefined);
+  assert.equal(result.choices[0].message.content, "Done");
 });
