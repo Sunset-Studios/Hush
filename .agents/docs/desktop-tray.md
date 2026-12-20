@@ -50,6 +50,11 @@ that already holds it. **+ New branch** creates and switches in place.
 Only **+ New worktree** runs `git worktree add`, creating a sibling of the
 primary checkout from the active HEAD. For example, `project-quiet-fox`
 uses branch `hush/wt-quiet-fox`.
+The pull icon fast-forwards a local branch without changing selection. New
+worktrees record their source in `branch.<name>.hushBase` and pull its upstream
+into the worktree. Older managed worktrees without an upstream use the primary
+checkout's branch. Untracked branches use the same name on `origin` or the sole
+remote. Busy checkouts and divergent histories block updates.
 Linked worktree rows use a layers icon and a **Worktree** label. Their trash
 icon confirms removal by checkout path and branch with `git worktree remove`
 (never forced). Return to `folder` only for active removal. After removal,

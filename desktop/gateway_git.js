@@ -276,9 +276,43 @@ async function check_project_folder(project, base) {
   return prefix;
 }
 
+async function pull_source(project, branch, tree, trees) {
+  const base =
+    tree && !tree.primary
+      ? await git(project, [
+          "config",
+          "--local",
+          "--default",
+          "",
+          "--get",
+          `branch.${branch}.hushBase`,
+        ])
+      : "";
+  const source = base || branch;
+  await git(project, ["check-ref-format", `refs/heads/${source}`]);
+  const upstream = await git(project, [
+    "for-each-ref",
+    "--format=%(upstream:remotename)%09%(upstream:remoteref)",
+    `refs/heads/${source}`,
+  ]);
+  const [remote, ref] = upstream.split("\t");
+  if (!remote && !base && tree?.managed) {
+    const primary = trees.find((item) => item.primary)?.branch;
+    if (!primary) throw new Error("No base branch available for this worktree.");
+    return pull_source(project, primary);
+  }
+  if (remote && !ref?.startsWith("refs/heads/")) throw new Error("Unsupported upstream ref.");
+  const names = await remotes(project);
+  const origin =
+    remote || (names.includes("origin") ? "origin" : names.length === 1 ? names[0] : null);
+  if (!origin || !names.includes(origin))
+    throw new Error(`Configure a remote upstream for ${source}.`);
+  return { remote: origin, branch: ref ? ref.slice("refs/heads/".length) : source };
+}
+
 export async function select_branch(
   project,
-  { action, branch, remote, name, target = project },
+  { action, branch, remote, name, target },
   folder = project,
   on_warning = console.warn,
   runs = new Map()
@@ -298,6 +332,7 @@ export async function select_branch(
 
   try {
     if (action === "remove_worktree") {
+      target ??= project;
       const trees = await worktrees(folder);
       const tree = trees.find((item) => item.path === target);
       if (target === folder || !tree || tree.primary || !tree.branch || tree.branch !== branch)
@@ -317,6 +352,34 @@ export async function select_branch(
       return selected;
     }
     const local = await local_branches(project);
+    if (action === "pull") {
+      if (remote || !local.includes(branch)) throw new Error("Select an available local branch.");
+      const trees = await worktrees(folder);
+      const tree = trees.find((item) => item.branch === branch);
+      if (target !== undefined && (tree?.path !== target || tree.primary))
+        throw new Error("Worktree branch has changed. Refresh the branch list.");
+      if (tree) {
+        await validate_worktree(folder, tree.path, trees);
+        await require_idle(tree.path);
+      }
+      const source = await pull_source(project, branch, tree, trees);
+      const ref = await remote_base(project, source.remote, source.branch, false);
+      if (tree) {
+        if ((await current_branch(tree.path)) !== branch)
+          throw new Error("Checkout branch changed.");
+        await check_project_folder(tree.path, ref);
+        await git(tree.path, ["merge", "--ff-only", ref], 120000);
+      } else {
+        const destination = `refs/heads/${branch}`;
+        if (!(await git(project, ["rev-list", "-1", `${destination}..${ref}`]))) return project;
+        await git(
+          project,
+          ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ".", `${ref}:${destination}`],
+          60000
+        );
+      }
+      return project;
+    }
     if (action === "remove_branch") {
       if (remote || !local.includes(branch)) throw new Error("Select an available local branch.");
       await git(project, ["branch", "-d", "--", branch]);
@@ -348,6 +411,7 @@ export async function select_branch(
         return project;
       }
       const prefix = await check_project_folder(project, "HEAD");
+      const base = await current_branch(project);
       const label = name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
       const suffix = generated ?? `${label}-${randomUUID().slice(0, 8)}`;
       const target = `${root}-${suffix}`;
@@ -356,6 +420,8 @@ export async function select_branch(
         ["worktree", "add", "--quiet", "--no-track", "-b", name, "--", target, "HEAD"],
         120000
       );
+      if (base && base !== "Detached HEAD")
+        await git(project, ["config", "--local", `branch.${name}.hushBase`, base]);
       return resolve(target, prefix);
     }
     if (action !== "switch") throw new Error("Unknown branch action.");

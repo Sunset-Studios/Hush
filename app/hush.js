@@ -331,13 +331,29 @@ export function mount_hush() {
       if (branch_list !== list) return;
       workspace = { ...workspace, branch: result.branch };
       const trees = new Map(result.worktrees.map((tree) => [tree.branch, tree]));
-      list.entries = result.branches.map((name) => ({
-        name,
-        remote: null,
-        label: name,
-        tree: trees.get(name),
-        primary: name === result.primary_branch,
-      }));
+      const worktrees = [];
+      const locals = [];
+      for (const name of result.branches) {
+        const tree = trees.get(name);
+        const kind = tree
+          ? "Worktree"
+          : name === result.primary_branch
+            ? "Primary checkout"
+            : "Local branch";
+        const detail = tree ? `${kind} · ${tree.directory.split(/[\\/]/).pop()}` : kind;
+        const entry = {
+          name,
+          remote: null,
+          tree,
+          primary: name === result.primary_branch,
+          detail: name === result.branch ? `Current · ${detail}` : detail,
+          tooltip: tree ? `${name} • ${tree.directory}` : name,
+        };
+        if (name === result.branch) list.entries.push(entry);
+        else if (tree) worktrees.push(entry);
+        else locals.push(entry);
+      }
+      list.entries = list.entries.concat(worktrees, locals);
       notice = "Checking remotes…";
       redraw();
       const groups = await api.branches(workspace.path, true);
@@ -346,7 +362,14 @@ export function mount_hush() {
       const unavailable = [];
       for (const { remote, names, cached } of groups) {
         if (cached) unavailable.push(remote);
-        for (const name of names) list.entries.push({ name, remote, label: `${remote}/${name}` });
+        for (const name of names) {
+          list.entries.push({
+            name,
+            remote,
+            detail: `Remote · ${remote}`,
+            tooltip: `${remote}/${name}`,
+          });
+        }
       }
       if (!choosing_project)
         notice = unavailable.length ? `Cached refs only: ${unavailable.join(", ")}` : "";
@@ -366,6 +389,7 @@ export function mount_hush() {
     error = "";
     files.close();
     notice = "Switching branch…";
+    if (choice.action === "pull") notice = `Pulling into ${choice.branch}…`;
     if (choice.action === "worktree") notice = "Creating worktree…";
     if (choice.action === "remove_branch") notice = "Deleting branch…";
     if (choice.action === "remove_worktree") notice = "Deleting worktree…";
@@ -379,7 +403,8 @@ export function mount_hush() {
         load_history();
       }
       open();
-      notice = selected.warning || "";
+      notice =
+        selected.warning || (choice.action === "pull" ? `${choice.branch} is up to date.` : "");
     } catch (reason) {
       notice = "";
       report(reason);
@@ -1085,50 +1110,53 @@ export function mount_hush() {
       );
       return;
     }
-    scroll_list(list, switcher_top, height, entries.length, 48, (index, y, start, visible) => {
+    const pull_x = w - 96;
+    const delete_x = w - 58;
+    scroll_list(list, switcher_top, height, entries.length, 54, (index, y, start, visible) => {
       const entry = entries[index];
       const selected = !entry.remote && entry.name === workspace.branch;
       const removable = entry.tree
         ? entry.tree.path !== workspace.folder
         : !entry.remote && !entry.primary && !selected;
-      const kind = entry.tree ? "Worktree" : entry.remote ? "Remote" : "Local";
       const color = entry.tree ? "#f3c78d" : entry.remote ? "#a3ceff" : muted;
-      const center = y + 24;
+      const right = entry.remote ? w - 22 : pull_x - 6;
+      const center = y + 27;
+      if (selected) box(18, y + 2, w - 38, 50, "#203933", "#365953", 10);
       const hovered = button(
-        entry.label,
+        entry.tooltip,
         18,
         start,
-        removable ? w - 74 : w - 38,
+        right - 18,
         visible,
         () => select_branch({ action: "switch", branch: entry.name, remote: entry.remote }),
-        selected ? "#203933" : null,
-        selected ? "#365953" : null,
-        9
+        null,
+        null,
+        10
       );
-      if (hovered)
-        widgets.tooltip(entry.tree ? `${entry.label} • ${entry.tree.directory}` : entry.label);
+      if (hovered) widgets.tooltip(entry.tooltip);
       switcher_icon(entry.tree ? "layers" : "branch", center, selected, color);
-      label(
-        entry.label,
-        68,
-        center - (entry.tree ? 9 : 0),
-        13,
-        selected ? mint : white,
-        550,
-        w - 206,
-        true
+      label(entry.name, 68, center - 9, 14, selected ? mint : white, 600, right - 78, true);
+      label(entry.detail, 68, center + 10, 12, selected ? mint : color, 500, right - 78);
+      if (entry.remote) return;
+
+      const top = Math.max(start, center - 17);
+      const size = Math.min(start + visible, center + 17) - top;
+      if (size <= 0) return;
+      box(pull_x - 5, center - 10, 1, 20, selected ? "#365953" : line, null, 0);
+      const title = entry.tree ? `Pull base branch into ${entry.name}` : `Pull ${entry.name}`;
+      const pulling = button(title, pull_x, top, 34, size, () =>
+        select_branch({ action: "pull", branch: entry.name, target: entry.tree?.path })
       );
-      if (entry.tree) label(entry.tree.directory, 68, center + 10, 11, muted, 450, w - 206);
-      box(w - 128, center - 10, 68, 20, color + "16", null, 10);
-      label(kind, w - 128, center, 11, color, 550, 68, false, "center");
+      if (pulling) widgets.tooltip(title);
+      icon("pull", pull_x + 17, switcher_top + center, 17, pulling || selected ? mint : muted);
       if (removable) {
         const title = entry.tree ? "Delete worktree" : "Delete branch";
-        const deleting = button(title, w - 56, start, 36, visible, () => {
+        const deleting = button(title, delete_x, top, 34, size, () => {
           list.deleting = entry;
           error = "";
         });
         if (deleting) widgets.tooltip(title);
-        icon("trash", w - 38, switcher_top + center, 16, deleting ? "#ffada6" : muted);
+        icon("trash", delete_x + 17, switcher_top + center, 16, deleting ? "#ffada6" : muted);
       }
     });
   }

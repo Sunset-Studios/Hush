@@ -47,6 +47,7 @@ Try asking: *Where does this project handle keyboard shortcuts? Explain the flow
 - **Follow a task:** Open a row in **Sessions** to inspect tool calls, follow up, or **Stop**. Unfinished sessions resume on relaunch. Stopping doesn't undo completed edits.
 - **Work in parallel:** Start another prompt while a task runs. Use the branch menu's **+ New worktree** to keep concurrent edits in separate checkouts.
 - **Reuse a prompt:** Choose **New action**, name it, and save its instructions. Click the resulting Quick Action to start a session.
+- **Pull updates:** Click the down-arrow icon on a local branch or worktree to fast-forward it without switching checkouts. Worktrees pull from their base branch.
 - **Launch your project:** Click the play icon (**Build & Run**). Review the suggested shell commands before choosing **Save & Run**. Hush remembers them per checkout and branch. Shift-click the icon to change them.
 
 ## Explore Atlas
