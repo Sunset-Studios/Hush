@@ -367,6 +367,12 @@
   .cm-merge-b .cm-changedLine {
     background: #62e9a31a;
   }
+  /* CodeMirror places deleted lines immediately before their anchor line. */
+  .cm-merge-b .cm-deletedChunk:has(+ .cm-currentChange),
+  .cm-merge-b .cm-changedLine.cm-currentChange {
+    box-shadow: inset 4px 0 #ffd394;
+    background-image: linear-gradient(90deg, #ffd39420, #ffd3940a);
+  }
   .cm-merge-b .cm-deletedChunk .cm-deletedText {
     background: #f45a6538;
   }
