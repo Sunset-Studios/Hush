@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { open, readdir, readlink, realpath, lstat, rename, unlink } from "node:fs/promises";
 import path from "node:path";
+import { AtlasHistory, atlas_target, deletion } from "./atlas_transactions.js";
 import {
   project_files,
   current_branch,
@@ -33,7 +34,7 @@ async function source_handle(root, file, write = false) {
 
 async function inventory(root) {
   const paths = new Set();
-  const directories = [""];
+  const directories = new Set([""]);
   const errors = [];
   for (const dir of directories) {
     const target = path.resolve(root, dir);
@@ -41,7 +42,7 @@ async function inventory(root) {
       if ((await realpath(target)) !== target) throw new Error(`Directory changed: ${dir}`);
       for (const entry of await readdir(target, { withFileTypes: true })) {
         const file = dir ? `${dir}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) directories.push(file);
+        if (entry.isDirectory()) directories.add(file);
         else paths.add(file);
       }
     } catch (error) {
@@ -130,6 +131,57 @@ function indexable(file) {
   );
 }
 
+function filesystem_actions(root, branch, paths, directories, sources, extra_sources) {
+  const history = new AtlasHistory();
+  function item(file) {
+    const directory = directories.has(file);
+    const exists = directory || paths.has(file);
+    return {
+      directory,
+      exists,
+      deletable: exists && !!file && !file.split("/").some((part) => part.toLowerCase() === ".git"),
+      undo: history.past.at(-1)?.label,
+      redo: history.future.at(-1)?.label,
+    };
+  }
+  return {
+    item,
+    async reveal(file) {
+      if (!item(file).exists) throw new Error("Invalid Atlas item.");
+      return atlas_target(root, file);
+    },
+    async perform(action, file, confirm) {
+      if ((await current_branch(root)) !== branch) throw new Error("Branch changed. Reopen Atlas.");
+      if (action === "undo" || action === "redo") return history.travel(action, confirm);
+      const { directory, deletable } = item(file);
+      if (action !== "delete" || !deletable) throw new Error("Invalid deletion request.");
+      const matches = (name) => name === file || (directory && name.startsWith(file + "/"));
+      const files = directory ? [...paths].filter(matches) : [file];
+      const folders = directory ? [...directories].filter(matches) : [];
+      const removed = new Map();
+      function update(restore) {
+        for (const name of folders) restore ? directories.add(name) : directories.delete(name);
+        for (const name of files) {
+          if (restore) {
+            paths.add(name);
+            const saved = removed.get(name);
+            if (saved) saved.map.set(name, saved.value);
+          } else {
+            paths.delete(name);
+            const map = sources.has(name) ? sources : extra_sources;
+            if (map.has(name)) removed.set(name, { map, value: map.get(name) });
+            map.delete(name);
+          }
+        }
+      }
+      return history.execute(deletion(root, file, directory, update), confirm);
+    },
+    async dispose(trash) {
+      await history.dispose(trash);
+    },
+  };
+}
+
 export async function atlas_project(project) {
   const root = await realpath(project);
   const branch = await current_branch(root);
@@ -183,15 +235,37 @@ export async function atlas_project(project) {
       .digest("hex");
     return { ...versions, version, info, target };
   }
-  let saving = false;
+  const actions = filesystem_actions(root, branch, paths, directories, sources, extra_sources);
+  let saving = false,
+    transaction;
   return {
+    item: actions.item,
+    reveal: actions.reveal,
+    async dispose(trash) {
+      try {
+        await transaction;
+      } finally {
+        await actions.dispose(trash);
+      }
+    },
+    async transact(action, file, confirm) {
+      if (saving) throw new Error("Wait for the pending filesystem operation.");
+      saving = true;
+      try {
+        transaction = actions.perform(action, file, confirm);
+        return await transaction;
+      } finally {
+        transaction = null;
+        saving = false;
+      }
+    },
     get snapshot() {
       return {
         name: path.basename(root),
         branch,
         skipped,
         paths: [...paths],
-        directories,
+        directories: [...directories],
         errors,
         files: [...sources],
       };

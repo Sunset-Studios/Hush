@@ -61,6 +61,8 @@ to browse the full filesystem.
 | Task | Control |
 | --- | --- |
 | Navigate the file map | Drag to pan, scroll to zoom, or click the zoom percentage to reset. |
+| Manage files and folders | Right-click a map item to reveal it in Finder, Explorer, or your file manager, or confirm deletion. |
+| Undo / redo a deletion | Right-click a map item or press **Ctrl/Cmd+Z** / **Ctrl/Cmd+Shift+Z** on the file map. Closing Atlas ends the history and sends deleted items to the system trash. |
 | Find a file or symbol | **Ctrl/Cmd+K**. Prefix a definition with `@`, e.g. `@mount_hush`. |
 | Trace a function | Toggle **Call graph** to see likely callers on the left and callees on the right. |
 | Save changes | **Ctrl/Cmd+S**. **Revert file** discards both staged and local changes after confirmation. |
