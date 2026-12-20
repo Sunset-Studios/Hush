@@ -292,3 +292,71 @@ test("busy checkouts allow worktree navigation but not replacement or removal", 
   runs.delete("second");
   assert.equal(await select(project, remove), project);
 });
+
+function advance(cwd, message = "advance") {
+  git(
+    cwd,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.org",
+    "commit",
+    "--allow-empty",
+    "-m",
+    message
+  );
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+test("pull updates checked out and inactive branches without switching", async (t) => {
+  const { origin, project } = repositories(t);
+  git(project, "branch", "other", "origin/main");
+  const before = git(project, "rev-parse", "HEAD");
+  const latest = advance(origin);
+  await select_branch(project, { action: "pull", branch: "other" });
+  assert.equal(git(project, "rev-parse", "other"), latest);
+  assert.equal(git(project, "rev-parse", "HEAD"), before);
+  await select_branch(project, { action: "pull", branch: "main" });
+  assert.equal(git(project, "rev-parse", "HEAD"), latest);
+  assert.equal(git(project, "branch", "--show-current"), "main");
+});
+
+test("worktree pull uses the original base upstream after the primary switches", async (t) => {
+  const { origin, project } = repositories(t);
+  git(project, "switch", "-c", "base", "origin/main");
+  const target = await select_branch(project, { action: "worktree" });
+  const branch = git(target, "branch", "--show-current");
+  git(project, "switch", "-c", "unrelated");
+  const before = git(project, "rev-parse", "HEAD");
+  const latest = advance(origin);
+  const choice = { action: "pull", branch, target };
+  const runs = new Map([[1, { project: target }]]);
+  await assert.rejects(select_branch(project, choice, project, undefined, runs), /in use/);
+  await assert.rejects(select_branch(project, { ...choice, target: project }), /changed/);
+  assert.equal(git(target, "rev-parse", "HEAD"), before);
+  assert.equal(await select_branch(project, choice), project);
+  assert.equal(git(target, "rev-parse", "HEAD"), latest);
+  assert.equal(git(project, "rev-parse", "HEAD"), before);
+});
+
+test("older managed worktrees without tracking pull from the primary branch", async (t) => {
+  const { origin, project } = repositories(t);
+  const target = await select_branch(project, { action: "worktree" });
+  const branch = git(target, "branch", "--show-current");
+  git(project, "config", "--unset", `branch.${branch}.hushBase`);
+  const latest = advance(origin);
+  assert.equal(await select_branch(target, { action: "pull", branch, target }, project), target);
+  assert.equal(git(target, "rev-parse", "HEAD"), latest);
+});
+
+test("pull refuses to overwrite divergent commits", async (t) => {
+  const { origin, project } = repositories(t);
+  const local = advance(project, "local change");
+  git(project, "branch", "other", "origin/main");
+  git(project, "branch", "-f", "other", local);
+  advance(origin);
+  for (const branch of ["main", "other"]) {
+    await assert.rejects(select_branch(project, { action: "pull", branch }));
+    assert.equal(git(project, "rev-parse", branch), local);
+  }
+});
