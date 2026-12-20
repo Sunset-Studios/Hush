@@ -1345,19 +1345,9 @@ export function mount_hush() {
       return;
     }
     const count = entry.turns.length;
-    icon("layers", 28, h - 28, 16, muted);
-    label(display_model(entry.model), 44, h - 28, 13, white, 500, w - 260);
-    label(
-      count === 1 ? "1 turn" : `${count} turns`,
-      w - 211,
-      h - 28,
-      12,
-      muted,
-      450,
-      76,
-      false,
-      "right"
-    );
+    icon("layers", 28, h - 28, 18, mint);
+    label(display_model(entry.model), 46, h - 37, 13, white, 550, w - 178);
+    label(count === 1 ? "1 turn" : `${count} turns`, 46, h - 19, 12, muted, 450);
     button("Follow up", w - 119, h - 45, 105, 34, () => resume(entry, ""), mint, null, 9);
     label("Follow up", w - 119, h - 28, 13, ink, 650, 105, false, "center");
   }
