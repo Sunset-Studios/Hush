@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld("hush", {
   },
   atlasMinimize: () => invoke("atlasMinimize"),
   atlasMaximize: () => invoke("atlasMaximize"),
+  atlasFilesystem: (action, file, drafts) => invoke("atlasFilesystem", { action, file, drafts }),
   atlasIndex: () => invoke("atlasIndex"),
   atlasChanges: () => invoke("atlasChanges"),
   atlasDiff: (file) => invoke("atlasDiff", { file }),

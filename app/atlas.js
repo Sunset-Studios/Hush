@@ -418,6 +418,26 @@ export async function mount_atlas() {
     if (changes) await load_changes({ resume: true });
     else restore(snapshot());
   }
+  async function filesystem_action(action, file) {
+    if (saving || level !== filesystem) return;
+    saving = true;
+    try {
+      if (await window.hush.atlasFilesystem(action, file, [...editors.drafts.keys()])) {
+        await reindex();
+      }
+    } catch (error) {
+      warn(error.message);
+    } finally {
+      saving = false;
+    }
+  }
+  canvas.oncontextmenu = (e) => {
+    e.preventDefault();
+    const node = graph.hit(e);
+    if (!node) return;
+    canvas.focus();
+    filesystem_action("menu", node.path);
+  };
   async function revert(file, version) {
     if (saving) return;
     saving = true;
@@ -468,6 +488,15 @@ export async function mount_atlas() {
     ) {
       e.preventDefault();
       (e.key === "ArrowLeft" ? back : forward).click();
+    } else if (
+      mod &&
+      !e.altKey &&
+      level === filesystem &&
+      !e.target.closest("input,textarea,[contenteditable],.cm-editor,.terminal-panel") &&
+      (e.key.toLowerCase() === "z" || (e.ctrlKey && e.key.toLowerCase() === "y"))
+    ) {
+      e.preventDefault();
+      if (!e.repeat) filesystem_action(e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo");
     } else if (mod && e.key === "k") {
       e.preventDefault();
       search.focus();

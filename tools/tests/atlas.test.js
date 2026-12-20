@@ -235,6 +235,90 @@ async function fixture(t) {
   return dir;
 }
 
+test("Atlas restores deleted subtrees, sources and empty directories in transaction order", async (t) => {
+  const dir = await fixture(t);
+  await mkdir(join(dir, "src/empty"), { recursive: true });
+  await writeFile(join(dir, "src/a.js"), "const a = 1;");
+  await writeFile(join(dir, "src/b.bin"), Buffer.from([0, 255]));
+  await writeFile(join(dir, "src.js"), "");
+  const project = await atlas_project(dir);
+  const confirm = () => true;
+  t.after(() => project.dispose((path) => rm(path, { recursive: true })));
+  assert.equal(await project.reveal("src"), join(process.cwd(), dir, "src"));
+  assert.equal(await project.transact("delete", "src/a.js", confirm), true);
+  assert.equal(await project.transact("delete", "src", confirm), true);
+  assert.deepEqual(project.snapshot.paths, ["src.js"]);
+  assert.deepEqual(project.snapshot.directories, [""]);
+  assert.deepEqual(project.snapshot.files, [["src.js", ""]]);
+  await assert.rejects(readFile(join(dir, "src/b.bin")), { code: "ENOENT" });
+  assert.equal(await project.transact("undo"), true);
+  assert.deepEqual(await readFile(join(dir, "src/b.bin")), Buffer.from([0, 255]));
+  assert.ok(project.snapshot.directories.includes("src/empty"));
+  assert.equal(project.item("src/a.js").exists, false);
+  assert.equal(await project.transact("undo"), true);
+  assert.equal(new Map(project.snapshot.files).get("src/a.js"), "const a = 1;");
+  assert.equal(await project.transact("redo", undefined, () => false), false);
+  assert.equal(await project.transact("redo", undefined, confirm), true);
+  assert.equal(project.item("src").redo, "Delete src");
+  assert.equal(await project.transact("delete", "src.js", confirm), true);
+  assert.equal(await project.transact("redo", undefined, confirm), false);
+});
+
+test("Atlas rejects unsafe deletions, stale confirmations and undo collisions without losing history", async (t) => {
+  const dir = await fixture(t);
+  const file = join(dir, "a.txt");
+  await writeFile(file, "original");
+  await mkdir(join(dir, ".git"));
+  const project = await atlas_project(dir);
+  const confirm = () => true;
+  t.after(() => project.dispose((path) => rm(path, { recursive: true })));
+  for (const name of ["", "../a.txt", ".git", "missing"]) {
+    await assert.rejects(project.transact("delete", name, confirm));
+  }
+  await assert.rejects(project.reveal("../a.txt"));
+  await assert.rejects(
+    project.transact("delete", "a.txt", async () => {
+      await writeFile(file, "latest");
+      return true;
+    }),
+    /changed/
+  );
+  assert.equal(await project.transact("undo"), false);
+  await project.transact("delete", "a.txt", confirm);
+  await writeFile(file, "replacement");
+  await assert.rejects(project.transact("undo"), /occupied/);
+  assert.equal(await readFile(file, "utf8"), "replacement");
+  await rm(file);
+  assert.equal(await project.transact("undo"), true);
+  assert.equal(await readFile(file, "utf8"), "latest");
+  await writeFile(file, "changed again");
+  await assert.rejects(project.transact("redo", undefined, confirm), /changed/);
+});
+
+test("Atlas rejects replaced parents and moves symlinks without following them", async (t) => {
+  const dir = await fixture(t);
+  await mkdir(join(dir, "folder"));
+  await writeFile(join(dir, "folder/file"), "first");
+  await mkdir(join(dir, "other"));
+  await writeFile(join(dir, "other/file"), "second");
+  await symlink("other/file", join(dir, "link"));
+  const project = await atlas_project(dir);
+  await rm(join(dir, "folder"), { recursive: true });
+  await symlink("other", join(dir, "folder"), "dir");
+  await assert.rejects(
+    project.transact("delete", "folder/file", () => true),
+    /Unsafe/
+  );
+  await project.transact("delete", "link", () => true);
+  assert.equal(await readFile(join(dir, "other/file"), "utf8"), "second");
+  let trashed = 0;
+  await project.dispose(async (path) => {
+    trashed++;
+    await rm(path, { recursive: true });
+  });
+  assert.equal(trashed, 1);
+});
+
 test("Atlas restricts edits to regular files and rejects stale contents", async (t) => {
   const dir = await fixture(t);
   const file = join(dir, "main.js");

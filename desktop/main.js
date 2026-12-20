@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } from "electron";
 import path from "node:path";
 import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import {
@@ -221,6 +221,13 @@ async function open_session(owner, snapshot) {
 }
 
 let active_atlas = null;
+const atlas_cleanups = new Set();
+
+app.on("will-quit", (event) => {
+  if (!atlas_cleanups.size) return;
+  event.preventDefault();
+  Promise.allSettled(atlas_cleanups).then(() => app.quit());
+});
 
 async function open_atlas(project) {
   if (active_atlas && !active_atlas.panel.isDestroyed()) {
@@ -251,9 +258,14 @@ async function open_atlas(project) {
   });
   contents.on("render-process-gone", terminals.dispose);
   contents.once("destroyed", terminals.dispose);
-  active_atlas = { project, panel, contents, terminals };
+  const atlas = { project, panel, contents, terminals };
+  active_atlas = atlas;
   panel.once("closed", () => {
-    if (active_atlas?.panel === panel) active_atlas = null;
+    if (active_atlas === atlas) active_atlas = null;
+    if (!atlas.filesystem) return;
+    const cleanup = atlas.filesystem.dispose(shell.trashItem).catch(console.error);
+    atlas_cleanups.add(cleanup);
+    cleanup.finally(() => atlas_cleanups.delete(cleanup));
   });
   contents.on("will-prevent-unload", (event) => {
     if (
@@ -273,6 +285,63 @@ async function open_atlas(project) {
   }
 }
 
+function filesystem_menu(panel, item) {
+  const manager =
+    process.platform === "darwin"
+      ? "Finder"
+      : process.platform === "win32"
+        ? "Explorer"
+        : "File Manager";
+  return new Promise((resolve) => {
+    const menu = Menu.buildFromTemplate([
+      { label: `Open In ${manager}`, enabled: item.exists, click: () => resolve("reveal") },
+      {
+        label: item.directory ? "Delete Folder..." : "Delete File...",
+        enabled: item.deletable,
+        click: () => resolve("delete"),
+      },
+      { type: "separator" },
+      {
+        label: item.undo ? `Undo ${item.undo}` : "Undo",
+        enabled: !!item.undo,
+        accelerator: "CmdOrCtrl+Z",
+        click: () => resolve("undo"),
+      },
+      {
+        label: item.redo ? `Redo ${item.redo}` : "Redo",
+        enabled: !!item.redo,
+        accelerator: "CmdOrCtrl+Shift+Z",
+        click: () => resolve("redo"),
+      },
+    ]);
+    menu.popup({ window: panel, callback: () => setImmediate(resolve, null) });
+  });
+}
+
+async function atlas_filesystem(atlas, { file, action, drafts }) {
+  const index = await atlas.index;
+  atlas.filesystem = index;
+  if (action === "menu") action = await filesystem_menu(atlas.panel, index.item(file));
+  if (!action) return false;
+  if (action === "reveal") {
+    shell.showItemInFolder(await index.reveal(file));
+    return false;
+  }
+  return index.transact(action, file, async (target, directory) => {
+    if (drafts.some((name) => name === target || name.startsWith(target + "/")))
+      throw new Error("Save unsaved edits in this item before deleting it.");
+    const { response } = await dialog.showMessageBox(atlas.panel, {
+      type: "warning",
+      message: directory ? "Delete this folder and all its contents?" : "Delete this file?",
+      detail: `${target}\n\nYou can undo this deletion until you close Atlas.`,
+      buttons: ["Cancel", "Delete"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    return response === 1;
+  });
+}
+
 async function atlas_request(atlas, action, input) {
   if (action === "atlasTerminal") return atlas.terminals.request(input);
   if (action === "atlasMinimize") return atlas.panel.minimize();
@@ -284,6 +353,7 @@ async function atlas_request(atlas, action, input) {
     atlas.index ??= atlas_project(atlas.project);
     return (await atlas.index).snapshot;
   }
+  if (action === "atlasFilesystem" && atlas.index) return atlas_filesystem(atlas, input);
   if (action === "atlasChanges" && atlas.index) return (await atlas.index).changes();
   if (action === "atlasDiff" && atlas.index) return (await atlas.index).diff(input.file);
   if (action === "atlasRevert" && atlas.index) {
