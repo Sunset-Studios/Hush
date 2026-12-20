@@ -10,11 +10,26 @@ import {
 } from "./atlas_index.js";
 import { unifiedMergeView, getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge";
 import { basicSetup } from "codemirror";
-import { BlockType, EditorView } from "@codemirror/view";
+import { BlockType, Decoration, EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { javascript } from "@codemirror/lang-javascript";
 import { button, element } from "./atlas_graph.js";
+
+const current_change_line = Decoration.line({ class: "cm-currentChange" });
+const current_change = EditorView.decorations.compute(["doc", "selection"], (state) => {
+  const { head } = state.selection.main;
+  const chunk = getChunks(state)?.chunks.find(
+    (change) => change.fromB <= head && head <= change.endB
+  );
+  if (!chunk) return Decoration.none;
+
+  const lines = [];
+  for (let pos = chunk.fromB; pos <= chunk.endB; pos = state.doc.lineAt(pos).to + 1) {
+    lines.push(current_change_line.range(pos));
+  }
+  return Decoration.set(lines);
+});
 
 function editor_extensions(path, text) {
   const extensions = [
@@ -86,7 +101,8 @@ export function create_editors(dirty_changed, layout) {
             original: diff.original,
             mergeControls: false,
             diffConfig: { scanLimit: 1000, timeout: 250 },
-          })
+          }),
+          current_change
         );
     }
     const update_label = () => {
