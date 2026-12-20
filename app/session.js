@@ -35,7 +35,8 @@ export async function mount_session() {
     label(details, 212, 32, 13, muted, 450, w - 276, false, "right");
     button("Close session", w - 48, 16, 32, 32, () => window.close());
     icon("close", w - 32, 32, 16, muted);
-    label(title, 24, 74, 18, white, 600, w - 48);
+    const margin = Math.max(24, (w - 760) / 2);
+    label(title, margin, 74, 20, white, 650, w - margin * 2);
     box(24, 101, w - 48, 1, line, null, 0);
   }
 }
