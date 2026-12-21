@@ -4,6 +4,7 @@ import path from "node:path";
 import { AtlasHistory, atlas_target, deletion } from "./atlas_transactions.js";
 import {
   project_files,
+  skippable_discovery_error,
   current_branch,
   checkout_changes,
   checkout_versions,
@@ -35,7 +36,7 @@ async function source_handle(root, file, write = false) {
 async function inventory(root) {
   const paths = new Set();
   const directories = new Set([""]);
-  const errors = [];
+  const errors = new Set();
   for (const dir of directories) {
     const target = path.resolve(root, dir);
     try {
@@ -46,8 +47,8 @@ async function inventory(root) {
         else paths.add(file);
       }
     } catch (error) {
-      if (!dir) throw error;
-      errors.push(error.message);
+      if (!dir || !skippable_discovery_error(error)) throw error;
+      errors.add(error.message);
     }
   }
   return { paths, directories, errors };
@@ -189,7 +190,7 @@ export async function atlas_project(project) {
   const sources = new Map();
   let skipped = 0,
     total = 0;
-  for (const file of await project_files(root)) {
+  for (const file of await project_files(root, (message) => errors.add(message))) {
     if (!paths.has(file) || !indexable(file)) continue;
     if (total >= 24 * 1024 * 1024 || sources.size >= 3000) {
       skipped++;
@@ -199,7 +200,9 @@ export async function atlas_project(project) {
       const text = await read_source(root, file);
       sources.set(file, text);
       total += text.length;
-    } catch {
+    } catch (error) {
+      if (skippable_discovery_error(error)) errors.add(error.message);
+      else if (error.code && error.code !== "ERR_ENCODING_INVALID_ENCODED_DATA") throw error;
       skipped++;
     }
   }
@@ -250,7 +253,7 @@ export async function atlas_project(project) {
           sources.set(file, await read_source(root, file));
         } catch (error) {
           skipped++;
-          errors.push(error.message);
+          errors.add(error.message);
         }
       }
     }
@@ -302,7 +305,7 @@ export async function atlas_project(project) {
         skipped,
         paths: [...paths],
         directories: [...directories],
-        errors,
+        errors: [...errors],
         files: [...sources],
       };
     },

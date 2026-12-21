@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { atlas_project } from "../../desktop/gateway_atlas.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -273,6 +276,47 @@ test("plain folders include nested files but skip dependencies", async (t) => {
   writeFileSync(join(project, "src", "main.js"), "");
   writeFileSync(join(project, "node_modules", "dependency"), "");
   assert.deepEqual(await project_files(project), ["src/main.js"]);
+});
+
+test("project discovery skips only inaccessible or missing descendants", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hush-files-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "main.js"), "ok");
+  const failures = new Map();
+  for (const code of ["EACCES", "EPERM", "ENOENT"]) {
+    const folder = join(root, code);
+    mkdirSync(folder);
+    failures.set(folder, code);
+  }
+
+  const original = fs.readdir;
+  const mock = t.mock.method(fs, "readdir", async (folder, options) => {
+    const code = failures.get(folder);
+    if (code) throw Object.assign(new Error(`${code}: ${folder}`), { code });
+    return original(folder, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const warnings = [];
+  assert.deepEqual(await project_files(root, (message) => warnings.push(message)), ["main.js"]);
+  assert.equal(warnings.length, 3);
+  const { snapshot } = await atlas_project(root);
+  assert.deepEqual(snapshot.files, [["main.js", "ok"]]);
+  assert.deepEqual(snapshot.errors.sort(), warnings.sort());
+
+  failures.set(join(root, "EPERM"), "EIO");
+  await assert.rejects(
+    project_files(root, () => {}),
+    { code: "EIO" }
+  );
+  await assert.rejects(atlas_project(root), { code: "EIO" });
+  failures.set(root, "EACCES");
+  await assert.rejects(project_files(root), { code: "EACCES" });
+  await assert.rejects(atlas_project(root), { code: "EACCES" });
 });
 
 test("busy checkouts allow worktree navigation but not replacement or removal", async (t) => {

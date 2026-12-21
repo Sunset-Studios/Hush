@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstat, readdir, realpath } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, resolve, sep } from "node:path";
 import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
@@ -65,13 +65,24 @@ export async function restore_file(root, file, added) {
   await git(root, ["--literal-pathspecs", ...args, "--", file], 10000);
 }
 
-async function folder_files(project) {
+export function skippable_discovery_error(error) {
+  return error.code === "EPERM" || error.code === "EACCES" || error.code === "ENOENT";
+}
+
+async function folder_files(project, warn) {
   const files = [];
   const folders = [""];
   const skipped = new Set([".git", ".hg", ".svn", "node_modules", ".venv"]);
   while (folders.length) {
     const folder = folders.pop();
-    const entries = await readdir(join(project, folder), { withFileTypes: true });
+    let entries;
+    try {
+      entries = await readdir(resolve(project, folder), { withFileTypes: true });
+    } catch (error) {
+      if (!folder || !skippable_discovery_error(error)) throw error;
+      warn(error.message);
+      continue;
+    }
     for (const entry of entries) {
       if (skipped.has(entry.name)) continue;
       const path = folder + entry.name;
@@ -82,7 +93,7 @@ async function folder_files(project) {
   return files;
 }
 
-export async function project_files(project) {
+export async function project_files(project, warn = console.warn) {
   try {
     const output = await git(project, [
       "ls-files",
@@ -103,7 +114,7 @@ export async function project_files(project) {
     }
     return [...files];
   } catch (error) {
-    if (error.code === "ENOENT" || error.code === 128) return folder_files(project);
+    if (error.code === "ENOENT" || error.code === 128) return folder_files(project, warn);
     throw error;
   }
 }
