@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("hush", {
   atlasIndex: () => invoke("atlasIndex"),
   atlasChanges: () => invoke("atlasChanges"),
   atlasDiff: (file) => invoke("atlasDiff", { file }),
+  atlasRevertExperiment: (files) => invoke("atlasRevertExperiment", { files }),
   atlasRevert: (file, version) => invoke("atlasRevert", { file, version }),
   atlasOpen: (file) => invoke("atlasOpen", { file }),
   atlasPreview: (file, offset) => invoke("atlasPreview", { file, offset }),

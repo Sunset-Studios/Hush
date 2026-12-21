@@ -210,8 +210,8 @@ export async function atlas_project(project) {
   }
   const extra_sources = new Map();
   const digest = (text) => createHash("sha256").update(text).digest("hex");
-  async function revision(file) {
-    const flags = (await changes()).get(file);
+  async function revision(file, current) {
+    const flags = (current ?? (await changes())).get(file);
     if (!flags) throw new Error("File no longer changed. Refresh Changes.");
     const target = path.resolve(root, file);
     if (!target.startsWith(root + path.sep)) throw new Error("Unsafe path");
@@ -234,6 +234,42 @@ export async function atlas_project(project) {
       )
       .digest("hex");
     return { ...versions, version, info, target };
+  }
+  async function restore(file, state) {
+    if (state.head || state.index) await restore_file(root, file, !state.head);
+    else await unlink(state.target);
+    extra_sources.delete(file);
+    sources.delete(file);
+    if (!state.head) paths.delete(file);
+    else {
+      paths.add(file);
+      for (let dir = path.posix.dirname(file); dir !== "."; dir = path.posix.dirname(dir))
+        directories.add(dir);
+      if (indexable(file)) {
+        try {
+          sources.set(file, await read_source(root, file));
+        } catch (error) {
+          skipped++;
+          errors.push(error.message);
+        }
+      }
+    }
+  }
+  async function experiment(files) {
+    const current = await changes();
+    if (
+      current.size !== files.length ||
+      new Set(files).size !== current.size ||
+      files.some((file) => !current.has(file))
+    )
+      throw new Error("Changes are stale. Refresh Changes.");
+    const states = new Map();
+    for (const file of current.keys()) {
+      const state = await revision(file, current);
+      if (state.conflict) throw new Error("Resolve merge conflicts in Git before reverting.");
+      states.set(file, state);
+    }
+    return states;
   }
   const actions = filesystem_actions(root, branch, paths, directories, sources, extra_sources);
   let saving = false,
@@ -304,6 +340,23 @@ export async function atlas_project(project) {
       }
       return result;
     },
+    async revert_experiment(files, confirm) {
+      if (saving) throw new Error("Wait for the pending filesystem operation.");
+      saving = true;
+      try {
+        const states = await experiment(files);
+        if (!states.size || !(await confirm(states.size))) return false;
+        const latest = await experiment(files);
+        for (const [file, state] of states) {
+          if (latest.get(file).version !== state.version)
+            throw new Error(`${file} changed during confirmation. Refresh Changes.`);
+        }
+        for (const [file, state] of states) await restore(file, state);
+        return true;
+      } finally {
+        saving = false;
+      }
+    },
     async revert(file, version, confirm) {
       if (saving) throw new Error("Wait for the pending save.");
       saving = true;
@@ -314,22 +367,7 @@ export async function atlas_project(project) {
         if (!(await confirm(!state.head))) return false;
         if ((await revision(file)).version !== version)
           throw new Error("File changed during confirmation. Refresh Changes.");
-        if (state.head || state.index) await restore_file(root, file, !state.head);
-        else await unlink(state.target);
-        extra_sources.delete(file);
-        sources.delete(file);
-        if (!state.head) paths.delete(file);
-        else {
-          paths.add(file);
-          if (indexable(file)) {
-            try {
-              sources.set(file, await read_source(root, file));
-            } catch (error) {
-              skipped++;
-              errors.push(error.message);
-            }
-          }
-        }
+        await restore(file, state);
         return true;
       } finally {
         saving = false;

@@ -506,6 +506,67 @@ test("Atlas reverts only the reviewed file and refreshes the source index", asyn
   assert.deepEqual(await project.changes(), []);
 });
 
+test("Atlas reverts the whole experiment within the open checkout after one confirmation", async (t) => {
+  const dir = await fixture(t);
+  const git = (...args) => execFileSync("git", args, { cwd: dir });
+  git("init", "-q");
+  const root = join(dir, "pkg");
+  await mkdir(join(root, "src"), { recursive: true });
+  await writeFile(join(root, "src/main.js"), "original");
+  await writeFile(join(root, "[x].js"), "before");
+  await writeFile(join(dir, ".gitignore"), "ignored\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "start");
+  await rm(join(root, "src"), { recursive: true });
+  await writeFile(join(root, "[x].js"), "staged");
+  await writeFile(join(root, "added.js"), "new");
+  git("add", ".");
+  await writeFile(join(root, "[x].js"), "working");
+  await writeFile(join(root, "new.bin"), Buffer.from([0, 255]));
+  await writeFile(join(root, "ignored"), "keep");
+  await writeFile(join(dir, "outside"), "keep");
+  const project = await atlas_project(root);
+  const files = (await project.changes()).map((change) => change.path);
+  assert.equal(files.length, 4);
+  assert.equal(await project.revert_experiment(files, () => false), false);
+  assert.equal(await readFile(join(root, "[x].js"), "utf8"), "working");
+  let confirmations = 0;
+  await project.revert_experiment(files, (count) => {
+    confirmations++;
+    return count === 4;
+  });
+  assert.equal(confirmations, 1);
+  assert.deepEqual(await project.changes(), []);
+  const { files: sources, directories, paths } = project.snapshot;
+  assert.equal(new Map(sources).get("[x].js"), "before");
+  assert.equal(new Map(sources).get("src/main.js"), "original");
+  assert.ok(directories.includes("src"));
+  assert.ok(!paths.includes("new.bin") && !paths.includes("added.js"));
+  assert.equal(await readFile(join(root, "ignored"), "utf8"), "keep");
+  assert.equal(await readFile(join(dir, "outside"), "utf8"), "keep");
+});
+
+test("Atlas rejects stale experiments before reverting any files", async (t) => {
+  const dir = await fixture(t);
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  await writeFile(join(dir, "first"), "keep");
+  await writeFile(join(dir, "second"), "new");
+  const project = await atlas_project(dir);
+  await assert.rejects(
+    project.revert_experiment(["first"], () => true),
+    /stale/
+  );
+  await assert.rejects(
+    project.revert_experiment(["first", "second"], async () => {
+      await writeFile(join(dir, "second"), "external edit");
+      return true;
+    }),
+    /changed during confirmation/
+  );
+  assert.equal(await readFile(join(dir, "first"), "utf8"), "keep");
+  assert.equal(await readFile(join(dir, "second"), "utf8"), "external edit");
+});
+
 test("Atlas refuses stale reverts and confirms deletion of new files", async (t) => {
   const dir = await fixture(t);
   const git = (...args) => execFileSync("git", args, { cwd: dir });
