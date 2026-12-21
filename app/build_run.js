@@ -165,7 +165,7 @@ export function create_build_run(widgets, initial, open, menu_header, get_model)
     box(19, top + 40, w - 38, 1, line, null, 0);
     if (initial.build_log !== job.output) {
       initial.build_log = job.output;
-      set_value("build_log", job.output);
+      set_value("build_log", job.output, job.output.length);
     }
     field(
       "build_log",

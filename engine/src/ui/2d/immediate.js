@@ -2078,7 +2078,7 @@ function select_input(field, caret, anchor = caret) {
   UIContext.text_input.redraw?.();
 }
 
-export function set_input_value(name, value) {
+export function set_input_value(name, value, caret = null) {
   const field = UIContext.input_field_state[name];
   if (!field) return;
   field.value = value;
@@ -2086,7 +2086,7 @@ export function set_input_value(name, value) {
   field.undo.length = field.redo.length = 0;
   field.dirty = true;
   field.scroll_x = field.scroll_y = 0;
-  select_input(field, field.read_only ? 0 : value.length);
+  select_input(field, caret ?? (field.read_only ? 0 : value.length));
 }
 
 function save_input_edit(field, stack) {
