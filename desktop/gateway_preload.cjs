@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("hush", {
   chatgptUsage: () => invoke("chatgptUsage"),
   chatgptLogin: () => invoke("chatgptLogin"),
   onDeviceCode: (callback) => ipcRenderer.on("hush:device-code", (_, code) => callback(code)),
+  subscriptionUsage: () => invoke("subscriptionUsage"),
   spend: () => invoke("spend"),
   pendingSessions: () => invoke("pendingSessions"),
   resumeSession: (id) => invoke("resumeSession", id),

@@ -94,6 +94,7 @@ Verify saving seven actions, paging back, prompting for details, and resuming
 an action session after switching projects.
 The footer chart toggles the same 30-day model usage breakdown as
 **Settings → Model usage**. Both fetch fresh gateway data on open.
+`subscriptionUsage()` independently reads the active LiteLLM ChatGPT session in the gateway and fetches Codex limits. Only normalized plan details reach the panel. Check that local totals remain available if the usage endpoint fails.
 `spend()` runs `desktop/gateway_usage.py` with the gateway runtime for a
 read-only aggregate of LiteLLM spend logs, including zero-cost requests.
 `desktop/gateway_usage.js` estimates standard API token costs from the proxy's

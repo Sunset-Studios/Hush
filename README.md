@@ -88,7 +88,7 @@ credentials and, if signed in, an unencrypted `chatgpt/auth.json` token file.
 **Disconnect** removes the local login. Revoke the session in ChatGPT security settings.
 
 **Settings → Model usage** shows 30-day usage and estimated API costs, not a bill.
-For subscription limits, check [ChatGPT Usage](https://chatgpt.com/settings/usage).
+With ChatGPT connected, opening this panel also checks your account-wide Codex limits, reset times, and credits using your existing login. Availability depends on your plan and OpenAI’s internal usage endpoint. You can also check [ChatGPT Usage](https://chatgpt.com/settings/usage).
 
 </details>
 

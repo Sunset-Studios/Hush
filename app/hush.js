@@ -256,7 +256,21 @@ export function mount_hush() {
     redraw();
   }
 
+  async function load_subscription(panel) {
+    const connected = connected_account("openai");
+    if (connected) panel.subscription = { message: "Loading ChatGPT usage…" };
+    try {
+      panel.subscription = await api.subscriptionUsage();
+      if (connected && !panel.subscription)
+        panel.subscription = { message: "Reconnect ChatGPT to see usage" };
+    } catch {
+      panel.subscription = { message: "ChatGPT usage unavailable" };
+    }
+    if (panel === spend) redraw();
+  }
+
   async function load_spend(panel) {
+    void load_subscription(panel);
     try {
       const rows = await api.spend();
       if (panel !== spend) return;
@@ -1447,56 +1461,103 @@ export function mount_hush() {
     );
   }
 
+  const reset_time = new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+  function draw_subscription(w, subscription) {
+    if (!subscription) return 0;
+    const { message, plan, windows = [], credits, limited } = subscription;
+    const title = message || `ChatGPT${plan ? ` ${plan}` : ""} · Codex`;
+    label(title, 22, 72, 14, message ? muted : white, 600, w - 160);
+    button("ChatGPT usage", w - 136, 56, 122, 32, () => api.chatgptUsage().catch(report));
+    label("View online ↗", w - 136, 72, 12, mint, 500, 114, false, "right");
+    let y = 100;
+    for (const { label: name, remaining, reset } of windows) {
+      label(`${name} · ${Math.round(remaining)}% remaining`, 26, y, 12, white, 500, w / 2 - 26);
+      if (reset && reset < 8640000000000) {
+        label(
+          `Resets ${reset_time.format(reset * 1000)}`,
+          w / 2,
+          y,
+          12,
+          muted,
+          450,
+          w / 2 - 26,
+          false,
+          "right"
+        );
+      }
+      box(26, y + 13, w - 52, 5, line, null, 3);
+      if (remaining > 0) box(26, y + 13, ((w - 52) * remaining) / 100, 5, mint, null, 3);
+      y += 40;
+    }
+    if (!message && (limited || credits !== null || !windows.length)) {
+      const details = [];
+      if (limited) details.push("Limit reached");
+      else if (!windows.length) details.push("Limits unavailable");
+      if (credits !== null) details.push(`Credits: ${credits}`);
+      label(details.join(" · "), 26, y, 12, limited ? white : muted, 500, w - 52);
+      y += 26;
+    }
+    return y - 64;
+  }
+
   function draw_spend(w, h) {
     const { from_settings, rows, total } = spend;
     if (from_settings) menu_header(w, "Model usage", "settings");
     else header(w);
 
-    label("Usage totals · USD", 22, 72, 14, white, 600);
-    label("Last 30 days", w - 148, 72, 12, muted, 500, 126, false, "right");
+    const top = draw_subscription(w, spend.subscription);
+    label("Usage totals · USD", 22, top + 72, 14, white, 600);
+    label("Last 30 days", w - 148, top + 72, 12, muted, 500, 126, false, "right");
     if (!rows?.length) {
       let message = "Loading usage…";
       if (error || status === "failed") message = "Usage unavailable";
       else if (!api) message = "Open Hush on desktop to see usage.";
       else if (rows) message = "No requests recorded in the last 30 days";
-      label(message, 16, (h + 84) / 2, 14, muted, 450, w - 32, false, "center");
+      label(message, 16, (h + top + 84) / 2, 14, muted, 450, w - 32, false, "center");
       return;
     }
 
     const blue = "#91baff";
     const half = w / 2;
     const partial = total.priced > 0 && total.priced < rows.length;
-    box(14, 90, w - 28, 107, inset, line, 12);
-    box(half, 102, 1, 47, line, null, 0);
-    label("Reported API spend", 26, 110, 12, muted, 500, half - 34);
+    box(14, top + 90, w - 28, 107, inset, line, 12);
+    box(half, top + 102, 1, 47, line, null, 0);
+    label("Reported API spend", 26, top + 110, 12, muted, 500, half - 34);
     label(
       partial ? "API estimate · partial" : "API equivalent (est.)",
       half + 14,
-      110,
+      top + 110,
       12,
       muted,
       500,
       half - 36
     );
-    label(dollars.format(total.total_spend), 26, 136, 20, white, 650, half - 34);
+    label(dollars.format(total.total_spend), 26, top + 136, 20, white, 650, half - 34);
     label(
       total.priced ? dollars.format(total.api_estimate) : "Unavailable",
       half + 14,
-      136,
+      top + 136,
       20,
       blue,
       650,
       half - 36
     );
-    box(26, 160, w - 52, 1, line, null, 0);
-    usage_counts(total, w, 178, true);
+    box(26, top + 160, w - 52, 1, line, null, 0);
+    usage_counts(total, w, top + 178, true);
 
     const column = Math.min(106, w * 0.24);
     const cost_x = w - 26 - column * 2;
-    label("Model · token usage", 26, 218, 12, muted, 550, cost_x - 32);
-    label("Spend", cost_x, 218, 12, muted, 550, column, false, "right");
-    label("API est.", cost_x + column, 218, 12, blue, 550, column, false, "right");
-    scroll_list(spend, 232, h - 240, rows.length, 60, (index, y) => {
+    label("Model · token usage", 26, top + 218, 12, muted, 550, cost_x - 32);
+    label("Spend", cost_x, top + 218, 12, muted, 550, column, false, "right");
+    label("API est.", cost_x + column, top + 218, 12, blue, 550, column, false, "right");
+    scroll_list(spend, top + 232, Math.max(0, h - top - 240), rows.length, 60, (index, y) => {
       const row = rows[index];
       box(24, y, w - 48, 1, line, null, 0);
       label(display_model(row.model || "Unknown model"), 26, y + 17, 14, white, 550, cost_x - 30);

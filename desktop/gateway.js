@@ -13,7 +13,7 @@ import {
   recover_postgres,
 } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
-import { price_usage } from "./gateway_usage.js";
+import { price_usage, subscription_usage } from "./gateway_usage.js";
 import { build_project } from "./gateway_build.js";
 import { Agent } from "./gateway_agent.js";
 
@@ -513,6 +513,8 @@ export class Gateway {
         return this.register_provider(input);
       case "sessionTitle":
         return this.session_title(input);
+      case "subscriptionUsage":
+        return subscription_usage(path.join(this.token_dir, "auth.json"), this.controller.signal);
       case "spend":
         return this.model_usage();
       case "addModel": {
