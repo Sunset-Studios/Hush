@@ -356,6 +356,19 @@ async function atlas_request(atlas, action, input) {
   if (action === "atlasFilesystem" && atlas.index) return atlas_filesystem(atlas, input);
   if (action === "atlasChanges" && atlas.index) return (await atlas.index).changes();
   if (action === "atlasDiff" && atlas.index) return (await atlas.index).diff(input.file);
+  if (action === "atlasRevertExperiment" && atlas.index) {
+    return (await atlas.index).revert_experiment(input.files, async (count) => {
+      const { response } = await dialog.showMessageBox(atlas.panel, {
+        type: "warning",
+        message: "Revert Experiment?",
+        detail: `${atlas.project}\n\nRevert all ${count} changed ${count === 1 ? "file" : "files"} to HEAD? This permanently discards staged, unstaged and unsaved Atlas edits to these files and deletes new files, including untracked files. This cannot be undone.`,
+        buttons: ["Cancel", "Revert Experiment"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return response === 1;
+    });
+  }
   if (action === "atlasRevert" && atlas.index) {
     return (await atlas.index).revert(input.file, input.version, async (added) => {
       const { response } = await dialog.showMessageBox(atlas.panel, {

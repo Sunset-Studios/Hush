@@ -66,6 +66,7 @@ to browse the full filesystem.
 | Find a file or symbol | **Ctrl/Cmd+K**. Prefix a definition with `@`, e.g. `@mount_hush`. |
 | Trace a function | Toggle **Call graph** to see likely callers on the left and callees on the right. |
 | Save changes | **Ctrl/Cmd+S**. **Revert file** discards both staged and local changes after confirmation. |
+| Revert an experiment | In Git Changes, click the **Revert Experiment** icon beside Refresh. Confirm to restore all changed files to HEAD and delete new files, including untracked files. Ignored files are left alone. |
 | Toggle the terminal | **Ctrl + backtick**. Hiding it keeps shells running; closing Atlas ends them. |
 
 <details>

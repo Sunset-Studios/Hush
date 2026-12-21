@@ -80,6 +80,8 @@ export async function mount_atlas() {
     }
   );
   const tools = toolbar(header, "tools", 40);
+  const discard = tools.add("", "Revert Experiment", revert_experiment, 40, 40, "discard").button;
+  discard.hidden = true;
   const refresh = tools.add("↻", "Refresh Changes", () => load_changes(), 40, 40, "refresh").button;
   refresh.hidden = true;
   const toggle = tools.add("", "Git changes", toggle_changes, 38, 34, "branch").button;
@@ -360,7 +362,8 @@ export async function mount_atlas() {
     back.disabled = !past.length;
     forward.disabled = !future.length;
     toggle.ariaPressed = String(filtered);
-    refresh.hidden = !filtered;
+    discard.hidden = refresh.hidden = !filtered;
+    discard.disabled = !filtered || !changes.files.length;
     cleanup?.();
     cleanup = null;
     editors.clear();
@@ -438,6 +441,22 @@ export async function mount_atlas() {
     canvas.focus();
     filesystem_action("menu", node.path);
   };
+  async function revert_experiment() {
+    if (saving || !filtered || refresh.disabled || !changes.files.length) return;
+    saving = true;
+    const files = changes.files.map((file) => file.path);
+    try {
+      if (await window.hush.atlasRevertExperiment(files)) {
+        for (const file of files) editors.drafts.delete(file);
+        await reindex();
+      }
+    } catch (error) {
+      await reindex();
+      warn(error.message);
+    } finally {
+      saving = false;
+    }
+  }
   async function revert(file, version) {
     if (saving) return;
     saving = true;
