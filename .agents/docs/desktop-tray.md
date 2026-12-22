@@ -129,6 +129,9 @@ with action `agent`; the main process checks the project against the current
 selection. `desktop/gateway_agent.js` owns the tool loop and reports activity
 through `hush:activity`. File tools use project-relative paths. The command
 tool launches a local shell with the project as its working directory.
+The gateway retries each chat completion up to three times on HTTP 408, 429,
+or 5xx, waiting 0.5, 1, then 2 seconds. Stop interrupts the wait. Only the
+model request is repeated, not the tool loop or any completed commands.
 The composer resets at launch. The panel tracks live turns by session ID and
 history key. The gateway scopes run IDs to the sending panel; activity and Stop
 are per session. The tray stays running until the last request finishes.

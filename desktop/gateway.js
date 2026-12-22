@@ -19,6 +19,7 @@ import { Agent } from "./gateway_agent.js";
 
 const run = promisify(execFile);
 const host = "127.0.0.1";
+const completion_retry_limit = 3;
 const catalog_interval = 6 * 60 * 60 * 1000;
 const chatgpt_id = /^chatgpt\/[\w.-]+$/;
 const secret = () => randomBytes(32).toString("hex");
@@ -265,16 +266,29 @@ export class Gateway {
     signal = this.controller.signal,
     method = body ? "POST" : "GET"
   ) {
-    const response = await fetch(this.url + route, {
-      method,
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      redirect: "error",
-      signal: AbortSignal.any([this.controller.signal, signal, AbortSignal.timeout(timeout)]),
-    });
-    if (!response.ok)
-      throw new Error(`LiteLLM ${route}: HTTP ${response.status} ${response.statusText}`);
-    return response.json();
+    const retry_limit = route === "/v1/chat/completions" ? completion_retry_limit : 0;
+    const active = AbortSignal.any([this.controller.signal, signal]);
+    const payload = JSON.stringify(body);
+    for (let retries = 0; ; retries++) {
+      active.throwIfAborted();
+      const response = await fetch(this.url + route, {
+        method,
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: payload,
+        redirect: "error",
+        signal: AbortSignal.any([active, AbortSignal.timeout(timeout)]),
+      });
+      if (response.ok) return response.json();
+
+      const { status, statusText } = response;
+      await response.body?.cancel();
+      const transient = status === 408 || status === 429 || status >= 500;
+      if (!transient || retries >= retry_limit) {
+        const detail = retries ? ` after ${retries} retries` : "";
+        throw new Error(`LiteLLM ${route}: HTTP ${status} ${statusText}${detail}`);
+      }
+      await delay(500 * 2 ** retries, undefined, { signal: active });
+    }
   }
 
   async session_title({ model, free_models = [], text }) {

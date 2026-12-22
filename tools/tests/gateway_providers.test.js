@@ -175,3 +175,63 @@ test("OpenRouter sync prioritizes free tool models and routes only :free IDs", a
   data.length = 0;
   await assert.rejects(gateway.invoke("registerProvider", input), /No free OpenRouter/);
 });
+
+test("each completion can recover on its last retry without changing the payload", async (t) => {
+  const gateway = new Gateway(".");
+  gateway.state = "ready";
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    bodies.push(body);
+    if (bodies.length <= 3) return new Response(null, { status: 500 });
+    if (bodies.length === 5) return new Response(null, { status: 503 });
+    const content = bodies.length === 4 ? "answer" : "summary";
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const result = await gateway.invoke("chat", {
+    model: "test",
+    messages: [{ role: "user", content: "hello" }],
+    summary: { text: "hello" },
+  });
+  assert.equal(result.summary, "summary");
+  assert.equal(bodies.length, 6);
+  assert.deepEqual(bodies.slice(0, 4), Array(4).fill(bodies[0]));
+  assert.notEqual(bodies[3], bodies[4]);
+  assert.equal(bodies[4], bodies[5]);
+});
+
+test("persistent completion errors stop after three retries", async (t) => {
+  const gateway = new Gateway(".");
+  const fetch = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 500, statusText: "Internal Server Error" })
+  );
+  await assert.rejects(
+    gateway.request("/v1/chat/completions", {}),
+    /HTTP 500 Internal Server Error after 3 retries/
+  );
+  assert.equal(fetch.mock.callCount(), 4);
+});
+
+test("permanent errors and model mutations are not retried", async (t) => {
+  const gateway = new Gateway(".");
+  const fetch = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url) => new Response(null, { status: url.endsWith("/model/new") ? 500 : 401 })
+  );
+  await assert.rejects(gateway.request("/v1/chat/completions", {}), /HTTP 401/);
+  await assert.rejects(gateway.request("/model/new", {}), /HTTP 500/);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("Stop cancels a pending completion retry", async (t) => {
+  const gateway = new Gateway(".");
+  gateway.state = "ready";
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 500 }));
+  const pending = gateway.invoke("chat", { model: "test", run_id: "run", messages: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  await gateway.invoke("stop", "run");
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
