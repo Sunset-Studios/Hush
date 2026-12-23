@@ -7,8 +7,10 @@ test window, regardless of tray settings.
 
 ## Panel behavior
 
-- The panel loads on first open, or hidden at startup when sessions need recovery. On macOS the tray app does not
-  keep a Dock icon; on Windows the panel does not get a taskbar button.
+- The panel loads on first open, or hidden at startup when sessions need recovery. On Windows the panel does not get a taskbar button.
+- Atlas and full session windows stay open when focus changes. On macOS, Hush
+  appears in the Dock and Cmd-Tab while any of these windows are open, then
+  returns to tray-only mode when the last one closes.
 - On macOS and Windows, clicking the icon opens the panel near it, within that
   display's usable area. Right-click the icon for the native menu.
 - On Linux, choose **Open panel** from the native tray menu. Linux needs a desktop

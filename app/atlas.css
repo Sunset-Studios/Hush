@@ -213,6 +213,7 @@
     cursor: grabbing;
   }
   .code {
+    anchor-scope: --editor;
     position: absolute;
     pointer-events: none;
     &::before {
@@ -230,8 +231,8 @@
   }
   .panel-resize {
     position: absolute;
-    bottom: -8px;
-    right: -8px;
+    bottom: -4px;
+    right: calc(anchor(--editor right, 0px) - 4px);
     width: 24px;
     height: 24px;
     border: 1px solid #475567;
@@ -316,6 +317,7 @@
     height: 50px;
   }
   .center {
+    anchor-name: --editor;
     display: flex;
     flex-direction: column;
     flex: 1;

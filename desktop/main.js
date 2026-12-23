@@ -157,6 +157,13 @@ async function read_attachment(filename) {
 }
 
 const session_windows = new Map();
+let active_atlas = null;
+
+function update_activation_policy() {
+  if (!tray_mode || process.platform !== "darwin" || quitting) return;
+  app.setActivationPolicy(active_atlas || session_windows.size ? "regular" : "accessory");
+}
+
 let action_editor;
 
 async function open_action_editor(owner, index) {
@@ -210,7 +217,11 @@ async function open_session(owner, snapshot) {
   });
   const contents = panel.webContents;
   session_windows.set(contents, { owner, snapshot, listening: false });
-  panel.once("closed", () => session_windows.delete(contents));
+  panel.once("closed", () => {
+    session_windows.delete(contents);
+    update_activation_policy();
+  });
+  update_activation_policy();
   try {
     await panel.loadURL(url.href);
     panel.show();
@@ -220,7 +231,6 @@ async function open_session(owner, snapshot) {
   }
 }
 
-let active_atlas = null;
 const atlas_cleanups = new Set();
 
 app.on("will-quit", (event) => {
@@ -260,8 +270,10 @@ async function open_atlas(project) {
   contents.once("destroyed", terminals.dispose);
   const atlas = { project, panel, contents, terminals };
   active_atlas = atlas;
+  update_activation_policy();
   panel.once("closed", () => {
     if (active_atlas === atlas) active_atlas = null;
+    update_activation_policy();
     if (!atlas.filesystem) return;
     const cleanup = atlas.filesystem.dispose(shell.trashItem).catch(console.error);
     atlas_cleanups.add(cleanup);
