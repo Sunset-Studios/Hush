@@ -1,4 +1,3 @@
-import { header_height } from "./atlas_layout.js";
 import { family, fit_label, surface_renderer } from "./atlas_canvas.js";
 import { atlas_ease, element, wire_visibility } from "./atlas_graph.js";
 import { mint, white, muted, surface } from "./widgets.js";
@@ -215,7 +214,7 @@ export function call_surface(parent, shown, layout) {
         const ty = top + entry.anchor;
         ctx.beginPath();
         for (const line of entry.anchors) {
-          const sy = lines.get(line) - header_height;
+          const sy = lines.get(line);
           ctx.moveTo(start, sy);
           ctx.bezierCurveTo(mid, sy, mid, ty, end, ty);
         }

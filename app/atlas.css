@@ -107,7 +107,7 @@
     height: 100%;
   }
   main {
-    overflow: hidden;
+    overflow: clip;
     isolation: isolate;
     background:
       radial-gradient(#414b5a 1px, transparent 1px) 0 0 / 21px 21px,
@@ -213,16 +213,62 @@
     cursor: grabbing;
   }
   .code {
+    position: absolute;
+    pointer-events: none;
+    &::before {
+      content: "";
+      position: absolute;
+      right: 50%;
+      left: 218px;
+      top: -35px;
+      height: 35px;
+      border: solid var(--mint);
+      border-width: 1px 1px 0 0;
+      border-top-right-radius: 10px;
+      opacity: 0.6;
+    }
+  }
+  .panel-resize {
+    position: absolute;
+    bottom: -8px;
+    right: -8px;
+    width: 24px;
+    height: 24px;
+    border: 1px solid #475567;
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--mint);
+    cursor: nwse-resize;
+    pointer-events: auto;
+    touch-action: none;
+    &:hover,
+    &:active {
+      border-color: currentColor;
+    }
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 5px;
+      background: repeating-linear-gradient(135deg, transparent 0 3px, currentColor 3px 5px);
+    }
+  }
+  .panel-content {
+    position: absolute;
     inset: 0;
-    cursor: default;
+    > .center,
+    > .preview,
+    .neighbor {
+      pointer-events: auto;
+      cursor: default;
+    }
     > .preview,
     > .center,
     > .neighbors {
       position: absolute;
-      top: var(--editor-top);
-      left: var(--gutter);
-      width: calc(100% - 2 * var(--gutter));
-      height: var(--editor-height);
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
     }
   }
   .neighbors {
