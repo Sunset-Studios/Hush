@@ -178,19 +178,22 @@ through the tray's native menu.
 The layers button launches `?atlas=1` in a frameless window scoped to the
 checkout selected at launch. Repeated clicks restore and focus the same window.
 Close Atlas before opening another checkout. Drag the header to move it. Click a folder
-to toggle its children or a file to open its execution graph or preview.
-Local functions
-follow declaration order and scope depth, with external callers on the left and
-callees on the right. Double-click a function for Code. Press Escape to step up a level. Back and Forward (Alt+Left
-and Alt+Right outside text inputs) restore visited views, including graph pan
-and expanded folders. View history uses paths and symbols to survive reindexing.
+to toggle its children or a file to expand its editor, diff or preview below it.
+The canvas and inline hosts share world coordinates. `app/atlas_panels.js` keeps
+open state and drafts by path, with a separate editor and call surface per file.
+Drag the lower-right grip to resize a panel in world coordinates (800 × 360 to
+2160 × 1440, default 1240 × 600). Click the file again or press Escape to collapse it. Amber minimap rectangles
+reveal open panels without closing them. Callers appear on the left and callees
+on the right; click a reference to reveal its definition or + to expand alongside.
+Back and Forward (Alt+Left and Alt+Right outside text inputs) restore the camera,
+filter and expanded folders without rolling back open files or drafts.
 
 The terminal button (Ctrl+backtick) toggles `app/atlas_terminal.js` below the workspace.
 Each tab runs a local shell with the user's permissions, starting in the Atlas checkout.
 Only the Atlas window can use `atlasTerminal`. `desktop/gateway_terminal.js` owns the
 PTYs, pauses output until xterm catches up, and releases shells on tab close, navigation
 or window teardown. Hiding the drawer leaves them running. Test by running commands
-in two tabs, switching views, dragging the divider and hiding and reopening the drawer.
+in two tabs, opening files, dragging the divider and hiding and reopening the drawer.
 
 Atlas starts in Changes when a branch is available. The branch icon beside search
 toggles local Git status filtering, not a comparison against another branch. Refresh it with the circular arrow. Git paths are scoped to the
@@ -214,7 +217,7 @@ The source index covers up to 3,000 regular UTF-8 source files (512 KiB
 each, about 24 million characters total). It excludes hidden paths, hard links
 and symlinks. Atlas rejects saves if the branch or source contents have changed.
 The editor reindexes after saving. Expansion state is keyed by path so it
-survives reindexing. Returning to the tree reveals the selected file.
+survives reindexing.
 Relative ES imports and unambiguous
 same-name calls in a file or its imports form the static graph. These are not
 runtime guarantees. Other supported source types open as file-level nodes.

@@ -56,7 +56,7 @@ function draw_card(ctx, box, scale, selected, hovered, focused) {
   ctx.fill();
   ctx.shadowColor = "transparent";
   ctx.lineWidth = selected ? 3 : 1;
-  ctx.strokeStyle = selected ? mint : border;
+  ctx.strokeStyle = selected || box.panel ? mint : border;
   ctx.stroke();
   if (focused) {
     ctx.strokeStyle = white;
@@ -186,6 +186,7 @@ export function create_graph(canvas, map, open, reveal) {
   const ctx = canvas.getContext("2d"),
     overview = map.getContext("2d");
   const dots = document.createElement("canvas").getContext("2d");
+  const panels = [];
   let boxes = [],
     selected,
     hovered,
@@ -203,6 +204,7 @@ export function create_graph(canvas, map, open, reveal) {
 
   function layout(positions, expanded, focus, w, h) {
     boxes = Array.from(positions.values());
+    panels.length = 0;
     selected = positions.get(focus);
     graph_width = w;
     graph_height = h;
@@ -213,8 +215,26 @@ export function create_graph(canvas, map, open, reveal) {
       box.parent = positions.get(node.parent);
       if (box.parent) box.parent.last_child = box;
       box.expanded = expanded.has(node.path);
-      box.icon = node.children ? (box.expanded ? "▾" : "▸") : node.status?.[0] || "◇";
+      box.icon = node.children
+        ? box.expanded
+          ? "▾"
+          : "▸"
+        : box.panel
+          ? "▾"
+          : node.status?.[0] || "◇";
       box.count = node.children ? String(node.children.length) : "";
+      if (box.panel) {
+        const panel = box.panel;
+        panels.push({
+          node,
+          dot: {
+            x: (panel.x * map_width) / w,
+            y: (panel.y * map_height) / h,
+            w: (panel.w * map_width) / w,
+            h: Math.max(3, (panel.h * map_height) / h),
+          },
+        });
+      }
       box.dot = {
         x: (box.x * map_width) / w,
         y: (box.y * map_height) / h,
@@ -235,6 +255,12 @@ export function create_graph(canvas, map, open, reveal) {
       dots.roundRect(dot.x, dot.y, dot.w, dot.h, 4);
       dots.fillStyle = box === selected ? mint : border;
       dots.fill();
+    }
+    for (const { dot } of panels) {
+      dots.fillStyle = "#ffd18a66";
+      dots.fillRect(dot.x, dot.y, dot.w, dot.h);
+      dots.fillStyle = "#ffd18a";
+      dots.fillRect(dot.x, dot.y, dot.w, 2);
     }
   }
 
@@ -329,8 +355,15 @@ export function create_graph(canvas, map, open, reveal) {
 
   function choose(box) {
     current = box;
-    canvas.ariaLabel = `Filesystem: ${box.node.path || box.node.name}${box.node.children ? (box.expanded ? ", expanded" : ", collapsed") : ""}`;
+    canvas.ariaLabel = `Filesystem: ${box.node.path || box.node.name}${box.node.children ? (box.expanded ? ", expanded" : ", collapsed") : box.panel ? ", open" : ""}`;
     invalidate();
+  }
+
+  function select(box) {
+    if (!box || box === selected) return;
+    selected = box;
+    choose(box);
+    cache_dots();
   }
 
   function hit(e) {
@@ -338,7 +371,10 @@ export function create_graph(canvas, map, open, reveal) {
   }
 
   function map_hit(e) {
-    return overview_box_at(boxes, e.offsetX, e.offsetY)?.node;
+    return (
+      overview_box_at(panels, e.offsetX, e.offsetY)?.node ??
+      overview_box_at(boxes, e.offsetX, e.offsetY)?.node
+    );
   }
   canvas.onpointermove = (e) => {
     mouse_x = e.offsetX;
@@ -354,11 +390,12 @@ export function create_graph(canvas, map, open, reveal) {
     if (e.altKey || e.metaKey || e.ctrlKey) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      open(current.node);
+      if (current) open(current.node);
       return;
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
+    if (!current) return;
     const next = boxes[current.index + (e.key === "ArrowDown" ? 1 : -1)];
     if (next) {
       choose(next);
@@ -379,5 +416,5 @@ export function create_graph(canvas, map, open, reveal) {
       invalidate();
     }
   });
-  return { layout, transform, hit, map_hit };
+  return { layout, transform, hit, map_hit, select };
 }

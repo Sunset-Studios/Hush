@@ -13,6 +13,7 @@ import {
   toolbar_hit,
   layout_toolbar,
   layout_editor_header,
+  resize_panel,
   tree_layout,
   zoom_offset,
   overview_offset,
@@ -190,6 +191,65 @@ test("Atlas tree keeps nested branches distinct and hides collapsed descendants"
     [...tree_layout(root, expanded).keys()],
     [root, directories.get("src"), files[0]]
   );
+});
+
+test("Atlas bounds panel resizes and reflows later files without resizing them", () => {
+  const { files } = index_sources([
+    ["a.js", ""],
+    ["b.js", ""],
+  ]);
+  const { root } = filesystem_tree(files, "checkout");
+  const state = {};
+  const opened = new Map([
+    ["a.js", state],
+    ["b.js", {}],
+  ]);
+  function panels() {
+    const layout = tree_layout(root, new Set([""]), opened);
+    return files.map((file) => layout.get(file).panel);
+  }
+  const [first, second] = panels();
+  assert.deepEqual([first.w, first.h], [1240, 600]);
+  for (const [width, height, w, h] of [
+    [0, 0, 800, 360],
+    [1500, 800, 1500, 800],
+    [3000, 2000, 2160, 1440],
+  ]) {
+    assert.ok(resize_panel(state, width, height));
+    const [a, b] = panels();
+    assert.deepEqual(a, { ...first, w, h });
+    assert.deepEqual(b, { ...second, y: second.y + h - first.h });
+  }
+});
+
+test("Atlas reserves independent inline panels without making them filesystem click targets", () => {
+  const { files } = index_sources([
+    ["src/a.js", ""],
+    ["src/b.js", ""],
+    ["c.js", ""],
+  ]);
+  const { root } = filesystem_tree(files, "checkout");
+  const expanded = new Set(["", "src"]);
+  const opened = new Map([
+    ["src/a.js", {}],
+    ["src/b.js", {}],
+  ]);
+  const layout = tree_layout(root, expanded, opened);
+  const [a, b, c] = files.map((file) => layout.get(file));
+  assert.equal(a.panel.x, a.x);
+  assert.ok(a.panel.y >= a.y + a.h);
+  assert.ok(a.panel.y + a.panel.h < b.y);
+  assert.ok(b.panel.y + b.panel.h < c.y);
+  assert.equal(c.panel, undefined);
+  const boxes = [...layout.values()];
+  assert.equal(graph_box_at(boxes, a.x, a.panel.y + 10), null);
+  assert.equal(graph_box_at(boxes, b.x, b.y), b);
+  opened.delete("src/a.js");
+  const compact = tree_layout(root, expanded, opened);
+  assert.equal(compact.get(files[1]).y, 56);
+  assert.ok(compact.get(files[1]).panel);
+  expanded.delete("src");
+  assert.equal(tree_layout(root, expanded, opened).get(files[2]).y, 56);
 });
 
 test("Atlas canvas picks only cards on the requested row and depth", () => {

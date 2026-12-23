@@ -76,14 +76,31 @@ export function overview_offset(origin, delta, map_size, graph_size, stage_size)
   return Math.max(margin - graph_size, Math.min(stage_size - margin, offset));
 }
 
-export function tree_layout(root, expanded) {
+export function resize_panel(state, width, height) {
+  const w = Math.max(800, Math.min(2160, Math.round(width)));
+  const h = Math.max(360, Math.min(1440, Math.round(height)));
+  if (state.width === w && state.height === h) return false;
+  state.width = w;
+  state.height = h;
+  return true;
+}
+
+export function tree_layout(root, expanded, opened) {
   const positions = new Map();
-  let row = 0;
+  let y = 0;
   function visit(node, depth) {
-    positions.set(node, { x: depth * 274, y: row * 56, w: 218, h: 42 });
+    const box = { x: depth * 274, y, w: 218, h: 42 };
+    positions.set(node, box);
     if (node.children?.length && expanded.has(node.path)) {
       for (const child of node.children) visit(child, depth + 1);
-    } else row++;
+    } else {
+      y += 56;
+      if (!node.children && opened?.has(node.path)) {
+        const state = opened.get(node.path);
+        box.panel = { x: box.x, y, w: state.width ?? 1240, h: state.height ?? 600 };
+        y += box.panel.h + 28;
+      }
+    }
   }
   visit(root, 0);
   return positions;

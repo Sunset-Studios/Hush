@@ -1,8 +1,7 @@
 import { atlas_search } from "./atlas_search.js";
 import { index_sources, filesystem_tree } from "./atlas_index.js";
-import { element, tree_layout, zoom_offset, overview_offset } from "./atlas_graph.js";
-import { create_editors, draw_code, draw_diff } from "./atlas_editor.js";
-import { draw_preview } from "./atlas_preview.js";
+import { element, resize_panel, tree_layout, zoom_offset, overview_offset } from "./atlas_graph.js";
+import { create_panels } from "./atlas_panels.js";
 import { mount_terminal } from "./atlas_terminal.js";
 import { create_graph } from "./atlas_canvas.js";
 import { toolbar, graph_controls, breadcrumbs_bar, status_bar } from "./atlas_shell.js";
@@ -16,10 +15,6 @@ import {
 } from "./atlas_layout.js";
 import "./atlas.css";
 
-const filesystem = 0,
-  code = 1;
-const levels = ["Filesystem", "Code"];
-
 export async function mount_atlas() {
   document.title = "Atlas · Hush";
   const root = document.body;
@@ -28,7 +23,7 @@ export async function mount_atlas() {
   const header = element(root, "header", "bar");
   header.style.height = `${header_height}px`;
   const nav = toolbar(header, "navigation", 40);
-  const home = nav.add("", "Filesystem", () => go(filesystem, tree.root), 40, 40, "brand").button;
+  const home = nav.add("", "Filesystem", () => go(tree.root), 40, 40, "brand").button;
   home.ariaLabel = "Atlas filesystem";
   home.disabled = true;
   const back = nav.add("←", "Back (Alt+Left)", () => travel(past, future), 33).button;
@@ -60,23 +55,21 @@ export async function mount_atlas() {
     changes;
   const past = [],
     future = [];
-  let level = filesystem,
-    focus = tree.root,
-    cleanup;
+  let focus = tree.root;
   let positions = new Map(),
     x = 0,
     y = 0,
     zoom = 1;
   let saving = false;
   const layout = new AtlasLayout();
-  const editors = create_editors(status, layout);
+
   const search = mount_search(
     header,
     (text) => (filtered ? changes : full_search).search(text),
     (node) => {
       if (node.file) return open_definition(node);
       if (node.children) expanded.add(node.path);
-      go(node.children ? filesystem : code, node);
+      go(node);
     }
   );
   const tools = toolbar(header, "tools", 40);
@@ -87,13 +80,28 @@ export async function mount_atlas() {
   const toggle = tools.add("", "Git changes", toggle_changes, 38, 34, "branch").button;
   toggle.disabled = !project.branch;
   const stage = element(root, "main");
-  const world = element(stage, "section", "world");
   const canvas = element(stage, "canvas", "filesystem");
   canvas.tabIndex = 0;
+  const world = element(stage, "section", "world");
+  const panels = create_panels(
+    world,
+    status,
+    save,
+    revert,
+    open_definition,
+    (file) => {
+      if (focus === file) return;
+      focus = file;
+      breadcrumbs();
+      graph.select(positions.get(file));
+    },
+    start_resize
+  );
+  const { opened, drafts, live } = panels;
   const map = element(stage, "canvas", "map");
   map.style.width = `${map_width + 2}px`;
   map.style.height = `${map_height + 2}px`;
-  canvas.hidden = map.hidden = true;
+  map.hidden = true;
   const graph = create_graph(canvas, map, open_entry, (box) => {
     stop_zoom();
     x = Math.max(16 - box.x * zoom, Math.min(x, layout.width - 16 - (box.x + box.w) * zoom));
@@ -134,15 +142,12 @@ export async function mount_atlas() {
   function snapshot() {
     return {
       filtered,
-      level,
-      path: focus.file?.path ?? focus.path,
+      path: focus.path,
       directory: !!focus.children,
-      name: focus.file && focus.name,
-      line: focus.line,
       x,
       y,
       zoom,
-      expanded: level === filesystem ? [...expanded] : null,
+      expanded: [...expanded],
     };
   }
   function remember() {
@@ -154,28 +159,15 @@ export async function mount_atlas() {
     filtered = view.filtered;
     tree = filtered ? changes.tree : full_tree;
     expanded = filtered ? changes.expanded : folders;
-    if (view.expanded) {
-      expanded.clear();
-      for (const path of view.expanded) expanded.add(path);
-    }
+    expanded.clear();
+    for (const path of view.expanded) expanded.add(path);
     const files = filtered ? changes.files : index.files;
     const file = view.directory
       ? tree.directories.get(view.path)
       : files.find((f) => f.path === view.path);
-    const symbols = view.level === filesystem ? [] : file?.symbols || [];
-    focus =
-      symbols.find((fn) => fn.name === view.name && fn.line === view.line) ||
-      symbols.find((fn) => fn.name === view.name) ||
-      (view.name ? file?.functions[0] : null) ||
-      file ||
-      tree.root;
-    level = file ? view.level : filesystem;
-    zoom = view.zoom;
-    render();
-    if (level === filesystem && file) {
-      ({ x, y } = view);
-      transform();
-    }
+    focus = file || tree.root;
+    ({ x, y, zoom } = view);
+    render(true);
   }
   function travel(from, to) {
     if (!from.length) return;
@@ -188,7 +180,7 @@ export async function mount_atlas() {
     filtered = false;
     tree = full_tree;
     expanded = folders;
-    go(filesystem, tree.root, false);
+    go(tree.root, false);
   }
   async function load_changes({ resume = false, initial = false } = {}) {
     toggle.disabled = refresh.disabled = true;
@@ -213,7 +205,7 @@ export async function mount_atlas() {
       expanded = new Set(tree.directories.keys());
       changes = { files, tree, expanded, search };
       filtered = true;
-      go(filesystem, tree.root, false);
+      go(tree.root, false);
     } catch (error) {
       warn(error.message);
     } finally {
@@ -221,36 +213,17 @@ export async function mount_atlas() {
     }
   }
   function status() {
-    let message = editors.drafts.size
-      ? `${editors.drafts.size} unsaved`
-      : level === code && focus.preview && !editors.views.size
-        ? "Read only   /   Esc to return to filesystem"
-        : level === filesystem
-          ? "Click a file to open it   /   Drag to pan   /   Scroll to zoom"
-          : "⌘ / Ctrl S to save   ·   Esc to return to filesystem";
-    if (filtered) {
-      message =
-        level === code
-          ? `${editors.drafts.size ? editors.drafts.size + " unsaved   /   " : ""}Esc to return to Changes`
-          : changes.files.length
-            ? "On-disk changes   /   Click a file to review its diff"
-            : "Working tree clean";
-      set_status(message, `${changes.files.length} changed`);
-      return;
-    }
+    const message = drafts.size
+      ? `${drafts.size} unsaved   /   Ctrl or Cmd S to save`
+      : filtered && !changes.files.length
+        ? "Working tree clean"
+        : "Click a file to expand or collapse   /   Drag to pan   /   Scroll to zoom";
     set_status(
       message,
-      `${index.files.length} files${project.skipped ? "   ·   " + project.skipped + " not indexed" : ""}`
+      filtered
+        ? `${changes.files.length} changed`
+        : `${index.files.length} files${project.skipped ? "   ·   " + project.skipped + " not indexed" : ""}`
     );
-  }
-  const trail = new Map();
-  function context(node = focus) {
-    let file = node.file || node;
-    while (file?.children)
-      file = trail.get(file) || file.children.find((child) => !child.children) || file.children[0];
-    if (!file) return {};
-    const fn = node.file ? node : trail.get(file) || file.functions[0];
-    return { file, fn };
   }
   function set_folders(open) {
     expanded.clear();
@@ -261,57 +234,44 @@ export async function mount_atlas() {
     render();
   }
   function open_entry(node) {
-    if (!node.children) return go(code, node);
-    if (expanded.has(node.path)) expanded.delete(node.path);
+    if (!node.children) {
+      if (!opened.has(node.path)) return go(node);
+      opened.delete(node.path);
+    } else if (expanded.has(node.path)) expanded.delete(node.path);
     else expanded.add(node.path);
     focus = node;
     render(true);
+    if (expanded.has(node.path)) {
+      x = Math.min(x, layout.width - (positions.get(node).x + 492) * zoom);
+      transform();
+    }
   }
-  function go(next, node = focus, record = true) {
-    const { file, fn } = context(node);
-    if (!file && next !== filesystem) return warn("Select a file first.");
-    const changed_level = next !== level;
-    if (fn) trail.set(file, fn);
-    const target = next === filesystem ? node.file || node : (fn ?? file);
-    if (record && (level !== next || focus !== target)) remember();
-    focus = target;
-    for (let dir = file?.parent; dir; dir = dir.parent) trail.set(dir, file);
-    if (next === filesystem) {
-      for (let dir = focus.parent; dir; dir = dir.parent) expanded.add(dir.path);
-    }
-    level = next;
+  function go(node, record = true) {
+    const file = node.file || node;
+    if (record && focus !== file) remember();
+    focus = file;
+    for (let dir = file.parent; dir; dir = dir.parent) expanded.add(dir.path);
+    if (!file.children && !opened.has(file.path)) opened.set(file.path, { show_calls: true });
     render();
-    if (changed_level) {
-      const frames =
-        level === code
-          ? { opacity: [0.35, 1] }
-          : { opacity: [0.35, 1], transform: ["scale(1.16)", "scale(1)"] };
-      stage.animate(frames, { duration: 300, easing: "ease-out" });
-    }
+    if (node.file) panels.jump(node);
   }
   function breadcrumbs() {
-    const { file, fn } = context();
     crumb(
-      [
-        project.name,
-        filtered ? "Changes" : null,
-        level ? file.path : focus.path,
-        level === code ? fn?.name : null,
-        focus.status && level === code
-          ? "Diff"
-          : focus.preview && level === code && !editors.views.size
-            ? "Preview"
-            : levels[level],
-      ]
+      [project.name, filtered ? "Changes" : "Filesystem", focus.path]
         .filter(Boolean)
         .join("   /   ")
     );
   }
   function transform(in_frame = false) {
+    world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
     stage.style.backgroundPosition = `${x}px ${y}px, center`;
     graph.transform(x, y, zoom, layout.width, layout.stage_height, in_frame);
   }
+  function measure_editors() {
+    for (const view of live.keys()) view.requestMeasure();
+  }
   function stop_zoom() {
+    if (zoom_frame || target_zoom !== zoom) measure_editors();
     cancelAnimationFrame(zoom_frame);
     zoom_frame = null;
     target_zoom = zoom;
@@ -332,11 +292,13 @@ export async function mount_atlas() {
     transform(true);
     controls.update(zoom);
     zoom_frame = zoom === target_zoom ? null : requestAnimationFrame(step_zoom);
+    if (!zoom_frame) measure_editors();
   }
   stage.addEventListener(
     "wheel",
     (e) => {
-      if (level !== filesystem || !e.deltaY) return;
+      if (!e.deltaY || (!e.ctrlKey && e.target.closest(".cm-editor,.neighbors,.preview-body")))
+        return;
       e.preventDefault();
       if (pointer != null) return;
 
@@ -349,7 +311,8 @@ export async function mount_atlas() {
   function layout_graph() {
     map.hidden = positions.size < 2;
     graph_width = graph_height = 0;
-    for (const box of positions.values()) {
+    for (const card of positions.values()) {
+      const box = card.panel || card;
       graph_width = Math.max(graph_width, box.x + box.w);
       graph_height = Math.max(graph_height, box.y + box.h);
     }
@@ -357,75 +320,54 @@ export async function mount_atlas() {
   }
   function render(keep_position = false) {
     pointer = null;
+    resizing = null;
     stop_zoom();
-    controls.canvas.hidden = level !== filesystem;
     back.disabled = !past.length;
     forward.disabled = !future.length;
     toggle.ariaPressed = String(filtered);
     discard.hidden = refresh.hidden = !filtered;
     discard.disabled = !filtered || !changes.files.length;
-    cleanup?.();
-    cleanup = null;
-    editors.clear();
-    world.replaceChildren();
-    positions.clear();
+    positions = tree_layout(tree.root, expanded, opened);
+    if (!positions.has(focus)) focus = tree.root;
     breadcrumbs();
     status();
-    world.classList.toggle("code", level === code);
-    canvas.hidden = map.hidden = level === code;
-    if (level === code) {
-      for (const animation of stage.getAnimations()) animation.cancel();
-
-      if (focus.status) {
-        cleanup = draw_diff(world, focus, index, editors, save, revert, open_definition);
-        return;
-      }
-      if (focus.preview) {
-        cleanup = draw_preview(world, focus, (text, panel) => {
-          const draft = editors.drafts.get(focus.path);
-          if (draft && draft.original !== text) {
-            panel.textContent = "File changed on disk. Your unsaved draft has been retained.";
-            return;
-          }
-          panel.remove();
-          const middle = element(world, "div", "center");
-          const file = { path: focus.path, name: focus.name, text };
-          editors.mount(middle, { file, name: file.name, line: 1 }, save);
-          breadcrumbs();
-          status();
-        });
-        return;
-      }
-      cleanup = draw_code(world, focus, index.functions, editors, save, (node) => go(level, node));
-      return;
-    }
-    const width = layout.width,
-      height = layout.stage_height - 90;
-    positions = tree_layout(tree.root, expanded);
     const box = positions.get(focus);
     if (!keep_position) {
-      x = 32 - Math.max(0, (box.x + box.w) * zoom - width + 64);
-      y = 40 - Math.max(0, box.y * zoom - height / 2);
-    } else if (expanded.has(focus.path)) {
-      x = Math.min(x, width - (box.x + 492) * zoom);
+      const bounds = box.panel || box;
+      const right = (bounds.x + bounds.w) * zoom;
+      const bottom = (bounds.y + bounds.h) * zoom;
+      const left = box.x * zoom,
+        top = box.y * zoom;
+      if (box.panel) {
+        x = Math.max(24 - left, Math.min(x, layout.width - right - 24));
+        y = Math.max(24 - top, Math.min(y, layout.stage_height - bottom - 70));
+      } else {
+        x = 32 - Math.max(0, right - layout.width + 64);
+        y = 40 - Math.max(0, top - (layout.stage_height - 90) / 2);
+      }
     }
     layout_graph();
     transform();
+    panels.layout(positions, index);
   }
   async function reindex() {
     project = await window.hush.atlasIndex();
     index = index_sources(project.files, project.paths);
     full_tree = filesystem_tree(index.files, project.name, project.directories);
     full_search = atlas_search(full_tree, index.files);
-    trail.clear();
     if (changes) await load_changes({ resume: true });
     else restore(snapshot());
+    if (!opened.size) return;
+    const paths = new Set(index.files.map((file) => file.path));
+    for (const path of opened.keys())
+      if (!paths.has(path) && !changes?.files.some((file) => file.path === path))
+        opened.delete(path);
   }
   async function filesystem_action(action, file) {
-    if (saving || level !== filesystem) return;
+    if (saving) return;
     saving = true;
     try {
-      if (await window.hush.atlasFilesystem(action, file, [...editors.drafts.keys()])) {
+      if (await window.hush.atlasFilesystem(action, file, [...drafts.keys()])) {
         await reindex();
       }
     } catch (error) {
@@ -447,7 +389,7 @@ export async function mount_atlas() {
     const files = changes.files.map((file) => file.path);
     try {
       if (await window.hush.atlasRevertExperiment(files)) {
-        for (const file of files) editors.drafts.delete(file);
+        for (const file of files) drafts.delete(file);
         await reindex();
       }
     } catch (error) {
@@ -462,7 +404,7 @@ export async function mount_atlas() {
     saving = true;
     try {
       if (await window.hush.atlasRevert(file.path, version)) {
-        editors.drafts.delete(file.path);
+        drafts.delete(file.path);
         await reindex();
       }
     } catch (error) {
@@ -473,15 +415,15 @@ export async function mount_atlas() {
   }
   async function save(file) {
     if (saving || !file) return;
-    const draft = editors.drafts.get(file.path);
+    const draft = drafts.get(file.path);
     if (!draft) return;
     if (draft.original !== file.text)
       return warn("File changed on disk. Cannot save a stale draft.");
     saving = true;
     try {
       await window.hush.atlasSave(file.path, draft.text);
-      const latest = editors.drafts.get(file.path);
-      if (latest === draft) editors.drafts.delete(file.path);
+      const latest = drafts.get(file.path);
+      if (latest === draft) drafts.delete(file.path);
       else if (latest) latest.original = draft.text;
       await reindex();
     } catch (error) {
@@ -491,12 +433,12 @@ export async function mount_atlas() {
     }
   }
   function open_definition(node) {
-    if (!filtered) return go(code, node);
+    if (!filtered) return go(node);
     remember();
     filtered = false;
     tree = full_tree;
     expanded = folders;
-    go(code, node, false);
+    go(node, false);
   }
   window.onkeydown = (e) => {
     const mod = e.metaKey || e.ctrlKey;
@@ -510,7 +452,6 @@ export async function mount_atlas() {
     } else if (
       mod &&
       !e.altKey &&
-      level === filesystem &&
       !e.target.closest("input,textarea,[contenteditable],.cm-editor,.terminal-panel") &&
       (e.key.toLowerCase() === "z" || (e.ctrlKey && e.key.toLowerCase() === "y"))
     ) {
@@ -522,29 +463,46 @@ export async function mount_atlas() {
       search.select();
     } else if (mod && e.key === "s") {
       e.preventDefault();
-      for (const [fn, view] of editors.views)
-        if (view.hasFocus) {
-          if (!view.state.readOnly) save(fn.file);
-          return;
-        }
-      if (level === code) {
-        const main = editors.views.entries().next().value;
-        if (main && !main[1].state.readOnly) save(main[0].file);
-      } else if (!filtered) save(context().file);
-    } else if (e.key === "Escape") {
-      if (level === code) go(filesystem);
-    } else if (e.key === "Enter" && document.activeElement === root && level === filesystem)
-      go(code);
+      for (const [view, file] of live) {
+        if (!view.hasFocus) continue;
+        if (!view.state.readOnly) save(file);
+        return;
+      }
+      for (const [view, file] of live)
+        if (file.path === focus.path && !view.state.readOnly) return save(file);
+    } else if (
+      e.key === "Escape" &&
+      !e.defaultPrevented &&
+      !e.target.closest("input,.terminal-panel") &&
+      opened.has(focus.path)
+    ) {
+      open_entry(focus);
+      canvas.focus({ preventScroll: true });
+    }
   };
   window.onbeforeunload = (e) => {
-    if (editors.drafts.size || saving) {
+    if (drafts.size || saving) {
       e.preventDefault();
       e.returnValue = "";
     }
   };
   let pointer, start_x, start_y, origin_x, origin_y, map_drag, moved, pressed;
+  let resizing;
+  function start_resize(e, file) {
+    if (e.button !== 0 || pointer != null) return;
+    e.preventDefault();
+    stop_zoom();
+    pointer = e.pointerId;
+    resizing = opened.get(file.path);
+    start_x = e.clientX;
+    start_y = e.clientY;
+    const panel = positions.get(file).panel;
+    origin_x = panel.w;
+    origin_y = panel.h;
+    e.target.setPointerCapture(pointer);
+  }
   stage.onpointerdown = (e) => {
-    if (level !== filesystem || e.button !== 0 || pointer != null) return;
+    if (e.button !== 0 || pointer != null || world.contains(e.target)) return;
     map_drag = e.target === map;
     pressed = map_drag ? graph.map_hit(e) : e.target === canvas ? graph.hit(e) : null;
     if (!map_drag && pressed) return;
@@ -573,9 +531,17 @@ export async function mount_atlas() {
     }
   };
   stage.onpointermove = (e) => {
-    if (pointer !== e.pointerId || level !== filesystem) return;
+    if (pointer !== e.pointerId) return;
     const dx = e.clientX - start_x,
       dy = e.clientY - start_y;
+    if (resizing) {
+      if (resize_panel(resizing, origin_x + dx / zoom, origin_y + dy / zoom)) {
+        positions = tree_layout(tree.root, expanded, opened);
+        layout_graph();
+        panels.layout(positions, index);
+      }
+      return;
+    }
     if (map_drag && !moved && Math.hypot(dx, dy) < 3) return;
     moved = true;
     if (map_drag) {
@@ -588,20 +554,22 @@ export async function mount_atlas() {
     transform();
   };
   stage.onlostpointercapture = (e) => {
-    if (pointer === e.pointerId) pointer = null;
+    if (pointer === e.pointerId) {
+      pointer = null;
+      resizing = null;
+    }
   };
   canvas.onclick = (e) => {
     if (pressed && pressed === graph.hit(e)) open_entry(pressed);
   };
   map.onclick = () => {
-    if (!moved && pressed) go(pressed.children ? filesystem : code, pressed);
+    if (!moved && pressed) go(pressed);
   };
   function apply_layout() {
     stage.style.height = `${layout.stage_height}px`;
     panel.style.top = `${header_height + layout.stage_height}px`;
     panel.style.height = `${layout.terminal_height}px`;
-    world.style.setProperty("--editor-height", `${layout.editor_height}px`);
-    if (level === filesystem && positions.size) transform();
+    if (positions.size) transform();
   }
 
   function set_drawer(visible, pointer_y) {
@@ -614,9 +582,6 @@ export async function mount_atlas() {
   function resize() {
     layout.resize(window.innerWidth, window.innerHeight);
     footer.style.top = `${layout.footer_top}px`;
-    world.style.setProperty("--editor-top", `${layout.editor_top}px`);
-    world.style.setProperty("--gutter", `${layout.gutter}px`);
-    world.style.setProperty("--expanded-height", `${layout.expanded_height}px`);
     apply_layout();
   }
   resize();

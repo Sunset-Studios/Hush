@@ -42,9 +42,8 @@ function editor_extensions(path, text) {
   return extensions;
 }
 
-export function create_editors(dirty_changed, layout) {
-  const drafts = new Map(),
-    views = new Map();
+export function create_editors(dirty_changed, layout, drafts, live, state) {
+  const views = new Map();
   function update_draft(file, text) {
     if (text === file.text) drafts.delete(file.path);
     else drafts.set(file.path, { text, original: file.text });
@@ -84,14 +83,13 @@ export function create_editors(dirty_changed, layout) {
       !readonly && actions.add("Saved", "Save file (Ctrl / Cmd S)", () => save(file));
     if (close) actions.add("×", "Collapse editor", close);
     const extensions = editor_extensions(file.path, text);
-    if (close)
-      extensions.push(
-        EditorView.scrollHandler.of((view, range, options) => {
-          if (options.y !== "start") return false;
-          view.scrollDOM.scrollTop = view.lineBlockAt(range.head).top - options.yMargin;
-          return true;
-        })
-      );
+    extensions.push(
+      EditorView.scrollHandler.of((view, range, options) => {
+        if (options.y !== "start") return false;
+        view.scrollDOM.scrollTop = view.lineBlockAt(range.head).top / view.scaleY - options.yMargin;
+        return true;
+      })
+    );
     if (readonly) extensions.push(EditorState.readOnly.of(true));
     if (diff) {
       if (diff.removed) card.classList.add("removed");
@@ -127,8 +125,8 @@ export function create_editors(dirty_changed, layout) {
         if (!update.docChanged || syncing) return;
         const text = update.state.sliceDoc();
         update_draft(file, text);
-        for (const [other, view] of views) {
-          if (other.file !== file) continue;
+        for (const [view, other] of live) {
+          if (other.path !== file.path || view.state.readOnly) continue;
           view.update_label();
           if (view !== update.view) view.sync(update.changes);
         }
@@ -149,6 +147,7 @@ export function create_editors(dirty_changed, layout) {
       }
     };
     views.set(fn, view);
+    live.set(view, file);
     view.set_title = (name) => {
       if (name === title && caption.ariaLabel) return;
       title = name;
@@ -157,9 +156,18 @@ export function create_editors(dirty_changed, layout) {
     };
     view.set_title(title);
     view.dispose = () => {
+      live.delete(view);
       actions.invalidate.dispose();
       view.destroy();
     };
+    if (!close && state.selection && state.doc.eq(view.state.doc)) {
+      view.dispatch({ selection: state.selection });
+      view.scrollDOM.scrollTop = state.top;
+      view.scrollDOM.scrollLeft = state.left;
+      if (state.focused) view.focus();
+      state.selection = state.doc = null;
+      return view;
+    }
     const first = diff && getChunks(view.state)?.chunks[0];
     const pos = first
       ? Math.min(first.fromB, view.state.doc.length)
@@ -170,21 +178,41 @@ export function create_editors(dirty_changed, layout) {
     });
     return view;
   }
-  return { drafts, views, clear, mount, layout, show_calls: false };
+  function remember() {
+    const main = views.values().next().value;
+    if (!main || main.state.readOnly) return;
+    state.doc = main.state.doc;
+    state.selection = main.state.selection;
+    state.focused = main.hasFocus;
+    state.top = main.scrollDOM.scrollTop;
+    state.left = main.scrollDOM.scrollLeft;
+  }
+  function jump(line) {
+    const main = views.values().next().value;
+    if (!main) return;
+    const anchor = main.state.doc.line(Math.min(line, main.state.doc.lines)).from;
+    main.dispatch({
+      selection: { anchor },
+      effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+    });
+    main.focus();
+  }
+  return { drafts, views, clear, mount, layout, state, remember, jump };
 }
 
-function visible_lines(view) {
+function visible_lines(view, parent) {
+  const origin = parent.getBoundingClientRect().top;
   const box = view.scrollDOM.getBoundingClientRect();
   const offset = view.documentTop;
   const top = box.top - offset;
-  const bottom = top + view.scrollDOM.clientHeight;
+  const bottom = top + view.scrollDOM.clientHeight * view.scaleY;
   const lines = new Map();
   function include(block) {
     if (block.bottom <= top || block.top >= bottom) return;
     if (Array.isArray(block.type)) block.type.forEach(include);
     else if (block.type === BlockType.Text) {
       const center = (Math.max(top, block.top) + Math.min(bottom, block.bottom)) / 2;
-      lines.set(view.state.doc.lineAt(block.from).number, offset + center);
+      lines.set(view.state.doc.lineAt(block.from).number, (offset + center - origin) / view.scaleY);
     }
   }
   view.viewportLineBlocks.forEach(include);
@@ -199,7 +227,7 @@ function same_visible_lines(lines, previous) {
 }
 
 export function draw_code(parent, fn, functions, editors, save, open, diff) {
-  const calls = call_surface(parent, editors.show_calls, editors.layout);
+  const calls = call_surface(parent, editors.state.show_calls, editors.layout);
   const { left, middle, right } = calls;
   let callers = diff?.callers;
   let previous_lines;
@@ -209,12 +237,12 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
       frame = requestAnimationFrame(() => {
         frame = null;
         if (!parent.contains(main.dom)) return;
-        const lines = visible_lines(main);
+        const lines = visible_lines(main, parent);
         const cursor = main.state.doc.lineAt(main.state.selection.main.head).number;
         const line = lines.has(cursor) ? cursor : lines.keys().next().value;
         const title = (line && function_at_line(fn.file, line)?.name) || fn.file.name;
         main.set_title(title);
-        if (!editors.show_calls) return;
+        if (!editors.state.show_calls) return;
         if (!same_visible_lines(lines, previous_lines)) {
           callers ??= file_callers(fn.file, functions);
           const { incoming, outgoing } = visible_neighbors(fn.file, callers, lines);
@@ -230,11 +258,11 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
     readonly: diff?.readonly,
     diff,
     refresh,
-    show_calls: editors.show_calls,
+    show_calls: editors.state.show_calls,
     toggle_calls(event) {
-      editors.show_calls = !editors.show_calls;
-      event.currentTarget.ariaPressed = String(editors.show_calls);
-      calls.toggle(editors.show_calls);
+      editors.state.show_calls = !editors.state.show_calls;
+      event.currentTarget.ariaPressed = String(editors.state.show_calls);
+      calls.toggle(editors.state.show_calls);
       refresh();
     },
   });
@@ -255,7 +283,7 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
       remove_editor(column, entry, other);
       card.replaceChildren();
       card.classList.remove("expanded");
-      const local = other === fn || (diff && other.file === fn.file);
+      const local = other.file === fn.file;
       const label =
         other.kind === "class" || other.kind === "object"
           ? `${other.kind} ${other.name}`
@@ -263,12 +291,7 @@ export function draw_code(parent, fn, functions, editors, save, open, diff) {
       entry.label = label;
       entry.link = button(card, label, other.file.path, () => {
         if (!local) return open(other);
-        const anchor = main.state.doc.line(Math.min(other.line, main.state.doc.lines)).from;
-        main.dispatch({
-          selection: { anchor },
-          effects: EditorView.scrollIntoView(anchor, { y: "center" }),
-        });
-        main.focus();
+        editors.jump(other.line);
       });
       entry.detail = `${other.file.name}:${entry.line}`;
       entry.link.ariaLabel = `${label} ${entry.detail}`;

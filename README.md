@@ -54,18 +54,22 @@ Try asking: *Where does this project handle keyboard shortcuts? Explain the flow
 
 Click the **layers** icon beside **Build & Run**. Git projects open in **Changes**.
 Select a file to review its inline diff, or click the branch icon beside search
-to browse the full filesystem.
+to browse the full filesystem. Click files to expand their editors and call graphs
+on the same map. Drag the lower-right grip to resize each editor independently.
+Open several, then zoom out to compare edits. Amber blocks on
+the minimap mark open files; click one to bring it into view. Click the file
+again or press **Esc** to collapse it without discarding its draft.
 
 ![Atlas showing the Hush panel source with its call graph open](screenshots/atlas.png)
 
 | Task | Control |
 | --- | --- |
-| Navigate the file map | Drag to pan, scroll to zoom, or click the zoom percentage to reset. |
+| Navigate the file map | Drag the background to pan, scroll over it to zoom, or click the zoom percentage to reset. Scroll inside an editor to read code. |
 | Manage files and folders | Right-click a map item to reveal it in Finder, Explorer, or your file manager, or confirm deletion. |
 | Undo / redo a deletion | Right-click a map item or press **Ctrl/Cmd+Z** / **Ctrl/Cmd+Shift+Z** on the file map. Closing Atlas ends the history and sends deleted items to the system trash. |
 | Find a file or symbol | **Ctrl/Cmd+K**. Prefix a definition with `@`, e.g. `@mount_hush`. |
-| Trace a function | Toggle **Call graph** to see likely callers on the left and callees on the right. |
-| Save changes | **Ctrl/Cmd+S**. **Revert file** discards both staged and local changes after confirmation. |
+| Trace a function | Click a caller (left) or callee (right) to jump to its definition. **Call graph** toggles those columns per file. |
+| Save changes | **Ctrl/Cmd+S** saves the focused file. **Revert file** discards both staged and local changes after confirmation. |
 | Revert an experiment | In Git Changes, click the **Revert Experiment** icon beside Refresh. Confirm to restore all changed files to HEAD and delete new files, including untracked files. Ignored files are left alone. |
 | Toggle the terminal | **Ctrl + backtick**. Hiding it keeps shells running; closing Atlas ends them. |
 
