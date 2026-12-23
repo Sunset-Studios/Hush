@@ -14,6 +14,7 @@ import { BlockType, Decoration, EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { javascript } from "@codemirror/lang-javascript";
+import { widest_line } from "./atlas_layout.js";
 import { button, element } from "./atlas_graph.js";
 
 const current_change_line = Decoration.line({ class: "cm-currentChange" });
@@ -42,7 +43,37 @@ function editor_extensions(path, text) {
   return extensions;
 }
 
-export function create_editors(dirty_changed, layout, drafts, live, state) {
+function fit_editor(view, original, fit) {
+  const previous = original ? widest_line(original.split(/\r?\n/), view.state.tabSize) : 0;
+  const context = document.createElement("canvas").getContext("2d");
+  let measured, columns;
+  const measure = {
+    read(view) {
+      const { doc, tabSize } = view.state;
+      if (doc !== measured) {
+        columns = Math.max(previous, widest_line(doc.iterLines(), tabSize));
+        measured = doc;
+      }
+      const line = view.contentDOM.querySelector(".cm-line");
+      if (!line) return;
+      const style = getComputedStyle(line);
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      context.font = style.font;
+      const chrome =
+        view.dom.parentElement.offsetWidth -
+        view.scrollDOM.clientWidth +
+        view.contentDOM.offsetLeft;
+      return chrome + padding + columns * context.measureText("0").width;
+    },
+    write(width) {
+      if (width) fit(width);
+    },
+  };
+  view.requestMeasure(measure);
+  return () => view.requestMeasure(measure);
+}
+
+export function create_editors(dirty_changed, layout, drafts, live, state, fit) {
   const views = new Map();
   function update_draft(file, text) {
     if (text === file.text) drafts.delete(file.path);
@@ -90,6 +121,7 @@ export function create_editors(dirty_changed, layout, drafts, live, state) {
         return true;
       })
     );
+    if (!close) extensions.push(EditorView.lineWrapping);
     if (readonly) extensions.push(EditorState.readOnly.of(true));
     if (diff) {
       if (diff.removed) card.classList.add("removed");
@@ -112,8 +144,10 @@ export function create_editors(dirty_changed, layout, drafts, live, state) {
     };
     update_label();
     let syncing = false;
+    let measure;
     extensions.push(
       EditorView.updateListener.of((update) => {
+        if (state.width == null && (update.docChanged || update.geometryChanged)) measure?.();
         if (
           options.refresh &&
           (update.selectionSet ||
@@ -137,6 +171,7 @@ export function create_editors(dirty_changed, layout, drafts, live, state) {
       doc: text,
       extensions,
     });
+    if (!close && state.width == null) measure = fit_editor(view, diff?.original, fit);
     view.update_label = update_label;
     view.sync = (changes) => {
       syncing = true;

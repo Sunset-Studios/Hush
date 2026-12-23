@@ -95,7 +95,8 @@ export async function mount_atlas() {
       breadcrumbs();
       graph.select(positions.get(file));
     },
-    start_resize
+    start_resize,
+    resize_panels
   );
   const { opened, drafts, live } = panels;
   const map = element(stage, "canvas", "map");
@@ -488,6 +489,11 @@ export async function mount_atlas() {
   };
   let pointer, start_x, start_y, origin_x, origin_y, map_drag, moved, pressed;
   let resizing;
+  function resize_panels() {
+    positions = tree_layout(tree.root, expanded, opened);
+    layout_graph();
+    panels.layout(positions, index);
+  }
   function start_resize(e, file) {
     if (e.button !== 0 || pointer != null) return;
     e.preventDefault();
@@ -535,11 +541,7 @@ export async function mount_atlas() {
     const dx = e.clientX - start_x,
       dy = e.clientY - start_y;
     if (resizing) {
-      if (resize_panel(resizing, origin_x + dx / zoom, origin_y + dy / zoom)) {
-        positions = tree_layout(tree.root, expanded, opened);
-        layout_graph();
-        panels.layout(positions, index);
-      }
+      if (resize_panel(resizing, origin_x + dx / zoom, origin_y + dy / zoom)) resize_panels();
       return;
     }
     if (map_drag && !moved && Math.hypot(dx, dy) < 3) return;

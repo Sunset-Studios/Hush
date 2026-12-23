@@ -1,4 +1,4 @@
-import { AtlasLayout, header_height, footer_height } from "../../app/atlas_layout.js";
+import { AtlasLayout, header_height, footer_height, widest_line } from "../../app/atlas_layout.js";
 import { atlas_search, result_at, reveal_result } from "../../app/atlas_search.js";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
@@ -13,6 +13,7 @@ import {
   toolbar_hit,
   layout_toolbar,
   layout_editor_header,
+  panel_width,
   resize_panel,
   tree_layout,
   zoom_offset,
@@ -937,6 +938,32 @@ test("Atlas preserves the dragged drawer height through hiding and temporary win
   layout.resize(400, 200);
   assert.equal(layout.stage_height, 0);
   assert.equal(layout.editor_height, 0);
+});
+
+test("Atlas fits each panel to its longest line and respects manual widths", () => {
+  const layout = new AtlasLayout();
+  layout.resize(1000, 800);
+  layout.columns(0.18, 0.18, 1);
+  const columns = widest_line(["123456", "a\tb\tc", ""], 4);
+  assert.equal(columns, 9);
+  const auto_width = panel_width((columns * 8 + 480.25) / layout.center_fraction);
+  assert.equal(auto_width, 987);
+  const { files } = index_sources([
+    ["a.js", ""],
+    ["b.js", ""],
+  ]);
+  const { root } = filesystem_tree(files, "checkout");
+  const opened = new Map([
+    ["a.js", { auto_width }],
+    ["b.js", { auto_width: panel_width(3000) }],
+  ]);
+  const widths = () => {
+    const positions = tree_layout(root, new Set([""]), opened);
+    return files.map((file) => positions.get(file).panel.w);
+  };
+  assert.deepEqual(widths(), [987, 2160]);
+  resize_panel(opened.get("a.js"), 900, 600);
+  assert.deepEqual(widths(), [900, 2160]);
 });
 
 test("Atlas call columns share the animated editor edges with the wire layer", () => {

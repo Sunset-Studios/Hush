@@ -76,8 +76,12 @@ export function overview_offset(origin, delta, map_size, graph_size, stage_size)
   return Math.max(margin - graph_size, Math.min(stage_size - margin, offset));
 }
 
+export function panel_width(width) {
+  return Math.max(800, Math.min(2160, Math.ceil(width)));
+}
+
 export function resize_panel(state, width, height) {
-  const w = Math.max(800, Math.min(2160, Math.round(width)));
+  const w = panel_width(Math.round(width));
   const h = Math.max(360, Math.min(1440, Math.round(height)));
   if (state.width === w && state.height === h) return false;
   state.width = w;
@@ -97,7 +101,12 @@ export function tree_layout(root, expanded, opened) {
       y += 56;
       if (!node.children && opened?.has(node.path)) {
         const state = opened.get(node.path);
-        box.panel = { x: box.x, y, w: state.width ?? 1240, h: state.height ?? 600 };
+        box.panel = {
+          x: box.x,
+          y,
+          w: state.width ?? state.auto_width ?? 1240,
+          h: state.height ?? 600,
+        };
         y += box.panel.h + 28;
       }
     }

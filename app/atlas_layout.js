@@ -1,7 +1,18 @@
+import { countColumn } from "@codemirror/state";
+
 export const header_height = 58;
 export const footer_height = 34;
 export const map_width = 198;
 export const map_height = 122;
+
+export function widest_line(lines, tab_size) {
+  let columns = 0;
+  for (const line of lines) {
+    const width = /^[ -~]*$/.test(line) ? line.length : countColumn(line, tab_size);
+    columns = Math.max(columns, width);
+  }
+  return columns;
+}
 
 // Share CSS-pixel bounds between immediate drawing, input and native hosts without layout reads.
 export class AtlasLayout {
@@ -42,5 +53,6 @@ export class AtlasLayout {
     this.right_x = this.gutter + this.editor_width - this.right_width;
     this.center_x = this.gutter + this.left_width + this.gap;
     this.center_width = this.right_x - this.gap - this.center_x;
+    this.center_fraction = this.center_width / this.editor_width;
   }
 }

@@ -1,10 +1,19 @@
-import { element } from "./atlas_graph.js";
+import { element, panel_width } from "./atlas_graph.js";
 import { AtlasLayout } from "./atlas_layout.js";
 import { create_editors, draw_code, draw_diff } from "./atlas_editor.js";
 import { draw_preview } from "./atlas_preview.js";
 
 // Panels own their call columns and views, but all working copies share drafts by path.
-export function create_panels(world, status, save, revert, open, select, start_resize) {
+export function create_panels(
+  world,
+  status,
+  save,
+  revert,
+  open,
+  select,
+  start_resize,
+  resize_panels
+) {
   const drafts = new Map(),
     live = new Map(),
     opened = new Map(),
@@ -30,7 +39,12 @@ export function create_panels(world, status, save, revert, open, select, start_r
     const layout = new AtlasLayout();
     layout.gutter = layout.editor_top = 0;
     size(host, layout, box);
-    const editors = create_editors(status, layout, drafts, live, state);
+    const editors = create_editors(status, layout, drafts, live, state, (width) => {
+      const target = panel_width(width / (layout.center_fraction ?? 1));
+      if (state.width != null || target === state.auto_width) return;
+      state.auto_width = target;
+      resize_panels();
+    });
     let cleanup;
     if (file.status) cleanup = draw_diff(content, file, index, editors, save, revert, open);
     else if (file.preview) {
