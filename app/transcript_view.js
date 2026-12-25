@@ -1,4 +1,4 @@
-import { render_transcript } from "./session_markdown.js";
+import { render_transcript, render_turn_usage } from "./session_markdown.js";
 import "./session.css";
 
 export function create_transcript(panel = false) {
@@ -44,7 +44,7 @@ export function create_transcript(panel = false) {
   function render_turn(index, turn) {
     const article = transcript.children[index] ?? document.createElement("article");
     const expanded = Array.from(article.querySelectorAll("details"), (group) => group.open);
-    article.innerHTML = render_transcript([turn]);
+    article.innerHTML = render_transcript([turn]) + render_turn_usage(turn.turn_usage);
     article.querySelectorAll("details").forEach((group, i) => {
       group.open = expanded[i] ?? false;
     });

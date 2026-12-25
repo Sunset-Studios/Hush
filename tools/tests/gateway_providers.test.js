@@ -184,7 +184,7 @@ test("each completion can recover on its last retry without changing the payload
     bodies.push(body);
     if (bodies.length <= 3) return new Response(null, { status: 500 });
     if (bodies.length === 5) return new Response(null, { status: 503 });
-    const content = bodies.length === 4 ? "answer" : "summary";
+    const content = bodies.length === 4 ? "answer".repeat(90) : "summary";
     return Response.json({ choices: [{ message: { content } }] });
   });
   const result = await gateway.invoke("chat", {
@@ -193,6 +193,7 @@ test("each completion can recover on its last retry without changing the payload
     summary: { text: "hello" },
   });
   assert.equal(result.summary, "summary");
+  assert.equal(result.turn_usage.requests, 6);
   assert.equal(bodies.length, 6);
   assert.deepEqual(bodies.slice(0, 4), Array(4).fill(bodies[0]));
   assert.notEqual(bodies[3], bodies[4]);

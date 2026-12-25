@@ -79,8 +79,14 @@ again or press **Esc** to collapse it without discarding its draft.
 Hush runs PostgreSQL 17 and a LiteLLM proxy on loopback. A local proxy doesn't
 keep requests local if you choose a hosted provider. For session titles, Hush
 sends up to 4,000 characters of the first prompt (without attachments) to free
-OpenRouter models first, then falls back to the starting model. Each completed
-turn also requests a summary. These requests and retries can incur charges.
+OpenRouter models first, then falls back to the starting model. Short replies
+and rapid follow-ups use local summaries. Longer replies can trigger a separate
+summary request. These requests and retries can incur charges.
+
+In long sessions Hush keeps prompts and recent replies intact and sends excerpts
+of older long replies. The model can retrieve the originals. Expand **Turn usage**
+below a reply to see requests, reported token totals, cache hits when available,
+and an estimated input breakdown. Session naming is counted separately in model usage.
 
 Hush keeps the last 30 sessions per working folder. Pending turns store
 attachments and tool results locally for recovery. Completed history keeps

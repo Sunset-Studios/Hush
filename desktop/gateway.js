@@ -15,6 +15,7 @@ import {
 import { discover_models } from "./gateway_providers.js";
 import { price_usage, subscription_usage } from "./gateway_usage.js";
 import { build_project } from "./gateway_build.js";
+import { cache_messages, record_usage } from "./gateway_context.js";
 import { Agent } from "./gateway_agent.js";
 
 const run = promisify(execFile);
@@ -26,6 +27,16 @@ const secret = () => randomBytes(32).toString("hex");
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 async function summarize_session(complete, context, reply) {
+  const text_reply = reply.trim().replace(/\s+/g, " ");
+  const previous = context.previous ?? "";
+  if (previous && previous.endsWith(text_reply)) return previous;
+  if (text_reply.length <= 480 || Date.now() - context.last_completed < 60000) {
+    const excerpt =
+      text_reply.length <= 480
+        ? text_reply
+        : `${text_reply.slice(0, 320)} … ${text_reply.slice(-150)}`;
+    return previous ? `${previous.slice(-240)} ${excerpt}` : excerpt;
+  }
   const result = await complete([
     {
       role: "system",
@@ -34,9 +45,15 @@ async function summarize_session(complete, context, reply) {
     },
     {
       role: "user",
-      content: JSON.stringify({ previous_summary: context.previous, request: context.text }),
+      content: JSON.stringify({
+        previous_summary: context.previous,
+        request: context.text.slice(0, 2000),
+      }),
     },
-    { role: "assistant", content: reply },
+    {
+      role: "assistant",
+      content: reply.length > 4000 ? `${reply.slice(0, 2000)} … ${reply.slice(-2000)}` : reply,
+    },
     {
       role: "user",
       content:
@@ -264,13 +281,15 @@ export class Gateway {
     key = this.router_key,
     timeout = 120000,
     signal = this.controller.signal,
-    method = body ? "POST" : "GET"
+    method = body ? "POST" : "GET",
+    on_retry
   ) {
     const retry_limit = route === "/v1/chat/completions" ? completion_retry_limit : 0;
     const active = AbortSignal.any([this.controller.signal, signal]);
     const payload = JSON.stringify(body);
     for (let retries = 0; ; retries++) {
       active.throwIfAborted();
+      if (retries) on_retry?.();
       const response = await fetch(this.url + route, {
         method,
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -576,19 +595,37 @@ export class Gateway {
         });
         try {
           const signal = AbortSignal.any([this.controller.signal, controller.signal]);
-          const complete = (messages, tools) =>
-            this.request(
-              "/v1/chat/completions",
-              {
-                model: input.model,
-                messages,
-                tools,
-                stream: false,
-              },
-              this.router_key,
-              120000,
-              signal
-            );
+          const stats = checkpoint?.data.turn_usage ?? {
+            requests: 0,
+            input: 0,
+            output: 0,
+            summary: 0,
+          };
+          if (checkpoint) checkpoint.data.turn_usage = stats;
+          let summarizing = false;
+          const complete = async (messages, tools) => {
+            const send = async (payload) => {
+              stats.requests++;
+              const response = await this.request(
+                "/v1/chat/completions",
+                { model: input.model, messages: payload, tools, stream: false },
+                this.router_key,
+                120000,
+                signal,
+                "POST",
+                () => stats.requests++
+              );
+              record_usage(stats, response.usage, messages, tools, summarizing);
+              return response;
+            };
+            const cached = summarizing ? messages : cache_messages(input.model, messages);
+            try {
+              return await send(cached);
+            } catch (error) {
+              if (cached === messages || !/HTTP (400|422)\b/.test(error.message)) throw error;
+              return send(messages);
+            }
+          };
           if (building) {
             const { data } = await this.list_models();
             signal.throwIfAborted();
@@ -605,19 +642,21 @@ export class Gateway {
             const agent = new Agent(project, complete, on_event, signal);
             result = await agent.run(input.messages, checkpoint);
           } else {
-            result = await complete(input.messages);
+            const agent = new Agent(null, complete, on_event, signal);
+            result = await agent.chat(input.messages, checkpoint);
           }
           const reply = result?.choices?.[0]?.message?.content;
           if (input.summary && typeof reply === "string") {
             on_event?.({ state: "reply", label: reply });
             try {
               signal.throwIfAborted();
+              summarizing = true;
               result.summary = await summarize_session(complete, input.summary, reply);
             } catch (error) {
               result.summary_error = signal.aborted ? "Summary stopped." : error.message;
             }
           }
-          return result;
+          return { ...result, turn_usage: stats };
         } finally {
           this.runs.delete(run_id);
         }

@@ -616,6 +616,8 @@ export function mount_hush() {
     Object.assign(turn, {
       running: false,
       reply,
+      turn_usage: result?.turn_usage,
+      completed_at: Date.now(),
       summary: result?.summary,
       summary_error: result?.summary_error,
       interrupted: !result,
@@ -776,7 +778,13 @@ export function mount_hush() {
       run_id: entry.id,
       model: entry.model,
       messages,
-      summary: task.transient ? undefined : { text, previous: previous?.turns.at(-1)?.summary },
+      summary: task.transient
+        ? undefined
+        : {
+            text,
+            previous: previous?.turns.at(-1)?.summary,
+            last_completed: previous?.turns.at(-1)?.completed_at,
+          },
     };
     return execute_turn(task, request, { action, previous, revision, submitted_attachments });
   }

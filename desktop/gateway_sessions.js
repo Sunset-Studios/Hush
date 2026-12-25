@@ -157,6 +157,7 @@ export class GatewaySessions {
         throw new Error("No text returned by the model.");
       checkpoint.data.completed = {
         choices: [{ message: { content: result.choices[0].message.content } }],
+        turn_usage: result.turn_usage,
         summary: result.summary,
         summary_error: result.summary_error,
       };

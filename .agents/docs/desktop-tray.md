@@ -123,9 +123,27 @@ in renderer local storage by working folder. On first save, `sessionTitle` runs
 in the background with the first configured free route or the initial turn's
 model. Match the project history key and session ID when applying the title so
 switching projects or archiving a session is safe. Untitled sessions display
-the original prompt. The gateway uses the prior summary,
-prompt text and final reply to update the summary without tools. The summary
-prompt and output stay outside the conversation history. Every new
+the original prompt. Summaries stay outside conversation history. Replies up to
+480 characters and follow-ups within a minute of completion use local text.
+Otherwise the gateway sends bounded excerpts and the previous summary without tools.
+The transcript's Turn usage includes completion attempts, including retries and summary
+requests, but not background naming. Counts come from completion usage; category
+shares are approximate character weights, not tokenizer measurements. Unreported
+usage is marked incomplete. The 30-day proxy log remains separate.
+
+`desktop/gateway_context.js` preserves all user messages and four recent exchanges.
+At 32,000 history characters it excerpts earlier long replies, retaining decision
+lines where possible. `recall_reply` reads originals from the current request only.
+Chat has no project tools and retries with full history if tools are rejected.
+Claude routes request ephemeral caching for long text prefixes. Other routes use
+automatic provider caching where available. Cache writes may cost more than plain
+input; check repeated requests rather than assuming a discount.
+
+Agent calls can batch independent tools in one completion; execution stays ordered
+for checkpointing. `read_file` takes inclusive 1-based `start_line` and `end_line`.
+Repeated calls still execute, but identical substantial output can be referenced
+instead of repeated. `brief_tests` condenses successful command output only.
+Every new
 or follow-up project turn uses `hush:gateway`
 with action `agent`; the main process checks the project against the current
 selection. `desktop/gateway_agent.js` owns the tool loop and reports activity

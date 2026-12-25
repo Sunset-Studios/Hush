@@ -4,7 +4,7 @@ import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { render_transcript } from "../../app/session_markdown.js";
+import { render_transcript, render_turn_usage } from "../../app/session_markdown.js";
 import { transcript_entries } from "../../app/transcript.js";
 import { EventEmitter } from "node:events";
 import { GatewaySessions } from "../../desktop/gateway_sessions.js";
@@ -31,6 +31,9 @@ function calls(...requests) {
 }
 
 const done = { choices: [{ message: { role: "assistant", content: "Done" } }] };
+
+const long_reply = "Detailed outcome. ".repeat(40).trim();
+const detailed = { choices: [{ message: { role: "assistant", content: long_reply } }] };
 
 test("session titles use the preferred free route without tools or conversation history", async (t) => {
   const { gateway, input } = await setup(t);
@@ -78,8 +81,8 @@ test("one tool-free summary follows the final response without changing conversa
   gateway.request = async (_, body) => {
     requests.push(structuredClone(body));
     if (requests.length === 1) return calls(["read_file", { path: "missing" }]);
-    if (requests.length === 2) return structuredClone(done);
-    assert.deepEqual(events.at(-1), { state: "reply", label: "Done" });
+    if (requests.length === 2) return structuredClone(detailed);
+    assert.deepEqual(events.at(-1), { state: "reply", label: long_reply });
     return {
       choices: [{ message: { content: "Project initialized. File missing. Extra detail." } }],
     };
@@ -90,11 +93,11 @@ test("one tool-free summary follows the final response without changing conversa
   const summary = requests[2];
   assert.equal(summary.tools, undefined);
   assert.equal(summary.model, input.model);
-  assert.equal(summary.messages.at(-2).content, "Done");
+  assert.equal(summary.messages.at(-2).content, long_reply);
   assert.match(summary.messages.at(-1).content, /one or two/);
   assert.match(summary.messages[1].content, /project was initialized/);
   assert.equal(result.summary, "Project initialized. File missing.");
-  assert.equal(result.choices[0].message.content, "Done");
+  assert.equal(result.choices[0].message.content, long_reply);
   assert.deepEqual(input.messages, [{ role: "user", content: "Work here" }]);
 });
 
@@ -103,14 +106,14 @@ test("a failed summary preserves a completed chat reply", async (t) => {
   input.summary = { text: "Question" };
   let requests = 0;
   gateway.request = async () => {
-    if (++requests === 1) return structuredClone(done);
+    if (++requests === 1) return structuredClone(detailed);
     throw new Error("Summary timed out");
   };
   const events = [];
   const result = await gateway.invoke("chat", input, (event) => events.push(event));
-  assert.deepEqual(events, [{ state: "reply", label: "Done" }]);
+  assert.deepEqual(events, [{ state: "reply", label: long_reply }]);
   assert.equal(requests, 2);
-  assert.equal(result.choices[0].message.content, "Done");
+  assert.equal(result.choices[0].message.content, long_reply);
   assert.equal(result.summary_error, "Summary timed out");
 });
 
@@ -167,7 +170,7 @@ test("agent returns tool errors and can recover using project-local shell and Gi
         return done;
     }
   };
-  assert.equal(await run(), done);
+  assert.equal((await run()).choices, done.choices);
   assert.equal(events.filter((event) => event.state === "failed").length, 4);
   assert.equal(await readFile(path.join(project, "example.txt"), "utf8"), "Hello");
 });
@@ -185,7 +188,7 @@ test("Stop interrupts the active command and skips queued calls", { timeout: 100
   await assert.rejects(pending, { name: "AbortError" });
   await assert.rejects(readFile(path.join(project, "unexpected")), { code: "ENOENT" });
   gateway.request = async () => done;
-  assert.equal(await run(), done);
+  assert.equal((await run()).choices, done.choices);
 });
 
 test("project turns can complete after more than 48 tool calls", async (t) => {
@@ -197,7 +200,7 @@ test("project turns can complete after more than 48 tool calls", async (t) => {
     assert.equal(messages.filter((message) => message.role === "tool").length, 50);
     return done;
   };
-  assert.equal(await run(), done);
+  assert.equal((await run()).choices, done.choices);
   assert.equal(events.filter((event) => event.state === "done").length, 50);
 });
 
@@ -365,10 +368,10 @@ test("parallel sessions isolate cancellation, replies and cleanup", async (t) =>
   assert.equal(requests.get("two").signal.aborted, false);
   assert.equal(requests.get("three").signal.aborted, false);
   requests.get("three").resolve(done);
-  assert.equal(await chat, done);
+  assert.equal((await chat).choices, done.choices);
   assert.equal(gateway.runs.size, 1);
   requests.get("two").resolve(done);
-  assert.equal(await second, done);
+  assert.equal((await second).choices, done.choices);
   assert.equal(gateway.runs.size, 0);
 });
 
@@ -431,12 +434,12 @@ test("quit preserves running chats, not stopped chats, and recovery reuses the o
   await restored.run(sender, "resumeSession", input.run_id);
   assert.equal(requests[0].model, input.model);
   assert.deepEqual(requests[0].messages, input.messages);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 1);
   assert.deepEqual(restored.pending(), []);
   const before_ack = new GatewaySessions(next, directory);
   const completed = await before_ack.run(sender, "resumeSession", input.run_id);
   assert.equal(completed.summary, "Done");
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 1);
   before_ack.finish(sender, input.run_id);
   assert.deepEqual(new GatewaySessions(next, directory).pending(), []);
 });
@@ -494,7 +497,7 @@ test("restart during summarization never resends the answered prompt", async (t)
       await gateway.stop();
       throw new Error("quit");
     }
-    return done;
+    return structuredClone(detailed);
   };
   assert.equal(await sessions.run(sender, "agent", request, [{ folder: project }]), null);
   const next = new Gateway(project);
@@ -508,7 +511,7 @@ test("restart during summarization never resends the answered prompt", async (t)
   const result = await restored.run(sender, "resumeSession", request.run_id, [{ folder: project }]);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].tools, undefined);
-  assert.equal(result.choices[0].message.content, "Done");
+  assert.equal(result.choices[0].message.content, long_reply);
 });
 
 async function build_setup(t) {
@@ -619,4 +622,153 @@ test("Build & Run scopes approvals to the actual checkout and branch", async (t)
     tree
   );
   assert.equal((await readFile(path.join(tree, "steps"), "utf8")).trim(), "linked");
+});
+
+test("range reads batch, reject invalid bounds and only suppress identical results", async (t) => {
+  const { gateway, project, run } = await setup(t);
+  const path_name = "lines.txt";
+  const line = "a".repeat(500);
+  await writeFile(path.join(project, path_name), `skip\n${line}\r\ntail`);
+  const range = ["read_file", { path: path_name, start_line: 2, end_line: 2 }];
+  let count = 0;
+  gateway.request = async (_, body) => {
+    if (++count === 1)
+      return calls(
+        range,
+        range,
+        ["read_file", { path: path_name, start_line: 0 }],
+        ["edit_file", { path: path_name, old_text: line, new_text: "changed" }],
+        range
+      );
+    const results = body.messages.slice(-5).map((message) => message.content);
+    assert.equal(results[0], line + "\r\n");
+    assert.match(results[1], /Identical output/);
+    assert.match(results[2], /positive line/);
+    assert.equal(results[4], "changed\r\n");
+    return done;
+  };
+  assert.equal((await run()).turn_usage.requests, 2);
+});
+
+test("brief test output only shortens successful runs", async (t) => {
+  const { gateway, run } = await setup(t);
+  let count = 0;
+  const command = `"${process.execPath}" -e "console.log('start'+'x'.repeat(2000)+'end');`;
+  gateway.request = async (_, body) => {
+    if (++count === 1)
+      return calls(
+        ["run_command", { command: command + '"', brief_tests: true }],
+        ["run_command", { command: command + 'process.exit(1)"', brief_tests: true }]
+      );
+    assert.ok(body.messages.at(-2).content.length < 900);
+    assert.match(body.messages.at(-2).content, /end/);
+    assert.match(body.messages.at(-1).content, /exited 1.\nstart/);
+    return done;
+  };
+  await run();
+});
+
+test("short replies and rapid follow-ups update summaries without extra requests", async (t) => {
+  const { gateway, input } = await setup(t);
+  input.summary = { text: "test" };
+  let count = 0;
+  gateway.request = async () => structuredClone(++count === 1 ? done : detailed);
+  const first = await gateway.invoke("chat", input);
+  assert.equal(first.summary, "Done");
+  input.summary = { text: "again", previous: first.summary, last_completed: Date.now() };
+  const second = await gateway.invoke("chat", input);
+  assert.match(second.summary, /Done Detailed outcome/);
+  assert.equal(count, 2);
+  assert.equal(second.turn_usage.summary, 0);
+});
+
+test("large chats retain prompts, recent exchanges and exact recall without exposing project tools", async (t) => {
+  const { gateway, input } = await setup(t);
+  const original = "a".repeat(18000) + "\nDecision: keep it\n" + "b".repeat(18000);
+  input.messages = [
+    { role: "user", content: "Original objective" },
+    { role: "assistant", content: original },
+    ...Array.from({ length: 4 }, (_, i) => [
+      { role: "user", content: `Keep ${i}` },
+      { role: "assistant", content: `Answer ${i}` },
+    ]).flat(),
+    ...input.messages,
+  ];
+  const history = structuredClone(input.messages);
+  let count = 0;
+  gateway.request = async (_, body) => {
+    assert.deepEqual(
+      body.tools.map((tool) => tool.function.name),
+      ["recall_reply"]
+    );
+    if (++count === 1) {
+      assert.equal(body.messages[0].content, "Original objective");
+      assert.match(body.messages[1].content, /Decision: keep it/);
+      assert.ok(body.messages[1].content.length < 1600);
+      assert.deepEqual(body.messages.slice(2), history.slice(2));
+      return calls(["recall_reply", { turn: "1" }]);
+    }
+    assert.equal(body.messages.at(-1).content, original);
+    return done;
+  };
+  const result = await gateway.invoke("chat", input);
+  assert.equal(result.turn_usage.requests, 2);
+  assert.deepEqual(input.messages, history);
+  gateway.request = async (_, body) => {
+    if (body.tools) throw new Error("HTTP 400 Unsupported tools");
+    assert.deepEqual(body.messages, history);
+    return done;
+  };
+  assert.equal((await gateway.invoke("chat", input)).turn_usage.requests, 2);
+});
+
+test("Claude caching is request-local and usage includes tool rounds and cache hits", async (t) => {
+  const { gateway, input, run } = await setup(t);
+  const prompt = "task ".repeat(3400);
+  input.messages[0].content = prompt;
+  input.model = "anthropic/claude-sonnet-4";
+  let count = 0;
+  gateway.request = async (_, body) => {
+    assert.equal(body.messages.at(-1).content[0].cache_control.type, "ephemeral");
+    const response =
+      ++count === 1 ? calls(["read_file", { path: "missing" }]) : structuredClone(done);
+    response.usage = {
+      prompt_tokens: 5000,
+      completion_tokens: 20,
+      prompt_tokens_details: { cached_tokens: count === 1 ? 0 : 4200 },
+    };
+    return response;
+  };
+  const { turn_usage } = await run();
+  assert.equal(input.messages[0].content, prompt);
+  assert.equal(turn_usage.cached, 4200);
+  assert.equal(turn_usage.input, 10000);
+  assert.equal(turn_usage.output, 40);
+  assert.ok(turn_usage.instructions > 0 && turn_usage.results > 0 && turn_usage.user > 0);
+});
+
+test("turn usage separates reported totals from estimated input shares", () => {
+  const html = render_turn_usage({
+    requests: 2,
+    input: 100,
+    output: 20,
+    cached: 60,
+    user: 20,
+    results: 60,
+    summary: 25,
+  });
+  assert.match(html, /2 requests.*120 tokens/s);
+  assert.match(html, /60%.*60 cached.*40 uncached/);
+  assert.match(html, /Prompt.*--share:25%.*Tool results.*--share:75%/s);
+  assert.match(html, /Includes 25 summary tokens/);
+});
+
+test("turn usage distinguishes partial and absent cache reports", () => {
+  assert.equal(render_turn_usage(undefined), "");
+  const unknown = render_turn_usage({ requests: 1, incomplete: true });
+  assert.match(unknown, /1 request<.*Partial.*Cache not reported/s);
+  assert.doesNotMatch(unknown, /usage-mix|NaN/);
+  const partial = render_turn_usage({ input: 100, cached: 50, cache_unknown: true });
+  assert.match(partial, /50 cached.*partial data/);
+  assert.doesNotMatch(partial, /uncached|50%/);
 });
