@@ -1,3 +1,4 @@
+import { apply_progress } from "./gateway_progress.js";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { validate_worktree } from "./gateway_git.js";
@@ -21,6 +22,8 @@ class SessionCheckpoint {
     this.file = path.join(directory, `${entry.id}.json`);
     this.data = data;
     this.owner = null;
+    this.execution = null;
+    this.run_id = null;
     this.removed = false;
     this.validating = false;
   }
@@ -46,31 +49,52 @@ class SessionCheckpoint {
   }
 
   save() {
-    if (this.removed) return;
+    if (this.removed || this.data.request.transient) return;
     const temp = `${this.file}.tmp`;
     writeFileSync(temp, JSON.stringify(this.data), { mode: 0o600, flush: true });
     renameSync(temp, this.file);
   }
 
   remove() {
-    rmSync(this.file, { force: true });
+    if (!this.data.request.transient) rmSync(this.file, { force: true });
     this.removed = true;
   }
 
-  progress({ label, state }) {
-    const turn = this.data.entry.turns.at(-1);
-    if (state === "reply") {
-      turn.reply = label;
-      this.save();
-    } else if (state === "running" || turn.steps.at(-1)?.state !== "running") {
-      turn.steps.push({ label, state });
-      if (state === "running") this.save();
-    } else turn.steps.at(-1).state = state;
+  attach(sender) {
+    this.owner = sender;
+    this.detach = () => {
+      sender.off("destroyed", this.detach);
+      sender.off("render-process-gone", this.detach);
+      sender.off("did-start-navigation", navigate);
+      this.owner = null;
+    };
+    const navigate = (details) => {
+      if (details?.isMainFrame !== false && !details?.isSameDocument) this.detach();
+    };
+    sender.once("destroyed", this.detach);
+    sender.once("render-process-gone", this.detach);
+    sender.on("did-start-navigation", navigate);
+  }
+
+  notify(progress) {
+    if (!this.owner || this.owner.isDestroyed()) return;
+    try {
+      this.owner.send("hush:activity", { ...progress, id: this.data.entry.id });
+    } catch (error) {
+      console.warn("Session panel disconnected:", error.message);
+      this.detach();
+    }
+  }
+
+  progress(event) {
+    apply_progress(this.data.entry.turns.at(-1), event);
+    if (event.state === "reply" || event.state === "running") this.save();
   }
 }
 
 export class GatewaySessions {
-  constructor(gateway, directory) {
+  constructor(gateway, directory, restart) {
+    this.restart = restart;
     this.gateway = gateway;
     this.directory = directory;
     this.records = SessionCheckpoint.load(directory);
@@ -82,13 +106,19 @@ export class GatewaySessions {
       .map(({ data }) => ({
         entry: data.entry,
         started: data.started,
+        ...(data.request.transient ? { transient: true } : {}),
         project: data.request.project ?? null,
       }));
   }
 
   restoring() {
     for (const record of this.records.values()) {
-      if (record.data.request.project && (!record.owner || record.validating)) return true;
+      if (
+        record.data.request.project &&
+        (!record.execution || record.validating) &&
+        !record.data.completed
+      )
+        return true;
     }
     return false;
   }
@@ -97,11 +127,20 @@ export class GatewaySessions {
     const checkpoint = this.records.get(id);
     if (checkpoint?.owner !== sender) return;
     checkpoint.remove();
+    checkpoint.detach();
     this.records.delete(id);
   }
 
+  stop(sender, id) {
+    const checkpoint = this.records.get(id);
+    if (checkpoint?.owner !== sender) return;
+    this.finish(sender, id);
+    checkpoint.stop_waiting?.();
+    if (this.gateway.runs.has(checkpoint.run_id))
+      return this.gateway.invoke("stop", checkpoint.run_id);
+  }
+
   async run(sender, action, input, projects) {
-    const gateway = this.gateway;
     const restoring = action === "resumeSession";
     const id = restoring ? input : input.run_id;
     let checkpoint = this.records.get(id);
@@ -120,39 +159,58 @@ export class GatewaySessions {
       checkpoint.save();
       this.records.set(id, checkpoint);
     }
-    checkpoint.owner = sender;
-    const { request, folder } = checkpoint.data;
-    const { project } = request;
-    const run_id = `${sender.id}:${id}`;
-    let detached = false;
-    const cancel = () => {
-      detached = true;
-      gateway.runs.get(run_id)?.controller.abort();
-    };
-    sender.once("destroyed", cancel);
-    sender.once("did-start-navigation", cancel);
+    checkpoint.attach(sender);
+    const attachment = checkpoint.detach;
+    if (restoring) {
+      checkpoint.notify({ state: "snapshot", turn: checkpoint.data.entry.turns.at(-1) });
+    }
+    if (!checkpoint.execution) {
+      checkpoint.run_id = `${sender.id}:${id}`;
+      checkpoint.execution = this.execute(checkpoint, restoring, projects);
+    }
     try {
-      if (checkpoint.data.completed) return checkpoint.data.completed;
-      if (restoring && project) {
-        checkpoint.validating = true;
-        if (!projects?.some((item) => item.folder === folder))
-          throw new Error("Original project unavailable.");
-        if (project !== folder) await validate_worktree(folder, project);
-        checkpoint.validating = false;
+      const result = await checkpoint.execution;
+      if (checkpoint.detach !== attachment) return null;
+      if (checkpoint.removed) return { stopped: true };
+      if (!checkpoint.owner) return null;
+      if (checkpoint.data.request.transient) this.finish(sender, id);
+      return result;
+    } catch (error) {
+      if (checkpoint.detach !== attachment) return null;
+      if (checkpoint.removed) return { stopped: true };
+      this.finish(sender, id);
+      throw error;
+    }
+  }
+
+  async execute(checkpoint, restoring, projects, can_restart = true) {
+    const { gateway } = this;
+    const { request, folder, completed } = checkpoint.data;
+    const { project } = request;
+    if (completed) return completed;
+    try {
+      if (restoring) {
+        if (project) {
+          checkpoint.validating = true;
+          if (!projects?.some((item) => item.folder === folder))
+            throw new Error("Original project unavailable.");
+          if (project !== folder) await validate_worktree(folder, project);
+          checkpoint.validating = false;
+        }
+        if (checkpoint.removed) throw new Error("Stopped by you.");
+        this.progress(checkpoint, {
+          state: "status",
+          label: "Gateway restarted. Resuming from checkpoint.",
+        });
       }
-      if (checkpoint.removed || detached || sender.isDestroyed())
-        throw new Error("Request aborted.");
       const result = await gateway.invoke(
         project ? "agent" : "chat",
-        { ...request, run_id },
-        (progress) => {
-          checkpoint.progress(progress);
-          if (!sender.isDestroyed()) sender.send("hush:activity", { ...progress, id });
-        },
+        { ...request, run_id: checkpoint.run_id },
+        (progress) => this.progress(checkpoint, progress),
         project,
         checkpoint
       );
-      if (gateway.controller.signal.aborted || detached) return null;
+      gateway.controller.signal.throwIfAborted();
       if (typeof result?.choices?.[0]?.message?.content !== "string")
         throw new Error("No text returned by the model.");
       checkpoint.data.completed = {
@@ -161,16 +219,42 @@ export class GatewaySessions {
         summary: result.summary,
         summary_error: result.summary_error,
       };
-      checkpoint.save();
-      return result;
     } catch (error) {
-      if (gateway.controller.signal.aborted || detached) return null;
-      this.finish(sender, id);
-      throw error;
-    } finally {
-      if (detached) checkpoint.owner = null;
-      sender.off("destroyed", cancel);
-      sender.off("did-start-navigation", cancel);
+      if (checkpoint.removed) throw error;
+      if (gateway.controller.signal.aborted) {
+        if (!gateway.error) return null;
+        const last = checkpoint.data.entry.turns.at(-1).steps.at(-1);
+        if (last?.state === "running")
+          this.progress(checkpoint, { state: "interrupted", label: last.label });
+        if (can_restart && this.restart) {
+          checkpoint.validating = true;
+          this.progress(checkpoint, {
+            state: "status",
+            label: `Gateway stopped: ${gateway.error} Restarting…`,
+          });
+          checkpoint.save();
+          const stopped = Promise.withResolvers();
+          checkpoint.stop_waiting = () => stopped.resolve(null);
+          const restarting = (gateway.restarting ??= this.restart(gateway).then((next) => {
+            if (next && this.gateway === gateway) this.gateway = next;
+            return next;
+          }));
+          const next = await Promise.race([restarting, stopped.promise]);
+          checkpoint.stop_waiting = null;
+          if (!next || checkpoint.removed) return null;
+          if (next.state === "ready") return this.execute(checkpoint, true, projects, false);
+          return { paused: `Gateway restart failed: ${next.error}` };
+        }
+        return { paused: `Gateway stopped: ${gateway.error}` };
+      }
+      checkpoint.data.completed = { interruption: error.message };
     }
+    checkpoint.save();
+    return checkpoint.data.completed;
+  }
+
+  progress(checkpoint, progress) {
+    checkpoint.progress(progress);
+    checkpoint.notify(progress);
   }
 }

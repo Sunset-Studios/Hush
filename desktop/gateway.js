@@ -282,31 +282,64 @@ export class Gateway {
     timeout = 120000,
     signal = this.controller.signal,
     method = body ? "POST" : "GET",
-    on_retry
+    on_retry,
+    on_attempt
   ) {
     const retry_limit = route === "/v1/chat/completions" ? completion_retry_limit : 0;
     const active = AbortSignal.any([this.controller.signal, signal]);
     const payload = JSON.stringify(body);
     for (let retries = 0; ; retries++) {
       active.throwIfAborted();
-      if (retries) on_retry?.();
-      const response = await fetch(this.url + route, {
-        method,
-        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: payload,
-        redirect: "error",
-        signal: AbortSignal.any([active, AbortSignal.timeout(timeout)]),
-      });
-      if (response.ok) return response.json();
-
-      const { status, statusText } = response;
-      await response.body?.cancel();
-      const transient = status === 408 || status === 429 || status >= 500;
-      if (!transient || retries >= retry_limit) {
-        const detail = retries ? ` after ${retries} retries` : "";
-        throw new Error(`LiteLLM ${route}: HTTP ${status} ${statusText}${detail}`);
+      const deadline = AbortSignal.timeout(timeout);
+      let response;
+      let failure;
+      const started_at = Date.now();
+      const started = performance.now();
+      const elapsed = () => Math.round(performance.now() - started);
+      let headers_ms;
+      let success = false;
+      on_attempt?.({ started_at, retries });
+      try {
+        response = await fetch(this.url + route, {
+          method,
+          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+          body: payload,
+          redirect: "error",
+          signal: AbortSignal.any([active, deadline]),
+        });
+        headers_ms = elapsed();
+        if (response.ok) {
+          const result = await response.json();
+          success = true;
+          return result;
+        }
+      } catch (error) {
+        active.throwIfAborted();
+        if (deadline.aborted || error.name === "TimeoutError")
+          failure = `Gateway request timed out after ${timeout / 1000}s`;
+        else if (
+          error instanceof TypeError ||
+          error.name === "AbortError" ||
+          error.code === "ECONNRESET"
+        )
+          failure = `Gateway connection interrupted: ${error.cause?.message || error.message}`;
+        else throw error;
+      } finally {
+        on_attempt?.({ started_at, retries, headers_ms, duration_ms: elapsed(), success });
       }
-      await delay(500 * 2 ** retries, undefined, { signal: active });
+      const prefix = on_attempt ? "Model request failed: " : "";
+      const detail = retries ? ` after ${retries} retries` : "";
+      if (!failure) {
+        const { status, statusText } = response;
+        await response.body?.cancel();
+        failure = `LiteLLM ${route}: HTTP ${status} ${statusText}`;
+        if (status !== 408 && status !== 429 && status < 500)
+          throw new Error(prefix + failure + detail);
+      }
+      if (retries >= retry_limit) throw new Error(prefix + failure + detail);
+      const wait_ms = 500 * 2 ** retries;
+      on_retry?.(`${failure}. Retrying (${retries + 1}/${retry_limit}) in ${wait_ms / 1000}s`);
+      await delay(wait_ms, undefined, { signal: active });
     }
   }
 
@@ -567,7 +600,7 @@ export class Gateway {
         return name;
       }
       case "stop":
-        this.runs.get(input)?.controller.abort();
+        this.runs.get(input)?.controller.abort(new DOMException("Stopped by you.", "AbortError"));
         if (input === undefined) this.configuring?.abort();
         return;
       case "build":
@@ -613,7 +646,13 @@ export class Gateway {
                 120000,
                 signal,
                 "POST",
-                () => stats.requests++
+                (label) => {
+                  stats.requests++;
+                  if (!building) on_event?.({ state: "status", label, started_at: Date.now() });
+                },
+                building
+                  ? undefined
+                  : (attempt) => on_event?.({ state: "model", summary: summarizing, ...attempt })
               );
               record_usage(stats, response.usage, messages, tools, summarizing);
               return response;
@@ -657,6 +696,9 @@ export class Gateway {
             }
           }
           return { ...result, turn_usage: stats };
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          throw error;
         } finally {
           this.runs.delete(run_id);
         }

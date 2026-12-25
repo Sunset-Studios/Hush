@@ -111,7 +111,12 @@ Both views use the selectable HTML transcript in `app/transcript_view.js` below 
 HTML and embedded images disabled. HTTP(S) links open in the default browser
 without navigating the session window. Prompts and tool activity are
 escaped plain text. Consecutive tool calls are grouped in a collapsed disclosure
-between messages. The main process routes turn updates by sending panel and session ID,
+between messages. Expand a group for tool durations, UTF-8 result sizes and failure reasons.
+`desktop/gateway_progress.js` applies the same events to checkpoint and panel turns.
+Live timers use wall-clock start times locally, without polling the gateway. Model timings
+show monotonic durations per attempt, including retries and summaries. Headers measure
+when fetch resolves, not time to first token: completions use non-streaming JSON.
+The main process routes turn updates by sending panel and session ID,
 updates the snapshot even while the viewer loads, and releases it on close.
 `readSession` subscribes the read-only viewer to the initial snapshot and
 subsequent turn replacements on the same ordered IPC channel. Both chat and
@@ -149,14 +154,18 @@ with action `agent`; the main process checks the project against the current
 selection. `desktop/gateway_agent.js` owns the tool loop and reports activity
 through `hush:activity`. File tools use project-relative paths. The command
 tool launches a local shell with the project as its working directory.
-The gateway retries each chat completion up to three times on HTTP 408, 429,
-or 5xx, waiting 0.5, 1, then 2 seconds. Stop interrupts the wait. Only the
+The gateway retries each chat completion up to three times on timeouts,
+connection failures, or HTTP 408, 429 or 5xx, waiting 0.5, 1, then 2 seconds. Stop interrupts the wait. Only the
 model request is repeated, not the tool loop or any completed commands.
 The composer resets at launch. The panel tracks live turns by session ID and
-history key. The gateway scopes run IDs to the sending panel; activity and Stop
-are per session. The tray stays running until the last request finishes.
-Hiding the panel keeps work running; renderer navigation or destruction cancels
-the current requests, as does gateway shutdown. Neither clears recovery data.
+history key. The main process owns the execution promise and original run ID. A
+main-frame reload or lost renderer detaches its activity listener, not the run.
+The next panel joins the same promise, receives a current turn snapshot, and can
+stop the original run. Transient actions use memory only. Build & Run remains
+bound to its window. Retry and recovery notices are transcript status entries.
+On unexpected gateway failure, active sessions share a single restart. Each
+turn can restart once; another failure leaves saved work for the next launch.
+Tray Quit never starts a replacement gateway.
 
 `desktop/gateway_sessions.js` writes one atomic checkpoint per active turn in
 `pending` (`pending-dev` for the development origin) under Electron user data.
@@ -166,8 +175,8 @@ messages and original project, validating registered worktrees without changing
 the current selection. Agent tool calls and results are checkpointed around
 execution. Missing results are reported to the model as uncertain; never
 replay a saved command directly. A saved reply skips straight to summarization.
-Stop and terminal errors remove the checkpoint; successful turns are cleared
-when the panel acknowledges history storage with `savedSession`.
+Stop removes the checkpoint immediately. Results and terminal errors wait for
+`savedSession` after the panel saves history or handles a failed draft.
 Test both tray Quit and a forced process exit mid-turn. Relaunch without
 opening the panel and verify the clock, then check the original history for
 a single completed turn. A manually stopped session must not restart.

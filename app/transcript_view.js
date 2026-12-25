@@ -1,4 +1,5 @@
-import { render_transcript, render_turn_usage } from "./session_markdown.js";
+import { duration_text } from "./transcript.js";
+import { render_attempts, render_transcript, render_turn_usage } from "./session_markdown.js";
 import "./session.css";
 
 export function create_transcript(panel = false) {
@@ -6,6 +7,7 @@ export function create_transcript(panel = false) {
   transcript.className = "transcript";
   transcript.tabIndex = 0;
   if (panel) transcript.classList.add("panel-transcript");
+  let timer;
   return { element: transcript, update };
 
   function update({ turns, index, turn }) {
@@ -21,6 +23,15 @@ export function create_transcript(panel = false) {
     if (panel) {
       const latest = turns?.at(-1) ?? turn;
       if (!latest.running) append_summary(latest);
+    }
+    clearInterval(timer);
+    const clock = transcript.querySelector("time[data-start]");
+    if (clock) {
+      const start = Number(clock.dataset.start);
+      timer = setInterval(() => {
+        if (!clock.isConnected) return clearInterval(timer);
+        clock.textContent = duration_text(Math.max(0, Date.now() - start));
+      }, 250);
     }
     if (follow) transcript.scrollTop = transcript.scrollHeight;
   }
@@ -43,10 +54,16 @@ export function create_transcript(panel = false) {
 
   function render_turn(index, turn) {
     const article = transcript.children[index] ?? document.createElement("article");
-    const expanded = Array.from(article.querySelectorAll("details"), (group) => group.open);
-    article.innerHTML = render_transcript([turn]) + render_turn_usage(turn.turn_usage);
+    const expanded = new Set();
     article.querySelectorAll("details").forEach((group, i) => {
-      group.open = expanded[i] ?? false;
+      if (group.open) expanded.add(group.className || i);
+    });
+    article.innerHTML =
+      render_transcript([turn]) +
+      render_attempts(turn.attempts) +
+      render_turn_usage(turn.turn_usage);
+    article.querySelectorAll("details").forEach((group, i) => {
+      group.open = expanded.has(group.className || i);
     });
     if (!article.isConnected) transcript.append(article);
   }

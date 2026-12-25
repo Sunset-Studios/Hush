@@ -4,7 +4,12 @@ import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { render_transcript, render_turn_usage } from "../../app/session_markdown.js";
+import { apply_progress } from "../../desktop/gateway_progress.js";
+import {
+  render_attempts,
+  render_transcript,
+  render_turn_usage,
+} from "../../app/session_markdown.js";
 import { transcript_entries } from "../../app/transcript.js";
 import { EventEmitter } from "node:events";
 import { GatewaySessions } from "../../desktop/gateway_sessions.js";
@@ -217,6 +222,8 @@ test("session transcript keeps intermediate responses in order without duplicati
     events.map((event) => event.state),
     ["response", "running", "failed", "response", "running", "failed"]
   );
+  assert.ok(events[2].duration_ms >= 0);
+  assert.ok(events[2].reason.length > 0);
   const transcript = transcript_entries([
     { text: "Earlier", reply: "Previous reply", steps: [] },
     {
@@ -226,9 +233,9 @@ test("session transcript keeps intermediate responses in order without duplicati
     },
   ]);
   assert.equal(
-    Array.from(transcript, ({ role, text }) => (role === "Tool" ? text : `${role}: ${text}`)).join(
-      "\n\n"
-    ),
+    Array.from(transcript, ({ role, text }) =>
+      role === "Tool" ? text.split(" · ").slice(0, 3).join(" · ") : `${role}: ${text}`
+    ).join("\n\n"),
     [
       "You: Earlier",
       "Hush: Previous reply",
@@ -327,7 +334,7 @@ test("full session collapses consecutive tools without hiding intermediate repli
   ]);
   assert.match(
     html,
-    /<details><summary>2 tool calls<\/summary>.*Read.*Build.*<\/details>.*Retrying/s
+    /<details><summary>2 tool calls · 1 failed<\/summary>.*Read.*Build.*<\/details>.*Retrying/s
   );
   assert.match(
     html,
@@ -396,6 +403,194 @@ function wait_for_abort(url, request, key, timeout, signal) {
   });
 }
 
+test("a replacement panel joins the same live request and can stop it", async (t) => {
+  const { gateway, project } = await setup(t);
+  const directory = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, directory);
+  const request = session_request({ model: "test", messages: [] });
+  const first = panel();
+  const second = panel();
+  second.id = 2;
+  const events = [];
+  second.send = (_, event) => events.push(event);
+  gateway.request = t.mock.fn(wait_for_abort);
+  const original = sessions.run(first, "chat", request);
+  first.emit("did-start-navigation", { isMainFrame: false });
+  first.emit("did-start-navigation", { isSameDocument: true });
+  assert.equal(sessions.pending().length, 0);
+  first.emit("did-start-navigation", { isMainFrame: true });
+  assert.equal(sessions.pending().length, 1);
+  const joined = sessions.run(second, "resumeSession", request.run_id);
+  assert.equal(events[0].state, "snapshot");
+  assert.equal(gateway.request.mock.callCount(), 1);
+  await sessions.stop(first, request.run_id);
+  assert.equal(gateway.runs.size, 1);
+  await sessions.stop(second, request.run_id);
+  assert.deepEqual(await joined, { stopped: true });
+  assert.equal(await original, null);
+  assert.equal(gateway.runs.size, 0);
+  assert.deepEqual(new GatewaySessions(gateway, directory).pending(), []);
+});
+
+test("a detached request finishes once and waits for history acknowledgement", async (t) => {
+  const { gateway, project } = await setup(t);
+  const directory = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, directory);
+  const sender = panel();
+  const request = session_request({ model: "test", messages: [] });
+  const pending = Promise.withResolvers();
+  gateway.request = t.mock.fn(() => pending.promise);
+  const running = sessions.run(sender, "chat", request);
+  sender.emit("destroyed");
+  pending.resolve(done);
+  assert.equal(await running, null);
+  assert.equal(new GatewaySessions(gateway, directory).pending().length, 1);
+  const next = panel();
+  const result = await sessions.run(next, "resumeSession", request.run_id);
+  assert.equal(result.choices[0].message.content, "Done");
+  assert.equal(gateway.request.mock.callCount(), 1);
+  sessions.finish(next, request.run_id);
+  assert.equal(next.listenerCount("destroyed"), 0);
+});
+
+test("transient turns survive navigation without creating recovery files", async (t) => {
+  const { gateway, project } = await setup(t);
+  const directory = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, directory);
+  const request = session_request({ model: "test", messages: [], transient: true });
+  const sender = panel();
+  gateway.request = async () => done;
+  const running = sessions.run(sender, "chat", request);
+  sender.emit("render-process-gone");
+  await running;
+  assert.equal(sessions.pending()[0].transient, true);
+  assert.equal(new GatewaySessions(gateway, directory).pending().length, 0);
+  await sessions.run(panel(), "resumeSession", request.run_id);
+  assert.equal(sessions.records.size, 0);
+});
+
+test("gateway failure resumes once from recorded tool output", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const directory = path.join(project, "pending");
+  const next = new Gateway(project);
+  next.state = "ready";
+  const restart = t.mock.fn(async () => next);
+  const sessions = new GatewaySessions(gateway, directory, restart);
+  const request = session_request(input);
+  let calls_made = 0;
+  gateway.request = async () => {
+    if (!calls_made++) return calls(["write_file", { path: "result.txt", content: "first" }]);
+    await writeFile(path.join(project, "result.txt"), "changed");
+    gateway.error = "Proxy exited";
+    await gateway.stop();
+    throw new Error("aborted");
+  };
+  next.request = async (_, body) => {
+    assert.equal(body.messages.at(-1).content, "File written.");
+    return done;
+  };
+  const sender = panel();
+  const result = await sessions.run(sender, "agent", request, [{ folder: project }]);
+  assert.equal(result.choices[0].message.content, "Done");
+  assert.equal(restart.mock.callCount(), 1);
+  assert.equal(await readFile(path.join(project, "result.txt"), "utf8"), "changed");
+  const html = render_transcript(request.entry.turns);
+  assert.match(html, /Gateway stopped: Proxy exited/);
+  assert.match(html, /Resuming from checkpoint/);
+  sessions.finish(sender, request.run_id);
+});
+
+test("Stop during a shared gateway restart cancels only the selected turn", async (t) => {
+  const { gateway, project } = await setup(t);
+  const directory = path.join(project, "pending");
+  const next = new Gateway(project);
+  next.state = "ready";
+  next.request = t.mock.fn(async () => done);
+  const recovery = Promise.withResolvers();
+  const restart = t.mock.fn(() => recovery.promise);
+  const sessions = new GatewaySessions(gateway, directory, restart);
+  const sender = panel();
+  const first = session_request({ model: "test", messages: [] });
+  const second = session_request({ model: "test", messages: [] });
+  gateway.request = wait_for_abort;
+  const stopped = sessions.run(sender, "chat", first);
+  const active = sessions.run(sender, "chat", second);
+  gateway.error = "Proxy exited";
+  await gateway.stop();
+  await new Promise((resolve) => setImmediate(resolve));
+  await sessions.stop(sender, first.run_id);
+  assert.deepEqual(await stopped, { stopped: true });
+  recovery.resolve(next);
+  assert.equal((await active).choices[0].message.content, "Done");
+  assert.equal(restart.mock.callCount(), 1);
+  assert.equal(next.request.mock.callCount(), 1);
+  assert.equal(new GatewaySessions(next, directory).pending().length, 1);
+});
+
+test("a second gateway failure pauses with a recoverable checkpoint", async (t) => {
+  const { gateway, project } = await setup(t);
+  const directory = path.join(project, "pending");
+  const next = new Gateway(project);
+  next.state = "ready";
+  for (const active of [gateway, next]) {
+    active.request = async () => {
+      active.error = "Database exited";
+      await active.stop();
+      throw new Error("aborted");
+    };
+  }
+  const restart = t.mock.fn(async () => next);
+  const sessions = new GatewaySessions(gateway, directory, restart);
+  const request = session_request({ model: "test", messages: [] });
+  const result = await sessions.run(panel(), "chat", request);
+  assert.match(result.paused, /Database exited/);
+  assert.equal(restart.mock.callCount(), 1);
+  assert.equal(new GatewaySessions(next, directory).pending().length, 1);
+});
+
+test("timeouts and dropped connections retry the model, not completed tools", async (t) => {
+  const { gateway, project, run, events } = await setup(t);
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    bodies.push(body);
+    if (bodies.length === 1)
+      return Response.json(calls(["write_file", { path: "sample", content: "first" }]));
+    if (bodies.length === 2) {
+      await writeFile(path.join(project, "sample"), "changed");
+      throw new DOMException("deadline", "TimeoutError");
+    }
+    if (bodies.length === 3) throw new TypeError("socket closed");
+    return Response.json(done);
+  });
+  const result = await run();
+  assert.equal(result.turn_usage.requests, 4);
+  assert.equal(await readFile(path.join(project, "sample"), "utf8"), "changed");
+  assert.deepEqual(bodies.slice(1), Array(3).fill(bodies[1]));
+  const turn = { text: "Retry", running: true, steps: [] };
+  const phases = [];
+  for (const event of events) {
+    apply_progress(turn, event);
+    if (turn.operation || event.state === "running") phases.push(render_transcript([turn]));
+  }
+  assert.match(phases[0], /Waiting for model response.*data-start="\d+"/);
+  assert.match(phases[1], /Running · write_file.*data-start="\d+"/);
+  assert.match(phases[2], /done · write_file · sample · .*13 B.*Waiting for model response/s);
+  assert.match(phases[3], /Retrying \(1\/3\) in 0.5s.*Waiting to retry/s);
+  assert.match(phases[4], /Waiting for model response · retry 1/);
+  assert.equal(turn.operation, undefined);
+  assert.deepEqual(
+    turn.attempts.map((a) => a.success),
+    [true, false, false, true]
+  );
+  assert.match(
+    render_attempts(turn.attempts),
+    /4 attempts.*headers .*total .*retry 1 · failed.*retry 2/s
+  );
+  const status = events.filter((event) => event.state === "status");
+  assert.match(status[0].label, /timed out/);
+  assert.match(status[1].label, /connection interrupted: socket closed/);
+});
+
 test("quit preserves running chats, not stopped chats, and recovery reuses the original request", async (t) => {
   const { gateway, project } = await setup(t);
   const directory = path.join(project, "pending");
@@ -415,9 +610,8 @@ test("quit preserves running chats, not stopped chats, and recovery reuses the o
   gateway.request = wait_for_abort;
   const running = sessions.run(sender, "chat", input);
   const stopped = sessions.run(sender, "chat", other);
-  sessions.finish(sender, other.run_id);
-  await gateway.invoke("stop", `1:${other.run_id}`);
-  await assert.rejects(stopped, /abort/i);
+  await sessions.stop(sender, other.run_id);
+  assert.deepEqual(await stopped, { stopped: true });
   await gateway.stop();
   assert.equal(await running, null);
   const next = new Gateway(project);

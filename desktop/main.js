@@ -405,10 +405,21 @@ async function atlas_request(atlas, action, input) {
 let sessions;
 
 function start_gateway() {
+  let closing = false;
+  async function restart(failed) {
+    await failed.stop();
+    if (closing) return null;
+    const next = new Gateway(failed.root);
+    gateway = next;
+    await next.start();
+    return closing ? null : next;
+  }
+
   gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
   sessions = new GatewaySessions(
     gateway,
-    path.join(app.getPath("userData"), development ? "pending-dev" : "pending")
+    path.join(app.getPath("userData"), development ? "pending-dev" : "pending"),
+    restart
   );
   let switching_project = false;
   ipcMain.handle("hush:gateway", async (event, action, input) => {
@@ -504,10 +515,11 @@ function start_gateway() {
     }
     if (action === "pendingSessions") return sessions.pending();
     if (action === "savedSession") {
+      if (!sessions.records.get(input)?.data.completed) return;
       event.sender.session.flushStorageData();
       return sessions.finish(event.sender, input);
     }
-    if (action === "build" || ((action === "agent" || action === "chat") && input.transient)) {
+    if (action === "build") {
       const id = input.run_id;
       if (typeof id !== "string" || !id) throw new Error("Missing session ID.");
       input.run_id = `${event.sender.id}:${id}`;
@@ -530,7 +542,7 @@ function start_gateway() {
       }
     }
     if (action === "stop" && input !== undefined) {
-      sessions.finish(event.sender, input);
+      if (sessions.records.has(input)) return sessions.stop(event.sender, input);
       return gateway.invoke("stop", `${event.sender.id}:${input}`);
     }
     if (["agent", "chat", "resumeSession"].includes(action))
@@ -552,6 +564,7 @@ function start_gateway() {
   app.on("before-quit", (event) => {
     if (quitting) return;
     event.preventDefault();
+    closing = true;
     gateway.stop().then(() => {
       quitting = true;
       app.quit();

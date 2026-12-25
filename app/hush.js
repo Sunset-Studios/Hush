@@ -1,3 +1,4 @@
+import { apply_progress } from "../desktop/gateway_progress.js";
 import { create_build_run } from "./build_run.js";
 import { create_file_picker } from "./file_picker.js";
 import { create_quick_actions } from "./quick_actions.js";
@@ -135,14 +136,10 @@ export function mount_hush() {
     if (viewing?.id === id) transcript?.update(update);
   }
 
-  api?.onActivity(({ id, label, state }) => {
+  api?.onActivity(({ id, ...event }) => {
     const run = runs.get(id);
     if (!run) return;
-    const turn = run.entry.turns.at(-1);
-    const steps = turn.steps;
-    if (state === "reply") turn.reply = label;
-    else if (state === "running" || steps.at(-1)?.state !== "running") steps.push({ label, state });
-    else steps.at(-1).state = state;
+    apply_progress(run.entry.turns.at(-1), event);
     publish_turn(run.entry);
     redraw();
   });
@@ -187,8 +184,14 @@ export function mount_hush() {
         if (spend) load_spend(spend);
         await workspace_ready;
         const pending = await api.pendingSessions();
-        for (const { entry, started, project } of pending) {
-          const task = { entry, started, project, key: `hush.sessions:${project || ""}` };
+        for (const { entry, started, project, transient } of pending) {
+          const task = {
+            entry,
+            started,
+            project,
+            transient,
+            key: `hush.sessions:${project || ""}`,
+          };
           runs.set(entry.id, task);
           if (session?.id === entry.id) clear_session();
           if (viewing?.id === entry.id) {
@@ -635,7 +638,7 @@ export function mount_hush() {
     if (current) history = sessions;
     try {
       localStorage.setItem(key, JSON.stringify(sessions));
-      if (result) api.savedSession(entry.id).catch(report);
+      api.savedSession(entry.id).catch(report);
     } catch {
       notice = "History could not be saved on this device.";
     }
@@ -772,7 +775,7 @@ export function mount_hush() {
     }
     redraw();
     const request = {
-      entry: task.transient ? undefined : entry,
+      entry,
       transient: task.transient,
       started: task.started,
       run_id: entry.id,
@@ -802,18 +805,40 @@ export function mount_hush() {
           ? await api.agent({ ...request, project })
           : await api.chat(request);
       if (result === null) return;
+      if (result.paused) {
+        status = "failed";
+        error =
+          result.paused + (task.transient ? "" : " Relaunch Hush to resume from the checkpoint.");
+        turn.running = false;
+        turn.error = error;
+        publish_turn(entry);
+        redraw();
+        return;
+      }
+      if (result.stopped && turn.reply) {
+        save_turn(task, turn.reply, { summary_error: "Summary stopped by you." });
+        return;
+      }
+      if (result.stopped) throw new DOMException("Stopped by you.", "AbortError");
+      if (result.interruption) throw new Error(result.interruption);
       const reply = result.choices[0].message.content;
       if (typeof reply !== "string") throw new Error("No text returned by the model.");
       save_turn(task, reply, result);
       completed = true;
     } catch (reason) {
-      const stopped = /abort/i.test(reason.message);
-      if (steps.length || !request) {
+      const message = reason.message.replace(
+        /^Error invoking remote method .*?(?:Error|AbortError): /,
+        ""
+      );
+      const stopped = reason.name === "AbortError";
+      const last_action = steps.findLast(
+        (step) => step.state !== "status" && step.state !== "response"
+      );
+      if (last_action || !request || turn.reply) {
         if (steps.at(-1)?.state === "running") steps.at(-1).state = "interrupted";
-        const message = stopped ? "Stopped" : reason.message;
-        const warning = `${message}. Changes may remain.`;
-        const reply = steps.length
-          ? `${warning}${task.transient ? "" : " Open the full session before continuing."}\nLast action: ${steps.at(-1).label}`
+        const warning = `${message.replace(/\.$/, "")}. Changes may remain.`;
+        const reply = last_action
+          ? `${warning}${task.transient ? "" : " Open the full session before continuing."}\nLast action: ${last_action.label}`
           : message;
         save_turn(task, reply);
         if (task.transient) {
@@ -822,7 +847,8 @@ export function mount_hush() {
         }
       } else {
         turn.running = false;
-        turn.error = stopped ? "Request stopped" : reason.message;
+        turn.error = message;
+        if (!task.transient && !stopped) api.savedSession(entry.id).catch(report);
         publish_turn(entry);
         if (viewing === entry) open();
         if (project === workspace.path && !menu) {
@@ -839,7 +865,7 @@ export function mount_hush() {
             set_value("prompt", text);
           }
           if (!stopped) report(reason);
-          else notice = "Request stopped";
+          else notice = message;
         } else if (!stopped) console.warn("Session failed:", reason);
       }
     } finally {
@@ -847,6 +873,7 @@ export function mount_hush() {
       runs.delete(entry.id);
       update_rows();
       api.sessionStatus(runs.size ? "running" : completed ? "ready" : "idle");
+      redraw();
     }
     if (completed) {
       play_ready_chime().catch((error) => console.warn("Could not play session chime:", error));

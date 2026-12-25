@@ -154,10 +154,18 @@ test("Hush provisions a private gateway and routes a saved model after restart",
   const answer = await gateway.invoke(
     "agent",
     { project, model: "test-router", messages: [{ role: "user", content: "Change the file" }] },
-    (event) => events.push(event.state),
+    (event) => events.push(event),
     project
   );
-  assert.deepEqual(events, ["running", "done", "running", "done"]);
+  assert.deepEqual(
+    events.map((event) => event.state),
+    ["model", "model", "running", "done", "running", "done", "model", "model"]
+  );
+  for (const index of [0, 6]) {
+    assert.ok(events[index].started_at > 0);
+    assert.ok(events[index + 1].success);
+    assert.ok(events[index + 1].duration_ms >= events[index + 1].headers_ms);
+  }
   assert.equal(
     answer.choices[0].message.content,
     "call_write: File written.\ncall_edit: File edited."

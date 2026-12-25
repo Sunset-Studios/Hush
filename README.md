@@ -44,7 +44,7 @@ Open **Auto → Add provider**. For coding tasks, choose a model that supports t
 Try asking: *Where does this project handle keyboard shortcuts? Explain the flow without editing files.*
 
 - **Compose:** Type `@` to insert a file path, or use the paperclip to attach contents. Press **Enter** to send or **Shift+Enter** for a new line.
-- **Follow a task:** Open a row in **Sessions** to inspect tool calls, follow up, or **Stop**. Unfinished sessions resume on relaunch. Stopping doesn't undo completed edits.
+- **Follow a task:** Open a row in **Sessions** to inspect tool calls, follow up, or **Stop**. Panel reloads reconnect to live turns. Hush retries temporary model connection failures and resumes saved sessions after a gateway restart or relaunch. The transcript times the active tool or model wait and shows retries and interruptions. Expand tool calls for durations and output sizes, or **Model timings** for request attempts. Stop prevents recovery but doesn't undo completed edits.
 - **Work in parallel:** Start another prompt while a task runs. Use the branch menu's **+ New worktree** to keep concurrent edits in separate checkouts.
 - **Reuse a prompt:** Choose **New action**, name it, and save its instructions. Click the resulting Quick Action to start a session.
 - **Pull updates:** Click the down-arrow icon on a local branch or worktree to fast-forward it without switching checkouts. Worktrees pull from their base branch.

@@ -233,6 +233,8 @@ export class Agent {
 
   async call({ name, arguments: parameters }, allowed = tools) {
     let label = name;
+    const started = performance.now();
+    const duration = () => Math.round(performance.now() - started);
     try {
       const schema = allowed.find((tool) => tool.function.name === name)?.function.parameters;
       if (!schema) throw new Error("Unknown tool.");
@@ -249,9 +251,14 @@ export class Agent {
         return this.originals.get(args.turn);
       }
       label = `${name} · ${name === "run_command" ? args.command : args.path}`.slice(0, 500);
-      this.progress({ label, state: "running" });
+      this.progress({ label, state: "running", started_at: Date.now() });
       const output = await execute(this.root, name, args, this.signal);
-      this.progress({ label, state: "done" });
+      this.progress({
+        label,
+        state: "done",
+        duration_ms: duration(),
+        bytes: Buffer.byteLength(output),
+      });
       if (name === "read_file" || name === "run_command" || name === "list_directory") {
         const key = JSON.stringify([
           name,
@@ -272,7 +279,12 @@ export class Agent {
       return output;
     } catch (error) {
       this.signal.throwIfAborted();
-      this.progress({ label, state: "failed" });
+      this.progress({
+        label,
+        state: "failed",
+        duration_ms: duration(),
+        reason: error.message.split("\n", 1)[0].slice(0, 200),
+      });
       return truncate(`Error: ${error.message}`);
     }
   }
