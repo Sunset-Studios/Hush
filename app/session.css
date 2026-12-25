@@ -6,7 +6,7 @@
   counter-reset: turn;
   position: fixed;
   inset: 104px 10px 14px;
-  padding: 22px max(14px, (100% - 780px) / 2) 32px;
+  padding: 22px 14px 32px;
   overflow: auto;
   scrollbar-gutter: stable both-edges;
   overflow-wrap: anywhere;
