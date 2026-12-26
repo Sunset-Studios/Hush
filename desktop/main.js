@@ -3,6 +3,7 @@ import path from "node:path";
 import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import {
   current_branch,
+  experiment_info,
   local_branches,
   project_files,
   remote_branches,
@@ -10,6 +11,7 @@ import {
   worktrees,
   validate_worktree,
 } from "./gateway_git.js";
+import { experiment } from "./gateway_experiments.js";
 import { tray_config } from "./config.js";
 import { serve_asset } from "./protocol.js";
 import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
@@ -372,9 +374,9 @@ async function atlas_request(atlas, action, input) {
     return (await atlas.index).revert_experiment(input.files, async (count) => {
       const { response } = await dialog.showMessageBox(atlas.panel, {
         type: "warning",
-        message: "Revert Experiment?",
+        message: "Discard all changes?",
         detail: `${atlas.project}\n\nRevert all ${count} changed ${count === 1 ? "file" : "files"} to HEAD? This permanently discards staged, unstaged and unsaved Atlas edits to these files and deletes new files, including untracked files. This cannot be undone.`,
-        buttons: ["Cancel", "Revert Experiment"],
+        buttons: ["Cancel", "Discard changes"],
         defaultId: 0,
         cancelId: 0,
       });
@@ -457,7 +459,7 @@ function start_gateway() {
       return;
     }
     const changing = ["selectProject", "openFolder", "selectBranch"].includes(action);
-    if (changing || action === "agent" || action === "build") {
+    if (changing || ["agent", "build", "openAtlas", "resumeSession"].includes(action)) {
       if (switching_project) throw new Error("Project or branch selection in progress.");
     }
     const entry =
@@ -475,6 +477,10 @@ function start_gateway() {
     if (action === "branches") {
       if (input.remote) return remote_branches(project);
       const trees = await worktrees(entry.folder);
+      for (const tree of trees) {
+        const data = await experiment_info(entry.folder, tree);
+        if (data) tree.experiment = { name: data.name, source: data.source };
+      }
       return {
         branch: await current_branch(project),
         primary_branch: trees.find((tree) => tree.primary)?.branch,
@@ -487,6 +493,14 @@ function start_gateway() {
       try {
         if (action === "selectBranch") {
           if (sessions.restoring()) throw new Error("Wait for pending sessions to restart.");
+          if (input.choice.action === "experiment") {
+            const request = input.choice.request;
+            if (active_atlas && !["review", "start"].includes(request.action))
+              throw new Error("Save your edits and close Atlas first.");
+            const result = await experiment(project, entry.folder, request, gateway.runs);
+            if (request.action === "review") return result;
+            return await select_project(entry.folder, result.selected);
+          }
           let warning = "";
           const selected = await select_branch(
             project,

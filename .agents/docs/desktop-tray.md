@@ -48,12 +48,11 @@ also accepts legacy strings. `workspace.folder` identifies the project while
 Starting a session uses the active checkout. The branch dropdown lists local
 branches and live remote heads (cached refs when unreachable). Selecting a
 branch uses `git switch` in the active checkout or opens the registered checkout
-that already holds it. **+ New branch** creates and switches in place.
-Only **+ New worktree** runs `git worktree add`, creating a sibling of the
-primary checkout from the active HEAD. For example, `project-quiet-fox`
-uses branch `hush/wt-quiet-fox`.
-The pull icon fast-forwards a local branch without changing selection. New
-worktrees record their source in `branch.<name>.hushBase` and pull its upstream
+that already holds it. **+ Branch** creates and switches in place.
+Only **+ Experiment** creates a linked checkout. Existing worktrees, including
+those created outside Hush, remain selectable by branch.
+The pull icon fast-forwards a local branch without changing selection. Legacy
+worktrees with a source in `branch.<name>.hushBase` pull its upstream
 into the worktree. Older managed worktrees without an upstream use the primary
 checkout's branch. Untracked branches use the same name on `origin` or the sole
 remote. Busy checkouts and divergent histories block updates.
@@ -67,6 +66,18 @@ branches also offer confirmed deletion via `git branch -d`.
 The main process validates agent paths at launch. Each run keeps its original
 checkout. Selection can change during a run, but `select_branch` protects busy
 checkouts from in-place switches and worktree removal.
+
+**+ Experiment** uses the same selection lock and checkout-scoped sessions. The
+`experiment` choice routes through `desktop/gateway_experiments.js`. A named
+`hush/exp-*` worktree starts from committed HEAD. Local branch config records
+its base, original branch and checkout, and acceptance commit. Review uses a
+private Git index and compares against first-parent checkpoints or live sibling
+experiments from the same base. Only checkpoints are restore targets. Mutations
+revalidate the reviewed HEAD, index and working tree. Partial staging gets its
+own commit before a full snapshot. Restore, acceptance and undo advance clean
+checkouts with fast-forward-only commits, never a forced reset or clean.
+Closing removes the worktree and metadata but leaves the checkpoint branch.
+Atlas **Discard all changes** remains a separate destructive operation, not rollback.
 
 `app/build_run.js` adds a header play icon for the active project when a model
 is available. Shift-click to configure; click the terminal icon to reopen progress.

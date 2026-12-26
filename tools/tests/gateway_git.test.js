@@ -103,52 +103,36 @@ test("switches and creates local branches without adding worktrees", async (t) =
   assert.equal((await worktrees(project)).length, 1);
 });
 
-test("explicit worktrees start at the active checkout's HEAD and can be revisited by branch", async (t) => {
+function add_worktree(project, branch = "hush/wt-quiet-fox", suffix = "quiet-fox") {
+  const path = `${realpathSync(project)}-${suffix}`;
+  git(project, "worktree", "add", "--no-track", "-b", branch, path);
+  return path;
+}
+
+test("rejects standalone creation but opens existing external worktrees by branch", async (t) => {
   const { project } = repositories(t);
+  await assert.rejects(select_branch(project, { action: "worktree" }), /Unknown branch action/);
+  const tree = add_worktree(project, "fix/ui", "external");
   writeFileSync(join(project, "dirty"), "draft");
-  const tree = await select_branch(project, { action: "worktree", name: "fix/ui" });
-  assert.equal(git(project, "branch", "--show-current"), "main");
-  assert.equal(git(tree, "branch", "--show-current"), "fix/ui");
-  assert.equal(git(tree, "status", "--short"), "");
-  git(
-    tree,
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.org",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "work"
-  );
-  const next = await select_branch(tree, { action: "worktree" });
-  const branch = git(next, "branch", "--show-current");
-  assert.match(branch, /^hush\/wt-[a-z]+-[a-z]+$/);
-  assert.equal(next, `${realpathSync(project)}-${branch.slice("hush/wt-".length)}`);
-  assert.equal(git(next, "rev-parse", "HEAD"), git(tree, "rev-parse", "HEAD"));
-  assert.equal(await select_branch(next, { action: "switch", branch: "main" }, project), project);
   assert.equal(await select_branch(project, { action: "switch", branch: "fix/ui" }), tree);
-  assert.equal((await worktrees(project)).length, 3);
+  assert.equal(await select_branch(tree, { action: "switch", branch: "main" }, project), project);
+  assert.equal((await worktrees(project)).length, 2);
 });
 
-test("recreating worktrees after legacy cleanup keeps the primary directory name", async (t) => {
+test("legacy cleanup returns to the primary checkout", async (t) => {
   const { project } = repositories(t);
-  let selected = `${realpathSync(project)}-hush-wt-1234abcd`;
-  git(project, "worktree", "add", "-b", "hush/wt-1234abcd", selected);
-  for (let cycle = 0; cycle < 3; cycle++) {
-    const branch = git(selected, "branch", "--show-current");
-    selected = await select_branch(selected, { action: "remove_worktree", branch }, project);
-    assert.equal(selected, project);
-    assert.ok(!(await local_branches(project)).includes(branch));
-    selected = await select_branch(selected, { action: "worktree" }, project);
-    const next = git(selected, "branch", "--show-current");
-    assert.equal(selected, `${realpathSync(project)}-${next.slice("hush/wt-".length)}`);
-  }
+  const branch = "hush/wt-1234abcd";
+  const selected = add_worktree(project, branch, "hush-wt-1234abcd");
+  assert.equal(
+    await select_branch(selected, { action: "remove_worktree", branch }, project),
+    project
+  );
+  assert.ok(!(await local_branches(project)).includes(branch));
 });
 
 test("only removes a clean linked checkout matching the active branch", async (t) => {
   const { project } = repositories(t);
-  const tree = await select_branch(project, { action: "worktree" });
+  const tree = add_worktree(project);
   const branch = git(tree, "branch", "--show-current");
   const choice = { action: "remove_worktree", branch };
   await assert.rejects(select_branch(project, { ...choice, branch: "main" }, tree));
@@ -165,8 +149,8 @@ test("only removes a clean linked checkout matching the active branch", async (t
 
 test("deleting an inactive worktree keeps the current checkout and checks the target", async (t) => {
   const { project } = repositories(t);
-  const active = await select_branch(project, { action: "worktree" });
-  const target = await select_branch(project, { action: "worktree" });
+  const active = add_worktree(project, "active", "active");
+  const target = add_worktree(project);
   const branch = git(target, "branch", "--show-current");
   const choice = { action: "remove_worktree", target, branch };
   await assert.rejects(select_branch(active, { ...choice, target: active }, project));
@@ -184,7 +168,7 @@ test("deletes stale local branches but not remote or checked out branches", asyn
   const branch = "hush/12345678";
   git(project, "branch", branch);
   const choice = { action: "remove_branch", branch };
-  const target = await select_branch(project, { action: "worktree", name: "manual" });
+  const target = add_worktree(project, "manual", "manual");
   await assert.rejects(select_branch(project, { ...choice, remote: "origin" }));
   await assert.rejects(select_branch(project, { ...choice, branch: "main" }));
   await assert.rejects(select_branch(project, { ...choice, branch: "manual" }));
@@ -196,7 +180,7 @@ test("deletes stale local branches but not remote or checked out branches", asyn
 
 test("preserves unmerged commits during worktree cleanup and manual deletion", async (t) => {
   const { project } = repositories(t);
-  const tree = await select_branch(project, { action: "worktree" });
+  const tree = add_worktree(project);
   const branch = git(tree, "branch", "--show-current");
   git(
     tree,
@@ -240,7 +224,7 @@ test("keeps the selected project subfolder across worktrees", async (t) => {
     "-m",
     "add app"
   );
-  const tree = await select_branch(folder, { action: "worktree" });
+  const tree = join(add_worktree(project), "my app");
   assert.deepEqual(await project_files(tree), ["tracked"]);
   assert.equal(await select_branch(tree, { action: "switch", branch: "main" }, folder), folder);
   git(project, "branch", "missing", "HEAD~1");
@@ -327,7 +311,7 @@ test("busy checkouts allow worktree navigation but not replacement or removal", 
   git(project, "branch", "other");
   await assert.rejects(select(project, { action: "switch", branch: "other" }), /in use/);
   await assert.rejects(select(project, { action: "create", name: "new" }), /in use/);
-  const linked = await select(project, { action: "worktree", name: "linked" });
+  const linked = add_worktree(project, "linked", "linked");
   runs.set("second", { project: linked });
   assert.equal(await select(linked, { action: "switch", branch: "main" }), project);
   assert.equal(await select(project, { action: "switch", branch: "linked" }), linked);
@@ -368,8 +352,9 @@ test("pull updates checked out and inactive branches without switching", async (
 test("worktree pull uses the original base upstream after the primary switches", async (t) => {
   const { origin, project } = repositories(t);
   git(project, "switch", "-c", "base", "origin/main");
-  const target = await select_branch(project, { action: "worktree" });
+  const target = add_worktree(project);
   const branch = git(target, "branch", "--show-current");
+  git(project, "config", `branch.${branch}.hushBase`, "base");
   git(project, "switch", "-c", "unrelated");
   const before = git(project, "rev-parse", "HEAD");
   const latest = advance(origin);
@@ -385,9 +370,8 @@ test("worktree pull uses the original base upstream after the primary switches",
 
 test("older managed worktrees without tracking pull from the primary branch", async (t) => {
   const { origin, project } = repositories(t);
-  const target = await select_branch(project, { action: "worktree" });
+  const target = add_worktree(project);
   const branch = git(target, "branch", "--show-current");
-  git(project, "config", "--unset", `branch.${branch}.hushBase`);
   const latest = advance(origin);
   assert.equal(await select_branch(target, { action: "pull", branch, target }, project), target);
   assert.equal(git(target, "rev-parse", "HEAD"), latest);

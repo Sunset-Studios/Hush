@@ -352,11 +352,13 @@ export function mount_hush() {
       const locals = [];
       for (const name of result.branches) {
         const tree = trees.get(name);
-        const kind = tree
-          ? "Worktree"
-          : name === result.primary_branch
-            ? "Primary checkout"
-            : "Local branch";
+        const kind = tree?.experiment
+          ? `Experiment · ${tree.experiment.source}`
+          : tree
+            ? "Worktree"
+            : name === result.primary_branch
+              ? "Primary checkout"
+              : "Local branch";
         const detail = tree ? `${kind} · ${tree.directory.split(/[\\/]/).pop()}` : kind;
         const entry = {
           name,
@@ -405,11 +407,13 @@ export function mount_hush() {
     choosing_project = true;
     error = "";
     files.close();
-    notice = "Switching branch…";
+    notice = choice.action === "experiment" ? "Updating experiment…" : "Switching branch…";
     if (choice.action === "pull") notice = `Pulling into ${choice.branch}…`;
-    if (choice.action === "worktree") notice = "Creating worktree…";
     if (choice.action === "remove_branch") notice = "Deleting branch…";
-    if (choice.action === "remove_worktree") notice = "Deleting worktree…";
+    if (choice.action === "remove_worktree")
+      notice = branch_list?.deleting?.tree?.experiment
+        ? "Closing experiment…"
+        : "Deleting worktree…";
     redraw();
     try {
       const selected = await api.selectBranch(workspace.path, choice);
@@ -1021,14 +1025,53 @@ export function mount_hush() {
     }
   }
 
+  async function review_experiment(branch, against) {
+    if (choosing_project) return;
+    choosing_project = true;
+    notice = "Comparing changes…";
+    error = "";
+    redraw();
+    try {
+      const review = await api.selectBranch(workspace.path, {
+        action: "experiment",
+        request: { action: "review", branch, against },
+      });
+      const lines = [];
+      for (const line of review.diff.split("\n")) {
+        const text = line.replaceAll("\t", "    ");
+        const color = line.startsWith("+")
+          ? mint
+          : line.startsWith("-")
+            ? "#ffada6"
+            : line.startsWith("@@")
+              ? "#a3ceff"
+              : white;
+        for (let i = 0; i < Math.max(1, text.length); i += 60)
+          lines.push({ text: text.slice(i, i + 60), color });
+      }
+      branch_list.review = { ...review, branch, lines, offset: 0 };
+    } catch (reason) {
+      report(reason);
+    } finally {
+      notice = "";
+      choosing_project = false;
+      redraw();
+    }
+  }
+
   function create_branch() {
     const name = controls.new_branch?.value.trim();
     if (!name) {
-      error = "Enter a branch name.";
+      error =
+        branch_list.creating === "experiment"
+          ? "Enter an experiment name."
+          : "Enter a branch name.";
       redraw();
       return;
     }
-    select_branch({ action: "create", name });
+    if (branch_list.creating === "experiment")
+      select_branch({ action: "experiment", request: { action: "start", name } });
+    else select_branch({ action: "create", name });
   }
 
   const switcher_top = 98;
@@ -1042,10 +1085,10 @@ export function mount_hush() {
     box(24, bottom - 56, w - 48, 1, line, null, 0);
   }
 
-  function switcher_action(title, x, y, width, action, primary = true) {
-    const color = primary ? mint : white;
-    const fill = primary ? "#203933" : "#2c3846";
-    const border = primary ? "#365953" : "#425064";
+  function switcher_action(title, x, y, width, action) {
+    const color = mint;
+    const fill = "#203933";
+    const border = "#365953";
     if (choosing_project) box(x, y, width, 36, fill, border, 8);
     else button(title, x, y, width, 36, action, fill, border, 8);
     icon("add", x + 19, y + 18, 17, color);
@@ -1061,6 +1104,107 @@ export function mount_hush() {
     }
   }
 
+  function draw_experiment(w, bottom, review) {
+    const { branch, points, from, head, tree, staged, accepted, base, source, confirm } = review;
+    const point = points.find((item) => item.id === from);
+    const status = accepted
+      ? "Accepted"
+      : !review.can_accept
+        ? "Source moved"
+        : review.dirty
+          ? "Local changes"
+          : "Saved";
+    function action(title, x, y, width, callback, primary = false) {
+      if (!choosing_project)
+        button(title, x, y, width, 32, callback, primary ? "#203933" : "#2c3846");
+      label(title, x, y + 16, 13, primary ? mint : white, 550, width, false, "center");
+    }
+    label(review.name, 24, 70, 16, white, 650, w - 150);
+    action("Branches", w - 116, 54, 92, () => {
+      branch_list.review = null;
+      error = "";
+    });
+    label(`${source} · ${base.slice(0, 8)}  /  ${status}`, 24, 105, 13, muted, 500, w - 48);
+    const run = (action) =>
+      select_branch({
+        action: "experiment",
+        request: { action, branch, against: from, head, tree, staged, accepted },
+      });
+    if (confirm) {
+      const message = {
+        restore: `Restore the experiment to ${from.slice(0, 8)}?`,
+        accept: `Commit the reviewed snapshot to ${source}?`,
+        undo: `Undo acceptance on ${source}?`,
+        checkpoint: "Save all staged, local and new files?",
+      }[confirm];
+      label(message, 24, 158, 15, white, 600, w - 48);
+      label(
+        confirm === "undo"
+          ? "Adds a reversing commit. The experiment stays intact."
+          : "Changes are checkpointed first. Ignored files stay local.",
+        24,
+        190,
+        13,
+        muted,
+        500,
+        w - 48
+      );
+      action("Cancel", 24, 230, 120, () => {
+        review.confirm = null;
+        error = "";
+      });
+      action("Confirm", w - 144, 230, 120, () => run(confirm), true);
+      return;
+    }
+    if (review.history) {
+      action("Back to diff", 24, 126, 120, () => {
+        review.history = false;
+        review.offset = 0;
+      });
+      label("Choose a checkpoint or experiment", 158, 142, 13, muted);
+      scroll_list(review, 172, bottom - 186, points.length, 42, (index, y, start, visible) => {
+        const item = points[index];
+        if (!choosing_project)
+          button(item.id, 20, start, w - 40, visible, () => review_experiment(branch, item.id));
+        label(item.peer ? "Experiment" : item.id.slice(0, 8), 26, y + 21, 13, mint, 500, 80, true);
+        label(item.name, 112, y + 21, 13, white, 500, w - 140);
+      });
+      return;
+    }
+    action("Checkpoints", 24, 126, 112, () => {
+      review.history = true;
+      review.offset = 0;
+    });
+    label(
+      point.peer ? `vs ${point.name} (live)` : `vs ${from.slice(0, 8)} · ${point.name}`,
+      146,
+      142,
+      12,
+      muted,
+      500,
+      w - 266
+    );
+    action("Refresh", w - 110, 126, 86, () => review_experiment(branch, from));
+    box(20, 170, w - 40, bottom - 236, inset, line, 8);
+    if (!review.diff) label("No differences", 30, 196, 13, muted);
+    else
+      scroll_list(review, 178, bottom - 252, review.lines.length, 18, (index, y) => {
+        const item = review.lines[index];
+        label(item.text, 28, y + 9, 12, item.color, 450, w - 56, true);
+      });
+    const y = bottom - 51;
+    action("Open", 24, y, 84, () => select_branch({ action: "switch", branch }));
+    if (point.peer) {
+      action("Compare to start", w - 186, y, 162, () => review_experiment(branch), true);
+      return;
+    }
+    if (review.dirty) action("Checkpoint", 116, y, 114, () => (review.confirm = "checkpoint"));
+    if (review.diff) action("Roll back", 238, y, 104, () => (review.confirm = "restore"));
+    if (accepted) action("Undo accept", w - 152, y, 128, () => (review.confirm = "undo"), true);
+    else if (review.can_accept && from === base && review.diff)
+      action("Accept", w - 152, y, 128, () => (review.confirm = "accept"), true);
+  }
+
   function draw_branches(w, h) {
     header(w);
     const list = branch_list;
@@ -1071,10 +1215,15 @@ export function mount_hush() {
       if (!choosing_project) button(title, x, 54, 120, 32, action, "#203933");
       label(title, x, 70, 13, mint, 550, 120, false, "center");
     }
+    if (list.review) return draw_experiment(w, bottom, list.review);
     const deleting = list.deleting;
     if (deleting) {
       const { tree, name } = deleting;
-      const title = tree ? "Delete worktree" : "Delete branch";
+      const title = tree?.experiment
+        ? "Close experiment"
+        : tree
+          ? "Delete worktree"
+          : "Delete branch";
       label(`${title}?`, 26, 70, 15, white, 600);
       branch_action("Cancel", w - 143, () => {
         list.deleting = null;
@@ -1092,11 +1241,13 @@ export function mount_hush() {
         450,
         w - 52
       );
-      const detail = !tree
-        ? "Git will refuse to delete an unmerged branch."
-        : tree.managed
-          ? `Also delete if merged: ${name}`
-          : `Branch kept: ${name}`;
+      const detail = tree?.experiment
+        ? "Keeps the branch but ends experiment review and undo."
+        : !tree
+          ? "Git will refuse to delete an unmerged branch."
+          : tree.managed
+            ? `Also delete if merged: ${name}`
+            : `Branch kept: ${name}`;
       label(detail, 26, 164, 13, muted, 450, w - 52);
       if (!choosing_project)
         button(
@@ -1117,33 +1268,52 @@ export function mount_hush() {
       return;
     }
     if (creating) {
-      label("New branch", 26, 70, 15, white, 600);
+      const experiment = creating === "experiment";
+      label(experiment ? "New experiment" : "New branch", 26, 70, 15, white, 600);
       branch_action("Cancel", w - 143, () => {
         list.creating = false;
         error = "";
       });
-      label(`From ${workspace.branch}`, 26, 109, 13, muted, 500, w - 52);
-      field("new_branch", "New branch name", 23, 130, w - 142, 36, 14, "text", choosing_project);
+      label(
+        experiment
+          ? `From ${workspace.branch} HEAD · local edits stay behind`
+          : `From ${workspace.branch}`,
+        26,
+        109,
+        13,
+        muted,
+        500,
+        w - 52
+      );
+      field(
+        "new_branch",
+        experiment ? "Experiment name" : "New branch name",
+        23,
+        130,
+        w - 142,
+        36,
+        14,
+        "text",
+        choosing_project
+      );
       if (!choosing_project) button("Create", w - 111, 130, 88, 36, create_branch, "#203933");
       label("Create", w - 111, 148, 13, mint, 550, 88, false, "center");
       return;
     }
-    switcher_heading(w, "Branches & worktrees", entries.length, bottom);
+    switcher_heading(w, "Branches & experiments", entries.length, bottom);
     const action_width = (w - 52) / 2;
-    switcher_action("New branch", 22, bottom - 46, action_width, () => {
+    switcher_action("Branch", 22, bottom - 46, action_width, () => {
       list.creating = true;
       error = "";
       set_value("new_branch", "");
       focus("new_branch");
     });
-    switcher_action(
-      "New worktree",
-      30 + action_width,
-      bottom - 46,
-      action_width,
-      () => select_branch({ action: "worktree" }),
-      false
-    );
+    switcher_action("Experiment", 30 + action_width, bottom - 46, action_width, () => {
+      list.creating = "experiment";
+      error = "";
+      set_value("new_branch", "");
+      focus("new_branch");
+    });
     const height = bottom - 62 - switcher_top;
     if (!entries.length) {
       label(
@@ -1167,7 +1337,8 @@ export function mount_hush() {
       const removable = entry.tree
         ? entry.tree.path !== workspace.folder
         : !entry.remote && !entry.primary && !selected;
-      const color = entry.tree ? "#f3c78d" : entry.remote ? "#a3ceff" : muted;
+      const experiment = entry.tree?.experiment;
+      const color = experiment ? mint : entry.tree ? "#f3c78d" : entry.remote ? "#a3ceff" : muted;
       const right = entry.remote ? w - 22 : pull_x - 6;
       const center = y + 27;
       if (selected) box(18, y + 2, w - 38, 50, "#203933", "#365953", 10);
@@ -1177,14 +1348,26 @@ export function mount_hush() {
         start,
         right - 18,
         visible,
-        () => select_branch({ action: "switch", branch: entry.name, remote: entry.remote }),
+        () =>
+          experiment
+            ? review_experiment(entry.name)
+            : select_branch({ action: "switch", branch: entry.name, remote: entry.remote }),
         null,
         null,
         10
       );
       if (hovered) widgets.tooltip(entry.tooltip);
       switcher_icon(entry.tree ? "layers" : "branch", center, selected, color);
-      label(entry.name, 68, center - 9, 14, selected ? mint : white, 600, right - 78, true);
+      label(
+        experiment?.name ?? entry.name,
+        68,
+        center - 9,
+        14,
+        selected ? mint : white,
+        600,
+        right - 78,
+        true
+      );
       label(entry.detail, 68, center + 10, 12, selected ? mint : color, 500, right - 78);
       if (entry.remote) return;
 
@@ -1192,14 +1375,30 @@ export function mount_hush() {
       const size = Math.min(start + visible, center + 17) - top;
       if (size <= 0) return;
       box(pull_x - 5, center - 10, 1, 20, selected ? "#365953" : line, null, 0);
-      const title = entry.tree ? `Pull base branch into ${entry.name}` : `Pull ${entry.name}`;
+      const title = experiment
+        ? "Open experiment"
+        : entry.tree
+          ? `Pull base branch into ${entry.name}`
+          : `Pull ${entry.name}`;
       const pulling = button(title, pull_x, top, 34, size, () =>
-        select_branch({ action: "pull", branch: entry.name, target: entry.tree?.path })
+        experiment
+          ? select_branch({ action: "switch", branch: entry.name })
+          : select_branch({ action: "pull", branch: entry.name, target: entry.tree?.path })
       );
       if (pulling) widgets.tooltip(title);
-      icon("pull", pull_x + 17, switcher_top + center, 17, pulling || selected ? mint : muted);
+      icon(
+        experiment ? "next" : "pull",
+        pull_x + 17,
+        switcher_top + center,
+        17,
+        pulling || selected ? mint : muted
+      );
       if (removable) {
-        const title = entry.tree ? "Delete worktree" : "Delete branch";
+        const title = experiment
+          ? "Close experiment"
+          : entry.tree
+            ? "Delete worktree"
+            : "Delete branch";
         const deleting = button(title, delete_x, top, 34, size, () => {
           list.deleting = entry;
           error = "";

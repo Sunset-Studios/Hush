@@ -45,10 +45,20 @@ Try asking: *Where does this project handle keyboard shortcuts? Explain the flow
 
 - **Compose:** Type `@` to insert a file path, or use the paperclip to attach contents. Press **Enter** to send or **Shift+Enter** for a new line.
 - **Follow a task:** Open a row in **Sessions** to inspect tool calls, follow up, or **Stop**. Panel reloads reconnect to live turns. Hush retries temporary model connection failures and resumes saved sessions after a gateway restart or relaunch. The transcript times the active tool or model wait and shows retries and interruptions. Expand tool calls for durations and output sizes, or **Model timings** for request attempts. Stop prevents recovery but doesn't undo completed edits.
-- **Work in parallel:** Start another prompt while a task runs. Use the branch menu's **+ New worktree** to keep concurrent edits in separate checkouts.
+- **Work in parallel:** Choose **+ Branch** to switch to a new branch in place or **+ Experiment** to isolate concurrent edits. Select an existing checkout by its branch.
 - **Reuse a prompt:** Choose **New action**, name it, and save its instructions. Click the resulting Quick Action to start a session.
-- **Pull updates:** Click the down-arrow icon on a local branch or worktree to fast-forward it without switching checkouts. Worktrees pull from their base branch.
+- **Pull updates:** Click the down-arrow icon on a local branch or worktree to fast-forward it without switching checkouts. Legacy Hush worktrees pull from their base branch.
 - **Launch your project:** Click the play icon (**Build & Run**). Review the suggested shell commands before choosing **Save & Run**. Hush remembers them per checkout and branch. Shift-click the icon to change them.
+
+### Try an experiment
+
+Open a Git repository root, choose **+ Experiment** in the branch menu and name it. Hush opens a sibling worktree at the current commit. Local edits stay behind. Sessions and builds use the selected checkout; worktrees share Git history and are not security sandboxes.
+
+- Select the experiment row to review its diff, or use the arrow to open it. **Checkpoints** compares against the starting commit, a saved checkpoint or another experiment with the same base.
+- **Checkpoint** saves tracked and non-ignored new files. **Roll back** saves pending edits first, then restores the selected checkpoint in a new commit. Close Atlas and finish active runs before changing a checkout.
+- **Accept** from the starting-point comparison adds one commit to the original clean, unchanged branch. **Undo accept** adds a reversing commit while that acceptance is still its clean tip. Closing the experiment removes its checkout and keeps the branch but ends review and undo.
+
+Git needs a configured commit identity. Submodules are not supported.
 
 ## Explore Atlas
 
@@ -70,7 +80,7 @@ again or press **Esc** to collapse it without discarding its draft.
 | Find a file or symbol | **Ctrl/Cmd+K**. Prefix a definition with `@`, e.g. `@mount_hush`. |
 | Trace a function | Click a caller (left) or callee (right) to jump to its definition. **Call graph** toggles those columns per file. |
 | Save changes | **Ctrl/Cmd+S** saves the focused file. **Revert file** discards both staged and local changes after confirmation. |
-| Revert an experiment | In Git Changes, click the **Revert Experiment** icon beside Refresh. Confirm to restore all changed files to HEAD and delete new files, including untracked files. Ignored files are left alone. |
+| Discard uncommitted edits | In Git Changes, click the **Discard all changes** icon beside Refresh. Confirm to restore all changed files to HEAD and delete new files, including untracked files. Ignored files are left alone. |
 | Toggle the terminal | **Ctrl + backtick**. Hiding it keeps shells running; closing Atlas ends them. |
 
 <details>

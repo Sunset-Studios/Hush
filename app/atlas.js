@@ -73,7 +73,7 @@ export async function mount_atlas() {
     }
   );
   const tools = toolbar(header, "tools", 40);
-  const discard = tools.add("", "Revert Experiment", revert_experiment, 40, 40, "discard").button;
+  const discard = tools.add("", "Discard all changes", revert_experiment, 40, 40, "discard").button;
   discard.hidden = true;
   const refresh = tools.add("↻", "Refresh Changes", () => load_changes(), 40, 40, "refresh").button;
   refresh.hidden = true;

@@ -24,7 +24,7 @@
     "test:tray": "node --test tools/tests/tray_bounds.test.js",
     "test:smoke": "node --test tools/tests/allocator.test.js tools/tests/smoke.test.js tools/tests/runtime_diagnostics.test.js tools/tests/smoke_catalog.test.js tools/tests/smoke_lifecycle.test.js tools/tests/renderer_bindings.test.js",
     "test:smoke:electron": "node --test tools/tests/smoke_electron.test.js",
-    "test:gateway": "node --test tools/tests/gateway_agent.test.js tools/tests/gateway_git.test.js tools/tests/gateway_providers.test.js tools/tests/gateway_usage.test.js tools/tests/gateway.integration.js",
+    "test:gateway": "node --test tools/tests/gateway_agent.test.js tools/tests/gateway_git.test.js tools/tests/gateway_experiments.test.js tools/tests/gateway_providers.test.js tools/tests/gateway_usage.test.js tools/tests/gateway.integration.js",
     "smoke:app": "node tools/smoke.js --catalog app/smoke.config.js"
   },
   "keywords": [

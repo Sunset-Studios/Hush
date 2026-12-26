@@ -1,18 +1,17 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { basename, resolve, sep } from "node:path";
-import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 
-async function git(cwd, args, timeout = 3000) {
+export async function git(cwd, args, timeout = 3000, environment) {
   const { stdout } = await execute("git", args, {
     cwd,
     timeout,
     windowsHide: true,
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...process.env, ...environment, GIT_TERMINAL_PROMPT: "0" },
   });
   return stdout.replace(/\r?\n$/, "");
 }
@@ -202,23 +201,6 @@ const nouns =
     " "
   );
 
-async function worktree_label(root, local) {
-  const count = adjectives.length * nouns.length;
-  const start = randomInt(count);
-  for (let offset = 0; offset < count; offset++) {
-    const index = (start + offset) % count;
-    const label = `${adjectives[Math.floor(index / nouns.length)]}-${nouns[index % nouns.length]}`;
-    if (local.includes(`hush/wt-${label}`)) continue;
-    try {
-      await lstat(`${root}-${label}`);
-    } catch (error) {
-      if (error.code === "ENOENT") return label;
-      throw error;
-    }
-  }
-  throw new Error("No worktree names available.");
-}
-
 function managed_worktree(branch, directory, primary) {
   if (!branch?.startsWith("hush/wt-")) return false;
   const label = branch.slice("hush/wt-".length);
@@ -321,6 +303,44 @@ async function pull_source(project, branch, tree, trees) {
   return { remote: origin, branch: ref ? ref.slice("refs/heads/".length) : source };
 }
 
+const experiment_pattern = /^hush\/exp-[a-zA-Z0-9_-]+-[0-9a-f]{8}$/;
+export const experiment_key = (branch) => `branch.${branch}.hushExperiment`;
+const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+export async function experiment_info(folder, tree) {
+  if (!experiment_pattern.test(tree.branch)) return null;
+  const value = await git(folder, [
+    "config",
+    "--local",
+    "--get",
+    experiment_key(tree.branch),
+  ]).catch((error) => {
+    if (error.code !== 1) throw error;
+  });
+  if (!value) return null;
+  const data = JSON.parse(value);
+  if (
+    !oid.test(data.base) ||
+    typeof data.name !== "string" ||
+    typeof data.source !== "string" ||
+    typeof data.origin !== "string"
+  )
+    throw new Error("Experiment metadata does not match this checkout.");
+  return data.directory === tree.directory ? data : null;
+}
+
+export async function require_idle(runs, checkout) {
+  if (!runs.size) return;
+  const root = resolve(await git(checkout, ["rev-parse", "--show-toplevel"]));
+  for (const { project } of runs.values()) {
+    if (!project) continue;
+    const active = await realpath(project);
+    if (active === root || active.startsWith(root + sep))
+      throw new Error(
+        "This checkout is in use. Choose another worktree or wait for its sessions to finish."
+      );
+  }
+}
+
 export async function select_branch(
   project,
   { action, branch, remote, name, target },
@@ -328,20 +348,20 @@ export async function select_branch(
   on_warning = console.warn,
   runs = new Map()
 ) {
-  async function require_idle(checkout) {
-    if (!runs.size) return;
-    const root = resolve(await git(checkout, ["rev-parse", "--show-toplevel"]));
-    for (const { project } of runs.values()) {
-      if (!project) continue;
-      const active = await realpath(project);
-      if (active === root || active.startsWith(root + sep))
-        throw new Error(
-          "This checkout is in use. Choose another worktree or wait for its sessions to finish."
-        );
-    }
-  }
-
   try {
+    if (action === "create" || action === "switch") {
+      const active = await current_branch(project);
+      if (experiment_pattern.test(active)) {
+        const trees = await worktrees(folder);
+        const tree = trees.find((item) => item.path === project);
+        if (
+          tree &&
+          (await experiment_info(folder, tree)) &&
+          (action === "create" || remote || !trees.some((item) => item.branch === branch))
+        )
+          throw new Error("Leave the experiment before switching in place.");
+      }
+    }
     if (action === "remove_worktree") {
       target ??= project;
       const trees = await worktrees(folder);
@@ -349,9 +369,14 @@ export async function select_branch(
       if (target === folder || !tree || tree.primary || !tree.branch || tree.branch !== branch)
         throw new Error("Select an available linked worktree to delete.");
       await validate_worktree(folder, target, trees);
-      await require_idle(target);
+      const experiment = await experiment_info(folder, tree);
+      await require_idle(runs, target);
       await git(folder, ["worktree", "remove", "--", tree.directory], 120000);
       const selected = target === project ? folder : project;
+      if (experiment)
+        await git(folder, ["config", "--local", "--unset", experiment_key(branch)]).catch((error) =>
+          on_warning(`Experiment closed. ${error.message}`)
+        );
       if (tree.managed) {
         try {
           await git(selected, ["branch", "-d", "--", branch]);
@@ -371,7 +396,8 @@ export async function select_branch(
         throw new Error("Worktree branch has changed. Refresh the branch list.");
       if (tree) {
         await validate_worktree(folder, tree.path, trees);
-        await require_idle(tree.path);
+        if (await experiment_info(folder, tree)) throw new Error("Cannot pull into an experiment.");
+        await require_idle(runs, tree.path);
       }
       const source = await pull_source(project, branch, tree, trees);
       const ref = await remote_base(project, source.remote, source.branch, false);
@@ -396,16 +422,7 @@ export async function select_branch(
       await git(project, ["branch", "-d", "--", branch]);
       return project;
     }
-    if (action === "create" || action === "worktree") {
-      let root, generated;
-      if (action === "worktree") {
-        const [primary] = await worktree_records(project);
-        root = primary.directory;
-        if (!name) {
-          generated = await worktree_label(root, local);
-          name = `hush/wt-${generated}`;
-        }
-      }
+    if (action === "create") {
       if (
         typeof name !== "string" ||
         !name ||
@@ -416,24 +433,9 @@ export async function select_branch(
         throw new Error("Invalid branch name.");
       await git(project, ["check-ref-format", "--branch", name]);
       if (local.includes(name)) throw new Error("That branch already exists.");
-      if (action === "create") {
-        await require_idle(project);
-        await git(project, ["switch", "-c", name], 120000);
-        return project;
-      }
-      const prefix = await check_project_folder(project, "HEAD");
-      const base = await current_branch(project);
-      const label = name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
-      const suffix = generated ?? `${label}-${randomUUID().slice(0, 8)}`;
-      const target = `${root}-${suffix}`;
-      await git(
-        project,
-        ["worktree", "add", "--quiet", "--no-track", "-b", name, "--", target, "HEAD"],
-        120000
-      );
-      if (base && base !== "Detached HEAD")
-        await git(project, ["config", "--local", `branch.${name}.hushBase`, base]);
-      return resolve(target, prefix);
+      await require_idle(runs, project);
+      await git(project, ["switch", "-c", name], 120000);
+      return project;
     }
     if (action !== "switch") throw new Error("Unknown branch action.");
     const exists = local.includes(branch);
@@ -446,7 +448,7 @@ export async function select_branch(
     }
     await check_project_folder(project, ref || `refs/heads/${branch}`);
     const args = ref ? ["--track", "-c", branch, ref] : ["--no-guess", "--", branch];
-    await require_idle(project);
+    await require_idle(runs, project);
     await git(project, ["switch", ...args], 120000);
     return project;
   } catch (error) {
