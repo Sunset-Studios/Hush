@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { basename, resolve, sep } from "node:path";
-import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -201,23 +200,6 @@ const nouns =
   "brook cloud comet dune falcon fern fox grove lake moon owl pine ridge river star wolf".split(
     " "
   );
-
-async function worktree_label(root, local) {
-  const count = adjectives.length * nouns.length;
-  const start = randomInt(count);
-  for (let offset = 0; offset < count; offset++) {
-    const index = (start + offset) % count;
-    const label = `${adjectives[Math.floor(index / nouns.length)]}-${nouns[index % nouns.length]}`;
-    if (local.includes(`hush/wt-${label}`)) continue;
-    try {
-      await lstat(`${root}-${label}`);
-    } catch (error) {
-      if (error.code === "ENOENT") return label;
-      throw error;
-    }
-  }
-  throw new Error("No worktree names available.");
-}
 
 function managed_worktree(branch, directory, primary) {
   if (!branch?.startsWith("hush/wt-")) return false;
@@ -440,16 +422,7 @@ export async function select_branch(
       await git(project, ["branch", "-d", "--", branch]);
       return project;
     }
-    if (action === "create" || action === "worktree") {
-      let root, generated;
-      if (action === "worktree") {
-        const [primary] = await worktree_records(project);
-        root = primary.directory;
-        if (!name) {
-          generated = await worktree_label(root, local);
-          name = `hush/wt-${generated}`;
-        }
-      }
+    if (action === "create") {
       if (
         typeof name !== "string" ||
         !name ||
@@ -460,24 +433,9 @@ export async function select_branch(
         throw new Error("Invalid branch name.");
       await git(project, ["check-ref-format", "--branch", name]);
       if (local.includes(name)) throw new Error("That branch already exists.");
-      if (action === "create") {
-        await require_idle(runs, project);
-        await git(project, ["switch", "-c", name], 120000);
-        return project;
-      }
-      const prefix = await check_project_folder(project, "HEAD");
-      const base = await current_branch(project);
-      const label = name.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
-      const suffix = generated ?? `${label}-${randomUUID().slice(0, 8)}`;
-      const target = `${root}-${suffix}`;
-      await git(
-        project,
-        ["worktree", "add", "--quiet", "--no-track", "-b", name, "--", target, "HEAD"],
-        120000
-      );
-      if (base && base !== "Detached HEAD")
-        await git(project, ["config", "--local", `branch.${name}.hushBase`, base]);
-      return resolve(target, prefix);
+      await require_idle(runs, project);
+      await git(project, ["switch", "-c", name], 120000);
+      return project;
     }
     if (action !== "switch") throw new Error("Unknown branch action.");
     const exists = local.includes(branch);

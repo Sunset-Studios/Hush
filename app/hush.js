@@ -409,9 +409,11 @@ export function mount_hush() {
     files.close();
     notice = choice.action === "experiment" ? "Updating experiment…" : "Switching branch…";
     if (choice.action === "pull") notice = `Pulling into ${choice.branch}…`;
-    if (choice.action === "worktree") notice = "Creating worktree…";
     if (choice.action === "remove_branch") notice = "Deleting branch…";
-    if (choice.action === "remove_worktree") notice = "Deleting worktree…";
+    if (choice.action === "remove_worktree")
+      notice = branch_list?.deleting?.tree?.experiment
+        ? "Closing experiment…"
+        : "Deleting worktree…";
     redraw();
     try {
       const selected = await api.selectBranch(workspace.path, choice);
@@ -1083,10 +1085,10 @@ export function mount_hush() {
     box(24, bottom - 56, w - 48, 1, line, null, 0);
   }
 
-  function switcher_action(title, x, y, width, action, primary = true) {
-    const color = primary ? mint : white;
-    const fill = primary ? "#203933" : "#2c3846";
-    const border = primary ? "#365953" : "#425064";
+  function switcher_action(title, x, y, width, action) {
+    const color = mint;
+    const fill = "#203933";
+    const border = "#365953";
     if (choosing_project) box(x, y, width, 36, fill, border, 8);
     else button(title, x, y, width, 36, action, fill, border, 8);
     icon("add", x + 19, y + 18, 17, color);
@@ -1298,23 +1300,15 @@ export function mount_hush() {
       label("Create", w - 111, 148, 13, mint, 550, 88, false, "center");
       return;
     }
-    switcher_heading(w, "Branches & worktrees", entries.length, bottom);
-    const action_width = (w - 60) / 3;
-    switcher_action("New branch", 22, bottom - 46, action_width, () => {
+    switcher_heading(w, "Branches & experiments", entries.length, bottom);
+    const action_width = (w - 52) / 2;
+    switcher_action("Branch", 22, bottom - 46, action_width, () => {
       list.creating = true;
       error = "";
       set_value("new_branch", "");
       focus("new_branch");
     });
-    switcher_action(
-      "New worktree",
-      30 + action_width,
-      bottom - 46,
-      action_width,
-      () => select_branch({ action: "worktree" }),
-      false
-    );
-    switcher_action("Experiment", 38 + action_width * 2, bottom - 46, action_width, () => {
+    switcher_action("Experiment", 30 + action_width, bottom - 46, action_width, () => {
       list.creating = "experiment";
       error = "";
       set_value("new_branch", "");
