@@ -15,7 +15,7 @@ export function render_transcript(turns) {
   let html = "";
   const tools = [];
   let failures = 0;
-  for (const { role, text, failed, started_at } of transcript_entries(turns)) {
+  for (const { role, text, failed, started_at, update } of transcript_entries(turns)) {
     if (role === "Tool") {
       if (failed) failures++;
       tools.push(`<div class="tool${failed ? " failed" : ""}">${escape_text(text)}</div>`);
@@ -36,24 +36,10 @@ export function render_transcript(turns) {
         : "";
       html += `<div role="status" class="${failed ? "failed" : "progress"}">${escape_text(text)}${clock}</div>`;
     } else {
-      html += `<section class="response"><header>Hush</header>${markdown.render(text)}</section>`;
+      html += `<section class="response"><header>Hush${update ? " · Progress" : ""}</header>${markdown.render(text)}</section>`;
     }
   }
   return html;
-}
-
-export function render_attempts(attempts) {
-  if (!attempts?.length) return "";
-  const rows = attempts.map((attempt, index) => {
-    const parts = [`${index + 1}. ${attempt.summary ? "Summary" : "Model"}`];
-    if (attempt.retries) parts.push(`retry ${attempt.retries}`);
-    if (!attempt.success) parts.push("failed");
-    if (Number.isFinite(attempt.headers_ms))
-      parts.push(`headers ${duration_text(attempt.headers_ms)}`);
-    parts.push(`total ${duration_text(attempt.duration_ms)}`);
-    return `<div class="tool${attempt.success ? "" : " failed"}">${escape_text(parts.join(" · "))}</div>`;
-  });
-  return `<details class="model-timings"><summary>Model timings · ${rows.length} ${rows.length === 1 ? "attempt" : "attempts"}</summary>${rows.join("")}</details>`;
 }
 
 const token_count = new Intl.NumberFormat();

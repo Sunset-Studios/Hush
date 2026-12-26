@@ -13,7 +13,7 @@ import {
   recover_postgres,
 } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
-import { price_usage, subscription_usage } from "./gateway_usage.js";
+import { price_usage, research_model, subscription_usage } from "./gateway_usage.js";
 import { build_project } from "./gateway_build.js";
 import { cache_messages, record_usage } from "./gateway_context.js";
 import { Agent } from "./gateway_agent.js";
@@ -413,13 +413,37 @@ export class Gateway {
     return price_usage(rows, prices);
   }
 
-  async deployments() {
+  async research_route(model, signal) {
+    const provider = model.split("/")[0];
+    const deployments = await this.deployments(signal);
+    const managed = deployments.find((item) => item.model_name === `${provider}/*`);
+    const ids = (provider === "chatgpt" && this.chatgpt_models) || managed?.model_info.hush_models;
+    if (!managed?.model_info.hush_models || !ids?.includes(model)) return null;
+    const aliases = new Set(deployments.map((item) => item.model_name));
+    if (aliases.has(model)) return null;
+    const prices = await this.request(
+      "/public/litellm_model_cost_map?catalog_only=true",
+      undefined,
+      this.router_key,
+      5000,
+      signal
+    );
+    return research_model(
+      model,
+      ids.filter((id) => !aliases.has(id)),
+      prices
+    );
+  }
+
+  async deployments(signal) {
     const deployments = [];
     for (let page = 1; ; page++) {
       const result = await this.request(
         `/v2/model/info?page=${page}&size=100`,
         undefined,
-        this.keys.master
+        this.keys.master,
+        120000,
+        signal
       );
       deployments.push(...result.data);
       if (page >= result.total_pages || !result.data.length) return deployments;
@@ -636,12 +660,19 @@ export class Gateway {
           };
           if (checkpoint) checkpoint.data.turn_usage = stats;
           let summarizing = false;
-          const complete = async (messages, tools) => {
+          const complete = async (messages, tools, worker) => {
+            const model = worker ?? input.model;
             const send = async (payload) => {
               stats.requests++;
               const response = await this.request(
                 "/v1/chat/completions",
-                { model: input.model, messages: payload, tools, stream: false },
+                {
+                  model,
+                  messages: payload,
+                  tools,
+                  stream: false,
+                  ...(worker && { max_tokens: 1000 }),
+                },
                 this.router_key,
                 120000,
                 signal,
@@ -652,12 +683,18 @@ export class Gateway {
                 },
                 building
                   ? undefined
-                  : (attempt) => on_event?.({ state: "model", summary: summarizing, ...attempt })
+                  : (attempt) =>
+                      on_event?.({
+                        state: "model",
+                        summary: summarizing,
+                        ...(worker && { worker }),
+                        ...attempt,
+                      })
               );
               record_usage(stats, response.usage, messages, tools, summarizing);
               return response;
             };
-            const cached = summarizing ? messages : cache_messages(input.model, messages);
+            const cached = summarizing ? messages : cache_messages(model, messages);
             try {
               return await send(cached);
             } catch (error) {
@@ -678,7 +715,10 @@ export class Gateway {
             result = { choices: [{ message: { content: saved_reply } }] };
           } else if (action === "agent") {
             if (!project || input.project !== project) throw new Error("Select a project first.");
-            const agent = new Agent(project, complete, on_event, signal);
+            const research = /^(openai|anthropic|gemini|chatgpt)\/[\w.-]+$/.test(input.model)
+              ? () => this.research_route(input.model, signal)
+              : null;
+            const agent = new Agent(project, complete, on_event, signal, research);
             result = await agent.run(input.messages, checkpoint);
           } else {
             const agent = new Agent(null, complete, on_event, signal);

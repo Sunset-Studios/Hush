@@ -1,5 +1,5 @@
 import { duration_text } from "./transcript.js";
-import { render_attempts, render_transcript, render_turn_usage } from "./session_markdown.js";
+import { render_transcript, render_turn_usage } from "./session_markdown.js";
 import "./session.css";
 
 export function create_transcript(panel = false) {
@@ -58,10 +58,7 @@ export function create_transcript(panel = false) {
     article.querySelectorAll("details").forEach((group, i) => {
       if (group.open) expanded.add(group.className || i);
     });
-    article.innerHTML =
-      render_transcript([turn]) +
-      render_attempts(turn.attempts) +
-      render_turn_usage(turn.turn_usage);
+    article.innerHTML = render_transcript([turn]) + render_turn_usage(turn.turn_usage);
     article.querySelectorAll("details").forEach((group, i) => {
       group.open = expanded.has(group.className || i);
     });

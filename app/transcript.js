@@ -15,7 +15,7 @@ export function* transcript_entries(turns) {
   for (const turn of turns) {
     yield { role: "You", text: turn.text };
     for (const step of turn.steps ?? []) {
-      if (step.state === "response") yield { role: "Hush", text: step.label };
+      if (step.state === "response") yield { role: "Hush", text: step.label, update: true };
       else if (step.state === "status") yield { role: "Status", text: step.label };
       else yield { role: "Tool", text: format_step(step), failed: step.state === "failed" };
     }
@@ -32,7 +32,11 @@ export function turn_status(turn) {
   if (turn.operation?.state === "status") return "Waiting to retry…";
   if (turn.operation?.state === "model") {
     const { summary, retries } = turn.operation;
-    const label = summary ? "Summarizing" : "Waiting for model response";
+    const label = turn.operation.worker
+      ? `Researching with ${turn.operation.worker}`
+      : summary
+        ? "Summarizing"
+        : "Waiting for model response";
     return retries ? `${label} · retry ${retries}…` : `${label}…`;
   }
   if (turn.reply != null) return "Summarizing…";

@@ -124,8 +124,8 @@ without navigating the session window. Prompts and tool activity are
 escaped plain text. Consecutive tool calls are grouped in a collapsed disclosure
 between messages. Expand a group for tool durations, UTF-8 result sizes and failure reasons.
 `desktop/gateway_progress.js` applies the same events to checkpoint and panel turns.
-Live timers use wall-clock start times locally, without polling the gateway. Model timings
-show monotonic durations per attempt, including retries and summaries. Headers measure
+Live timers use wall-clock start times locally, without polling the gateway.
+The gateway still records attempt durations, including retries and summaries. Headers measure
 when fetch resolves, not time to first token: completions use non-streaming JSON.
 The main process routes turn updates by sending panel and session ID,
 updates the snapshot even while the viewer loads, and releases it on close.
@@ -154,6 +154,18 @@ Chat has no project tools and retries with full history if tools are rejected.
 Claude routes request ephemeral caching for long text prefixes. Other routes use
 automatic provider caching where available. Cache writes may cost more than plain
 input; check repeated requests rather than assuming a discount.
+
+Project turns encourage milestone commentary alongside tools, rendered as **Hush · Progress**.
+`delegate_research` resolves a worker only on demand for managed OpenAI, ChatGPT,
+Anthropic and Gemini routes. `research_route` excludes explicit aliases; `research_model`
+requires tool support and lower input and output rates in the proxy catalog. ChatGPT
+uses equivalent OpenAI rates as estimates, not actual subscription limits. If unavailable,
+the lead gets a tool error and can continue locally. Never switch providers implicitly.
+The lead can delegate twice per turn, including attempts in checkpoint activity.
+Each worker receives just the question, uses discovery tools only (six reads/listings,
+four completions of up to 1,000 tokens each before retries), and returns bounded text.
+Worker activity uses the parent signal, transcript and usage counters. Only the delegation
+and result enter the lead's model history; interrupted research is not replayed.
 
 Agent calls can batch independent tools in one completion; execution stays ordered
 for checkpointing. `read_file` takes inclusive 1-based `start_line` and `end_line`.

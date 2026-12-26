@@ -5,11 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { apply_progress } from "../../desktop/gateway_progress.js";
-import {
-  render_attempts,
-  render_transcript,
-  render_turn_usage,
-} from "../../app/session_markdown.js";
+import { render_transcript, render_turn_usage } from "../../app/session_markdown.js";
 import { transcript_entries } from "../../app/transcript.js";
 import { EventEmitter } from "node:events";
 import { GatewaySessions } from "../../desktop/gateway_sessions.js";
@@ -332,6 +328,7 @@ test("full session collapses consecutive tools without hiding intermediate repli
       reply: "Finished",
     },
   ]);
+  assert.match(html, /Hush · Progress/);
   assert.match(
     html,
     /<details><summary>2 tool calls · 1 failed<\/summary>.*Read.*Build.*<\/details>.*Retrying/s
@@ -581,10 +578,6 @@ test("timeouts and dropped connections retry the model, not completed tools", as
   assert.deepEqual(
     turn.attempts.map((a) => a.success),
     [true, false, false, true]
-  );
-  assert.match(
-    render_attempts(turn.attempts),
-    /4 attempts.*headers .*total .*retry 1 · failed.*retry 2/s
   );
   const status = events.filter((event) => event.state === "status");
   assert.match(status[0].label, /timed out/);
@@ -965,4 +958,115 @@ test("turn usage distinguishes partial and absent cache reports", () => {
   const partial = render_turn_usage({ input: 100, cached: 50, cache_unknown: true });
   assert.match(partial, /50 cached.*partial data/);
   assert.doesNotMatch(partial, /uncached|50%/);
+});
+
+const research_request = ["delegate_research", { question: "Trace the sample file" }];
+
+test("research selects a cheaper managed route, isolates context and accounts for both models", async (t) => {
+  const { gateway, input, run, events, project } = await setup(t);
+  await writeFile(path.join(project, "sample"), "sample data");
+  input.model = "openai/primary";
+  const worker = "openai/small";
+  const rate = (input, output, tools = true) => ({
+    input_cost_per_token: input,
+    output_cost_per_token: output,
+    supports_function_calling: tools,
+  });
+  const prices = {
+    [input.model]: rate(5, 10),
+    [worker]: rate(1, 2),
+    "openai/no-tools": rate(0.1, 0.1, false),
+    "openai/alias": rate(0.1, 0.1),
+    "openai/expensive-output": rate(0.1, 11),
+    "openai/not-connected": rate(0.1, 0.1),
+    "gemini/other": rate(0.1, 0.1),
+  };
+  gateway.deployments = async () => [
+    {
+      model_name: "openai/*",
+      model_info: {
+        hush_models: Object.keys(prices).filter((id) => id !== "openai/not-connected"),
+      },
+    },
+    { model_name: "openai/alias" },
+  ];
+  const requests = [];
+  gateway.request = async (url, body) => {
+    if (url.startsWith("/public/")) return prices;
+    requests.push(structuredClone(body));
+    const response = [
+      calls(research_request),
+      calls(
+        ["read_file", { path: "sample" }],
+        ["write_file", { path: "sample", content: "bad" }],
+        ["read_file", { path: ".env" }]
+      ),
+      { choices: [{ message: { role: "assistant", content: "Found evidence" } }] },
+      structuredClone(done),
+    ][requests.length - 1];
+    response.usage = { prompt_tokens: 10, completion_tokens: 3 };
+    return response;
+  };
+  const { turn_usage } = await run();
+  assert.deepEqual(
+    requests.map((req) => req.model),
+    [input.model, worker, worker, input.model]
+  );
+  assert.equal(requests[1].max_tokens, 1000);
+  assert.deepEqual(
+    requests[1].tools.map((tool) => tool.function.name),
+    ["read_file", "list_directory"]
+  );
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /Work here/);
+  assert.equal(requests[2].messages.at(-3).content, "sample data");
+  assert.match(requests[2].messages.at(-2).content, /Unknown tool/);
+  assert.match(requests[2].messages.at(-1).content, /Private paths/);
+  assert.equal(requests[3].messages.at(-1).content, "Found evidence");
+  assert.doesNotMatch(JSON.stringify(requests[3].messages), /sample data/);
+  assert.equal(turn_usage.requests, 4);
+  assert.equal(turn_usage.input, 40);
+  assert.equal(turn_usage.output, 12);
+  assert.ok(events.some((event) => event.state === "status" && event.label.includes(worker)));
+});
+
+test("unpriced models stay on the original route", async (t) => {
+  const { gateway, input, run } = await setup(t);
+  input.model = "chatgpt/primary";
+  gateway.deployments = async () => [
+    { model_name: "chatgpt/*", model_info: { hush_models: [input.model, "chatgpt/mini"] } },
+  ];
+  const requests = [];
+  gateway.request = async (url, body) => {
+    if (url.startsWith("/public/")) return {};
+    requests.push(body);
+    return requests.length === 1 ? calls(research_request) : structuredClone(done);
+  };
+  await run();
+  assert.deepEqual(
+    requests.map((req) => req.model),
+    [input.model, input.model]
+  );
+  assert.match(requests[1].messages.at(-1).content, /No cheaper/);
+});
+
+test("research limits nested loops and batched delegations", async (t) => {
+  const { gateway, input, run } = await setup(t);
+  input.model = "gemini/large";
+  gateway.research_route = async () => "gemini/small";
+  const workers = [];
+  let results;
+  gateway.request = async (_, body) => {
+    if (body.model !== input.model) {
+      workers.push(body.tools);
+      return calls(["list_directory", { path: "." }]);
+    }
+    if (body.messages.at(-1).role === "user")
+      return calls(research_request, research_request, research_request);
+    results = body.messages.slice(-3);
+    return structuredClone(done);
+  };
+  await run();
+  assert.equal(workers.length, 8);
+  assert.equal(workers[3], undefined);
+  for (const result of results) assert.match(result.content, /budget used/);
 });

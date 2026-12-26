@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 // Subscription entries have zero rates. Only use a matching OpenAI API model.
-function api_estimate(row, prices) {
-  const model = row.model || "";
+function api_rate(model, prices) {
   const subscription = model.startsWith("chatgpt/");
   const id = subscription ? `openai/${model.slice(8)}` : model;
   const bare = id.slice(id.indexOf("/") + 1);
@@ -17,7 +16,37 @@ function api_estimate(row, prices) {
     (subscription && !input && !output)
   )
     return null;
-  return row.input_tokens * input + row.output_tokens * output;
+  return rate;
+}
+
+function api_estimate(row, prices) {
+  const rate = api_rate(row.model || "", prices);
+  if (!rate) return null;
+  return (
+    row.input_tokens * rate.input_cost_per_token + row.output_tokens * rate.output_cost_per_token
+  );
+}
+
+// Compare both directions so a cheaper prompt cannot hide more expensive completions.
+export function research_model(primary, ids, prices) {
+  const baseline = api_rate(primary, prices);
+  if (!baseline) return null;
+  const prefix = primary.split("/")[0] + "/";
+  let best = null;
+  let cost = Infinity;
+  for (const id of ids) {
+    if (!id.startsWith(prefix) || id === primary) continue;
+    const rate = api_rate(id, prices);
+    if (!rate?.supports_function_calling) continue;
+    const { input_cost_per_token: input, output_cost_per_token: output } = rate;
+    if (input >= baseline.input_cost_per_token || output >= baseline.output_cost_per_token)
+      continue;
+    if (input + output < cost) {
+      best = id;
+      cost = input + output;
+    }
+  }
+  return best;
 }
 
 export function price_usage(rows, prices) {
