@@ -37,7 +37,11 @@ export function turn_status(turn) {
       : summary
         ? "Summarizing"
         : "Waiting for model response";
-    return retries ? `${label} · retry ${retries}…` : `${label}…`;
+    const { context } = turn.operation;
+    const meter = context
+      ? ` · context ~${context.estimate}/${context.budget}${context.original ? " (compacted)" : ""}`
+      : "";
+    return (retries ? `${label} · retry ${retries}…` : `${label}…`) + meter;
   }
   if (turn.reply != null) return "Summarizing…";
   const latest = turn.steps?.at(-1);

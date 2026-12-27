@@ -94,10 +94,20 @@ OpenRouter models first, then falls back to the starting model. Short replies
 and rapid follow-ups use local summaries. Longer replies can trigger a separate
 summary request. These requests and retries can incur charges.
 
-In long sessions Hush keeps prompts and recent replies intact and sends excerpts
-of older long replies. The model can retrieve the originals. Expand **Turn usage**
-below a reply to see requests, reported token totals, cache hits when available,
-and an estimated input breakdown. Session naming is counted separately in model usage.
+Hush budgets each model request at 32,768 estimated tokens by default, reserving
+up to 4,096 for output and respecting smaller known catalog limits. Set
+`HUSH_CONTEXT_TOKENS` (minimum 2048) before launching to change the total.
+Counts are estimates, especially for images. Hush condenses older replies and
+tool results, then drops whole older exchanges if needed. It won't silently
+truncate your current prompt. Project agents can recall tool results during the
+turn. Expand **Turn usage** to compare the last input estimate with reported
+tokens, see compactions, cache hits and the input breakdown.
+
+For architecture questions, Hush is prompted to start with the selected project's
+`.agents/docs/INDEX.md`, then use short overviews, source outlines and targeted
+reads. See the [architecture map](.agents/docs/INDEX.md) for the GI example and
+how to maintain source fingerprints. Hush flags stale overviews when read;
+it doesn't rewrite files in the background.
 
 Hush keeps the last 30 sessions per working folder. Pending turns store
 attachments and tool results locally for recovery. Completed history keeps

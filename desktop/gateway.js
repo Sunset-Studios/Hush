@@ -15,7 +15,7 @@ import {
 import { discover_models } from "./gateway_providers.js";
 import { price_usage, research_model, subscription_usage } from "./gateway_usage.js";
 import { build_project } from "./gateway_build.js";
-import { cache_messages, record_usage } from "./gateway_context.js";
+import { bound_context, cache_messages, context_limits, record_usage } from "./gateway_context.js";
 import { Agent } from "./gateway_agent.js";
 
 const run = promisify(execFile);
@@ -297,6 +297,7 @@ export class Gateway {
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
       let headers_ms;
+      let input_tokens;
       let success = false;
       on_attempt?.({ started_at, retries });
       try {
@@ -310,6 +311,7 @@ export class Gateway {
         headers_ms = elapsed();
         if (response.ok) {
           const result = await response.json();
+          input_tokens = result?.usage?.prompt_tokens ?? result?.usage?.input_tokens;
           success = true;
           return result;
         }
@@ -325,7 +327,14 @@ export class Gateway {
           failure = `Gateway connection interrupted: ${error.cause?.message || error.message}`;
         else throw error;
       } finally {
-        on_attempt?.({ started_at, retries, headers_ms, duration_ms: elapsed(), success });
+        on_attempt?.({
+          started_at,
+          retries,
+          headers_ms,
+          duration_ms: elapsed(),
+          success,
+          input_tokens,
+        });
       }
       const prefix = on_attempt ? "Model request failed: " : "";
       const detail = retries ? ` after ${retries} retries` : "";
@@ -353,9 +362,11 @@ export class Gateway {
       { role: "user", content: text.slice(0, 4000) },
     ];
     const generate = async (id) => {
+      const { budget, output } = context_limits(id, this.context_catalog, 256);
+      bound_context(messages, undefined, budget);
       const result = await this.request(
         "/v1/chat/completions",
-        { model: id, messages, stream: false },
+        { model: id, messages, stream: false, max_tokens: output },
         this.router_key,
         30000
       );
@@ -406,6 +417,7 @@ export class Gateway {
         this.router_key,
         5000
       );
+      this.context_catalog = prices;
     } catch (error) {
       this.controller.signal.throwIfAborted();
       console.warn("Hush: API estimates unavailable:", error.message);
@@ -428,6 +440,7 @@ export class Gateway {
       5000,
       signal
     );
+    this.context_catalog = prices;
     return research_model(
       model,
       ids.filter((id) => !aliases.has(id)),
@@ -462,6 +475,7 @@ export class Gateway {
         due = Date.now() + catalog_interval;
       }
       const map = await this.request("/public/litellm_model_cost_map?catalog_only=true");
+      this.context_catalog = map;
       const today = new Date().toISOString().slice(0, 10);
       const ids = Object.keys(map).filter((id) => {
         const info = map[id];
@@ -660,8 +674,19 @@ export class Gateway {
           };
           if (checkpoint) checkpoint.data.turn_usage = stats;
           let summarizing = false;
-          const complete = async (messages, tools, worker) => {
+          const complete = async (history, tools, worker, on_compact) => {
             const model = worker ?? input.model;
+            const { budget, output } = context_limits(
+              model,
+              this.context_catalog,
+              worker ? 1000 : undefined
+            );
+            const { messages, context } = bound_context(history, tools, budget);
+            if (context.original) {
+              on_compact?.();
+              stats.compactions = (stats.compactions ?? 0) + 1;
+            }
+            if (!summarizing && !worker) stats.context = context;
             const send = async (payload) => {
               stats.requests++;
               const response = await this.request(
@@ -671,7 +696,7 @@ export class Gateway {
                   messages: payload,
                   tools,
                   stream: false,
-                  ...(worker && { max_tokens: 1000 }),
+                  max_tokens: output,
                 },
                 this.router_key,
                 120000,
@@ -687,11 +712,13 @@ export class Gateway {
                       on_event?.({
                         state: "model",
                         summary: summarizing,
+                        context,
                         ...(worker && { worker }),
                         ...attempt,
                       })
               );
               record_usage(stats, response.usage, messages, tools, summarizing);
+              context.actual = response.usage?.prompt_tokens ?? response.usage?.input_tokens;
               return response;
             };
             const cached = summarizing ? messages : cache_messages(model, messages);

@@ -1070,3 +1070,106 @@ test("research limits nested loops and batched delegations", async (t) => {
   assert.equal(workers[3], undefined);
   for (const result of results) assert.match(result.content, /budget used/);
 });
+
+test("resumed investigations project full batches and recall omitted evidence without changing the checkpoint", async (t) => {
+  const { gateway, input, project } = await setup(t);
+  const activity = [];
+  for (let i = 0; i < 12; i++) {
+    const batch = calls(
+      ["read_file", { path: `file-${i}.js` }],
+      ["read_file", { path: `detail-${i}.js` }]
+    ).choices[0].message;
+    activity.push(batch);
+    for (const call of batch.tool_calls) {
+      call.id += `_${i}`;
+      activity.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: "x".repeat(7000) + `evidence ${call.id}` + "y".repeat(7000),
+      });
+    }
+  }
+  const original = structuredClone(activity);
+  const checkpoint = { data: { activity, entry: { turns: [{}] } }, save() {} };
+  gateway.context_catalog = { test: { max_input_tokens: 12000 } };
+  let count = 0;
+  gateway.request = async (_, body) => {
+    assert.equal(body.max_tokens, 3000);
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) < 27000);
+    const pending = [];
+    for (const message of body.messages) {
+      if (message.role === "assistant") pending.push(...message.tool_calls.map((call) => call.id));
+      if (message.role === "tool") assert.equal(message.tool_call_id, pending.shift());
+    }
+    assert.deepEqual(pending, []);
+    if (!count++) return calls(["recall_result", { result: "1", offset: 7001 }]);
+    assert.match(body.messages.at(-1).content, /^evidence call_0_0/);
+    return { ...done, usage: { prompt_tokens: 7111, completion_tokens: 3 } };
+  };
+  const { turn_usage } = await gateway.invoke("agent", input, null, project, checkpoint);
+  assert.equal(turn_usage.compactions, 2);
+  assert.equal(turn_usage.context.budget, 9000);
+  assert.ok(turn_usage.context.estimate <= 9000);
+  assert.ok(turn_usage.context.original > 100000);
+  assert.deepEqual(checkpoint.data.activity.slice(0, original.length), original);
+  assert.match(render_turn_usage(turn_usage), /7,111 reported.*2 compacted requests/);
+});
+
+test("oversized prompts fail locally while image URLs are not counted as text", async (t) => {
+  const { gateway, input } = await setup(t);
+  gateway.context_catalog = { test: { max_input_tokens: 8192 } };
+  let requests = 0;
+  gateway.request = async () => {
+    requests++;
+    return done;
+  };
+  input.messages[0].content = "a".repeat(30000);
+  await assert.rejects(gateway.invoke("chat", input), /Context too large.*budget 6144/);
+  assert.equal(requests, 0);
+  input.messages[0].content = [
+    { type: "image_url", image_url: { url: "data:image/png;base64," + "A".repeat(60000) } },
+  ];
+  const { turn_usage } = await gateway.invoke("chat", input);
+  assert.ok(turn_usage.context.estimate > 2048);
+  assert.equal(requests, 1);
+});
+
+test("architecture overviews report changed sources and outlines retain line numbers", async (t) => {
+  const { gateway, project, run } = await setup(t);
+  const guide = ".agents/docs/overview.md";
+  const source = "main.js";
+  await writeFile(
+    path.join(project, source),
+    "// Notes\nexport class Demo {\n  render() {\n    draw();\n  }\n}"
+  );
+  const overview = `# Rendering\n<!-- hush-sources ${"0".repeat(64)}\nmain.js\n-->`;
+  const read = ["read_file", { path: guide }];
+  let count = 0;
+  gateway.request = async (_, body) => {
+    const last = body.messages.at(-1).content;
+    switch (++count) {
+      case 1:
+        assert.match(body.messages[0].content, /\.agents\/docs\/INDEX.md/);
+        return calls(["write_file", { path: guide, content: overview }], read);
+      case 2: {
+        assert.match(last, /Guide may be stale/);
+        const hash = last.match(/fingerprint: ([a-f0-9]{64})/)[1];
+        return calls(
+          ["edit_file", { path: guide, old_text: "0".repeat(64), new_text: hash }],
+          read,
+          ["read_file", { path: source, outline: true }]
+        );
+      }
+      case 3:
+        assert.match(body.messages.at(-2).content, /^# Rendering/);
+        assert.match(last, /2: export class Demo.*\n3: render/);
+        assert.doesNotMatch(last, /draw/);
+        await writeFile(path.join(project, source), "export class Next {}");
+        return calls(read);
+      default:
+        assert.match(last, /Guide may be stale/);
+        return done;
+    }
+  };
+  await run();
+});
