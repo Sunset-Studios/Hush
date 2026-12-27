@@ -1,0 +1,99 @@
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+use wait_timeout::ChildExt;
+
+pub fn command(cmd: &mut Command) -> Result<String> {
+    let output = cmd
+        .output()
+        .with_context(|| format!("starting {:?}", cmd.get_program()))?;
+    ensure!(
+        output.status.success(),
+        "{:?}: {}",
+        cmd.get_program(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub fn version() -> Result<String> {
+    ensure!(
+        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        "native builds require Apple Silicon macOS. Use emit to inspect assembly on this host"
+    );
+    Ok(command(Command::new("xcrun").args(["clang", "--version"]))?
+        + &command(Command::new("rustc").arg("-Vv"))?)
+}
+
+pub fn assemble(dir: &Path, name: &str) -> Result<()> {
+    command(Command::new("xcrun").current_dir(dir).args([
+        "clang",
+        "-arch",
+        "arm64",
+        "-c",
+        &format!("{name}.s"),
+        "-o",
+        &format!("{name}.o"),
+    ]))?;
+    Ok(())
+}
+
+pub fn runtime(names: &[&str]) -> String {
+    let mut arms = String::new();
+    for name in names {
+        assert!(super::identifier(name));
+        arms += &format!(
+            r#""{name}" => {{
+            unsafe extern "C" {{ fn hush_{name}(a:i64,b:i64)->Outcome; }}
+            Ok(unsafe {{ hush_{name}(a,b) }})
+        }},
+"#
+        );
+    }
+    include_str!("runtime.rs.in").replace("/* operations */", &arms)
+}
+
+pub fn link(dir: &Path, names: &[&str]) -> Result<()> {
+    fs::write(dir.join("main.rs"), runtime(names))?;
+    let mut cmd = Command::new("rustc");
+    cmd.current_dir(dir).args([
+        "main.rs",
+        "--edition=2024",
+        "--target=aarch64-apple-darwin",
+        "-o",
+        "candidate",
+    ]);
+    for name in names {
+        cmd.arg(format!("-Clink-arg={name}.o"));
+    }
+    command(&mut cmd)?;
+    Ok(())
+}
+
+pub fn check(dir: &Path, cases: &str) -> Result<()> {
+    let input = dir.join("cases");
+    fs::write(&input, cases)?;
+    let mut child = Command::new(dir.join("candidate"))
+        .arg("--hush-check")
+        .env_clear()
+        .stdin(fs::File::open(input)?)
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if child.wait_timeout(Duration::from_secs(5))?.is_none() {
+        child.kill()?;
+        child.wait()?;
+        anyhow::bail!("native verification timed out")
+    }
+    let out = child.wait_with_output()?;
+    ensure!(
+        out.status.success(),
+        "verification failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}

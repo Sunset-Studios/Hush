@@ -1,0 +1,53 @@
+use std::io::{self, BufRead};
+use std::process::ExitCode;
+
+#[repr(C)]
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    value: i64,
+    status: u64,
+}
+
+fn invoke(name: &str, a: i64, b: i64) -> Result<Outcome, String> {
+    match name {
+        /* operations */
+        _ => Err(format!("unknown operation {name}")),
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--hush-check"] {
+        for row in io::stdin().lock().lines() {
+            let row = row.map_err(|e| e.to_string())?;
+            let mut fields = row.split_whitespace();
+            let name = fields.next().unwrap();
+            let mut number = || fields.next().unwrap().parse::<i64>().unwrap();
+            let (a, b) = (number(), number());
+            let expected = Outcome { value: number(), status: number() as u64 };
+            let actual = invoke(name, a, b)?;
+            if actual != expected {
+                return Err(format!("{name}({a}, {b}) expected {expected:?}, got {actual:?}"));
+            }
+        }
+        return Ok(());
+    }
+    let [name, left, right] = args.as_slice() else {
+        return Err("expected OPERATION LEFT RIGHT".into());
+    };
+    let integer = |s: &str| s.parse().map_err(|_| format!("invalid signed integer {s}"));
+    let result = invoke(name, integer(left)?, integer(right)?)?;
+    match result.status {
+        0 => { println!("{}", result.value); Ok(()) }
+        1 => Err("division by zero".into()),
+        2 => Err("integer overflow".into()),
+        _ => Err("operation failed or branch limit reached".into()),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => { eprintln!("{message}"); ExitCode::FAILURE }
+    }
+}

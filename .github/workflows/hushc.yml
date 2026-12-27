@@ -1,0 +1,30 @@
+name: hushc Apple Silicon
+on:
+  push:
+    branches: [experimental/hushc-phase1]
+    paths:
+      - "compiler/**"
+      - "desktop/gateway_compiler.js"
+      - "tools/tests/hushc.test.js"
+      - ".github/workflows/hushc.yml"
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: test "$(uname -m)" = arm64
+      - run: cargo test --locked --manifest-path compiler/Cargo.toml
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js

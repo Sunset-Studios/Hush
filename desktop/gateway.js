@@ -14,6 +14,7 @@ import {
 } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
 import { price_usage, research_model, subscription_usage } from "./gateway_usage.js";
+import { compiler_command, run_compiler } from "./gateway_compiler.js";
 import { build_project } from "./gateway_build.js";
 import { bound_context, cache_messages, context_limits, record_usage } from "./gateway_context.js";
 import { TaskBudget, TaskBudgetError } from "./gateway_tasks.js";
@@ -769,9 +770,14 @@ export class Gateway {
             const research = /^(openai|anthropic|gemini|chatgpt)\/[\w.-]+$/.test(input.model)
               ? () => this.research_route(input.model, signal)
               : null;
-            const agent = new Agent(project, complete, on_event, signal, research);
+            const command = compiler_command(input.messages);
             try {
-              result = await agent.run(input.messages, checkpoint);
+              if (command) {
+                result = await run_compiler(command, project, complete, on_event, signal);
+              } else {
+                const agent = new Agent(project, complete, on_event, signal, research);
+                result = await agent.run(input.messages, checkpoint);
+              }
             } catch (error) {
               if (!(error instanceof TaskBudgetError)) throw error;
               result = {

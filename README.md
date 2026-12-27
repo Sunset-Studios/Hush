@@ -9,6 +9,22 @@ robot icon shows a green check.
 
 ![Hush panel with a sample code review prompt, recent sessions, and Quick Actions](screenshots/panel.png)
 
+## Experimental hushc compiler
+
+On Apple Silicon with Rust 1.89+ and Xcode Command Line Tools, try the offline
+calculator from this checkout.
+
+```sh
+cargo install --locked --path compiler
+hushc build compiler/examples/calculator
+compiler/examples/calculator/build/calculator multiply 12 8
+```
+
+For free-form specifications, select a **dedicated Markdown folder** in Hush
+and send `/hushc build` in a project task. This sends eligible Markdown and the
+previous manifest to your selected model. Phase 1 supports two signed integer
+inputs per operation. See [compiler setup and limits](compiler/README.md).
+
 ## Run Hush
 
 Install [Node.js](https://nodejs.org/) (22.12 or newer) with npm and [Git](https://git-scm.com/).
