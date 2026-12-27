@@ -675,8 +675,7 @@ export function mount_hush() {
       entry.turns.length === 1 &&
       turn.task?.status !== "blocked" &&
       !turn.task?.limits?.usd &&
-      !turn.task?.limits?.tokens &&
-      !(turn.turn_usage?.requests >= turn.task?.limits?.requests)
+      !turn.task?.limits?.tokens
     )
       name_session(key, entry.id, turn.text, entry.model).catch((error) =>
         console.warn("Could not name session:", error)
@@ -1682,9 +1681,7 @@ export function mount_hush() {
       );
       const { turn_usage, task: progress } = entry.turns.at(-1);
       const request_count =
-        progress?.limits && turn_usage
-          ? `${turn_usage.requests}/${progress.limits.requests} requests · `
-          : "";
+        progress?.limits && turn_usage ? `${turn_usage.requests} requests · ` : "";
       label(request_count + display_model(entry.model), 105, h - 28, 13, muted, 450, w - 220);
       primary(w, h, "Stop", () => api.stop(entry.id).catch(report), "stop");
       redraw();
@@ -1709,7 +1706,6 @@ export function mount_hush() {
       w - 40
     );
     const fields = [
-      ["requests", "Model requests (1–500)"],
       ["tokens", "Total tokens"],
       ["usd", "Estimated API cost (USD)"],
     ];
@@ -1721,7 +1717,7 @@ export function mount_hush() {
     label(
       "0 disables token or cost limits. Checked between requests;",
       20,
-      296,
+      242,
       13,
       muted,
       450,
@@ -1730,7 +1726,7 @@ export function mount_hush() {
     label(
       "one request can exceed a limit. Missing usage or pricing",
       20,
-      318,
+      264,
       13,
       muted,
       450,
@@ -1739,7 +1735,7 @@ export function mount_hush() {
     label(
       "stops metered tasks. Estimates are not subscription quotas.",
       20,
-      340,
+      286,
       13,
       muted,
       450,
@@ -1759,13 +1755,7 @@ export function mount_hush() {
     });
   }
   const settings = [
-    [
-      "limits",
-      "Task budgets",
-      "Requests, tokens and estimated cost per project task",
-      "chart",
-      mint,
-    ],
+    ["limits", "Task budgets", "Tokens and estimated cost per project task", "chart", mint],
     ["models", "Models", "Choose a model or connect a provider", "layers", mint],
     [
       "spend",

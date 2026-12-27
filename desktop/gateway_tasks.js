@@ -12,7 +12,6 @@ export class TaskBudget {
   }
   begin(model) {
     const { stats, limits } = this;
-    if (stats.requests >= limits.requests) throw new TaskBudgetError("Task request limit reached.");
     if ((limits.tokens || limits.usd) && (stats.incomplete || stats.unreported))
       throw new TaskBudgetError("Task stopped: missing usage for a previous request.");
     if (limits.tokens && stats.input + stats.output >= limits.tokens)

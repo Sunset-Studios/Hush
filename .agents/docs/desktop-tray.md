@@ -171,7 +171,7 @@ and persists until answered or stopped. Unfocused notifications contain no proje
 
 **Settings → Task budgets** persists defaults in `hush.taskLimits`; the gateway validates
 and snapshots them for each new task. `TaskBudget` counts model attempts, including retries,
-research, completion checks and summaries. Request caps are 1–500 (default 80); optional
+research, completion checks and summaries. Request counts are informational only. Optional
 token and USD thresholds default to zero (off). Metered tasks stop before another call if
 usage is missing, including interrupted requests. Estimates use each route's catalog token
 rates, not actual spend. Thresholds can overshoot by one completion. A summary hitting a
