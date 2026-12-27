@@ -8,7 +8,7 @@ import { Gateway } from "../../desktop/gateway.js";
 const root = await mkdtemp(path.join(tmpdir(), "hushc-live-"));
 const project = path.join(root, "specs");
 const gateway = new Gateway(path.join(root, "gateway"));
-const native = process.argv[2] !== "--emit";
+const native = !process.argv.includes("--emit");
 const endpoint = "http://127.0.0.1:18085";
 const model = "qwen2.5-coder-3b";
 

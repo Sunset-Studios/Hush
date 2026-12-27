@@ -23,7 +23,7 @@ download https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74a
   model.gguf 724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7
 tar -xzf "$work/server.tar.gz" -C "$work" --strip-components 1
 "$work/llama-server" -m "$work/model.gguf" -a qwen2.5-coder-3b --port 18085 \
-  -c 4096 -b 256 -ub 128 -np 1 -ngl 0 --temp 0 --seed 42 -t 2 -tb 2 --mlock >"$work/server.log" 2>&1 &
+  -c 4096 -b 256 -ub 128 -np 1 -ngl 0 --temp 0 --seed 42 -t 2 -tb 2 --no-repack >"$work/server.log" 2>&1 &
 server_pid=$!
 for attempt in {1..90}; do
   if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
