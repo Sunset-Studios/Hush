@@ -108,7 +108,8 @@ bash tools/tests/hushc_live.sh
 
 The test downloads a pinned llama.cpp build and roughly 2 GB of Qwen2.5-Coder
 3B weights, checks both SHA-256 digests and starts a local server on port 18085.
-It provisions an isolated Hush gateway with LiteLLM, copies the two
+It runs the Hush gateway against the local endpoint directly and then through
+an isolated LiteLLM installation. Each run copies the two
 [bounds specifications](examples/bounds/) into a fresh project and sends
 `/hushc build`. It checks the resulting Mach-O executable against 49 separate
 input pairs. It does not use an account or a saved provider. The test removes

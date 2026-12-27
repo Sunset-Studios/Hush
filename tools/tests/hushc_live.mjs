@@ -22,14 +22,20 @@ try {
   }
   const models = await (await fetch(endpoint + "/v1/models")).json();
   assert.ok(models.data.some((entry) => entry.id === model));
-  await gateway.start();
-  assert.equal(gateway.state, "ready", gateway.error);
-  await gateway.invoke("addModel", {
-    name: model,
-    model: "openai/" + model,
-    apiKey: "local",
-    apiBase: endpoint + "/v1",
-  });
+  if (process.argv.includes("--direct")) {
+    gateway.url = endpoint;
+    gateway.router_key = "local";
+    gateway.state = "ready";
+  } else {
+    await gateway.start();
+    assert.equal(gateway.state, "ready", gateway.error);
+    await gateway.invoke("addModel", {
+      name: model,
+      model: "openai/" + model,
+      apiKey: "local",
+      apiBase: endpoint + "/v1",
+    });
+  }
   const result = await gateway.invoke(
     "agent",
     {
