@@ -92,6 +92,7 @@ export function render_turn_usage(usage) {
       <span>Output <b>${format(output)}</b></span>
     </div>
     <div class="usage-cache">${cache}</div>
+    ${usage.context ? `<div class="usage-note">Last main input ~${format(count(usage.context.estimate))} / ${format(count(usage.context.budget))} tokens${Number.isFinite(usage.context.actual) ? ` (${format(count(usage.context.actual))} reported)` : ""} · ${format(count(usage.compactions))} compacted requests</div>` : ""}
     ${breakdown}
     <div class="usage-note">${usage.incomplete ? "Some requests lack token counts. " : ""}Includes ${format(count(usage.summary))} summary tokens. Excludes session naming.</div>
   </details>`;

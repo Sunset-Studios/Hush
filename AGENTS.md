@@ -47,6 +47,8 @@ index so agents can discover them without scanning the repository.
 
 | Guide | Read when |
 | --- | --- |
+| [Architecture map](.agents/docs/INDEX.md) | Exploring subsystems or updating source-linked overviews. |
+| [GI overview](.agents/docs/renderer/gi/overview.md) | Explaining the RTGI frame or changing its orchestration or shaders. Check the overview and refresh its fingerprint after review. |
 | [Runtime smoke checks](.agents/docs/smoke.md) | Changing diagnostics, application smoke catalogs, smoke lifecycle, Electron integration, or diagnostic reports. |
 | [Desktop tray mode](.agents/docs/desktop-tray.md) | Changing tray launch configuration, popup windows, or the Hush panel. |
 | [Split Radiance Cascades GI](.agents/docs/SRCGI.md) | Changing RTGI, Split Radiance Cascades shaders/orchestration, or the multi-bounce surface radiance cache. |
