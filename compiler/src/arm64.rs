@@ -40,6 +40,16 @@ fn label(s: &str) -> bool {
     s.len() <= 32 && s.starts_with('L') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Own the ABI on every exit, including paths where x1 still holds the right operand.
+fn return_status(line: &str) -> Option<u8> {
+    match line {
+        "ret" => Some(0),
+        "ret_zero_divisor" => Some(1),
+        "ret_overflow" => Some(2),
+        _ => None,
+    }
+}
+
 /// Parse a closed instruction grammar. x8 bounds control flow without changing NZCV.
 pub fn emit(name: &str, lines: &[String]) -> Result<String> {
     ensure!(
@@ -68,8 +78,11 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
             text += &format!("{l}:\n");
             continue;
         }
-        if line == "ret" {
-            text += "    ret\n";
+        if let Some(status) = return_status(line) {
+            if status != 0 {
+                text += "    mov x0, #0\n";
+            }
+            text += &format!("    mov x1, #{status}\n    ret\n");
             continue;
         }
         let Some((op, rest)) = line.split_once(' ') else {
@@ -111,8 +124,8 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
         "unknown or reserved local label"
     );
     ensure!(
-        lines.last().unwrap().trim() == "ret",
-        "function must end in ret"
+        return_status(lines.last().unwrap().trim()).is_some(),
+        "function must end in a return"
     );
     text += "L_hush_limit:\n    mov x0, #0\n    mov x1, #3\n    ret\n";
     Ok(text)
@@ -121,6 +134,25 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_return_sets_status() {
+        let lines = [
+            "cmp x0, x1",
+            "b.lt Ldone",
+            "mov x0, x1",
+            "Ldone:",
+            "ret",
+            "ret_zero_divisor",
+            "ret_overflow",
+        ]
+        .map(String::from);
+        let text = emit("test", &lines).unwrap();
+        assert!(text.contains("Ldone:\n    mov x1, #0\n    ret"));
+        for status in [1, 2] {
+            assert!(text.contains(&format!("mov x0, #0\n    mov x1, #{status}\n    ret")));
+        }
+    }
 
     #[test]
     fn closed_grammar() {
@@ -142,15 +174,23 @@ mod tests {
             "x:",
         ] {
             assert!(
-                emit("test", &[line.into(), "ret".into()]).is_err(),
+                emit("test", &[line.into(), "mov x1, #0".into(), "ret".into()]).is_err(),
                 "{line}"
             );
         }
         assert!(emit("bad\nname", &["ret".into()]).is_err());
         assert!(
-            emit("test", &["Lloop:".into(), "b Lloop".into(), "ret".into()])
-                .unwrap()
-                .contains("cbz x8, L_hush_limit")
+            emit(
+                "test",
+                &[
+                    "Lloop:".into(),
+                    "b Lloop".into(),
+                    "mov x1, #0".into(),
+                    "ret".into()
+                ]
+            )
+            .unwrap()
+            .contains("cbz x8, L_hush_limit")
         );
     }
 }

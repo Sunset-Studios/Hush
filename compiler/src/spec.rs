@@ -258,5 +258,10 @@ pub fn builtin(id: &str) -> Result<Vec<String>> {
         "modulus" => "msub x0, x9, x1, x0\n",
         _ => "",
     };
-    Ok(format!("{body}\n{result}mov x1, #0\nret\nLoverflow:\nmov x0, #0\nmov x1, #2\nret\nLzero:\nmov x0, #0\nmov x1, #1\nret").lines().map(String::from).collect())
+    Ok(
+        format!("{body}\n{result}ret\nLoverflow:\nret_overflow\nLzero:\nret_zero_divisor")
+            .lines()
+            .map(String::from)
+            .collect(),
+    )
 }

@@ -6,6 +6,7 @@ on:
       - "compiler/**"
       - "desktop/gateway_compiler.js"
       - "tools/tests/hushc.test.js"
+      - "tools/tests/hushc_live.*"
       - ".github/workflows/hushc.yml"
 permissions:
   contents: read
@@ -28,3 +29,9 @@ jobs:
       - run: cargo test --locked --manifest-path compiler/Cargo.toml
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
+      - name: Install the gateway database
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm rebuild @embedded-postgres/darwin-arm64
+      - name: Compile prose with local Qwen through Hush and run native checks
+        run: bash tools/tests/hushc_live.sh

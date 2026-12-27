@@ -96,3 +96,24 @@ HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.
 
 The gateway tests use scripted model completions and the real compiler.
 Native checks additionally require an ARM64 Mac.
+
+## Live Apple Silicon test
+
+On an ARM64 Mac with Hush dependencies installed, run from the repository root.
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+bash tools/tests/hushc_live.sh
+```
+
+The test downloads a pinned llama.cpp build and roughly 2 GB of Qwen2.5-Coder
+3B weights, checks both SHA-256 digests and starts a local server on port 18085.
+It provisions an isolated Hush gateway with LiteLLM, copies the two
+[bounds specifications](examples/bounds/) into a fresh project and sends
+`/hushc build`. It checks the resulting Mach-O executable against 49 separate
+input pairs. It does not use an account or a saved provider. The test removes
+the temporary project, server and weights when done.
+
+The emitter owns the status register on return. `ret` returns a successful
+result from x0. `ret_zero_divisor` and `ret_overflow` clear x0 and return the
+corresponding error status. These return forms are expanded before assembly.
