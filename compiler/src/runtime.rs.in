@@ -14,6 +14,42 @@ fn scalar(name: &str, a: i64, b: i64) -> Result<Outcome, String> {
     }
 }
 
+#[derive(Default)]
+struct Heap {
+    words: Vec<i64>,
+}
+
+#[repr(C)]
+struct Allocation {
+    base: *mut i64,
+    count: usize,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn hc_resize(heap: &mut Heap, count: usize, width: usize) -> Allocation {
+    let failed = Allocation {
+        base: std::ptr::null_mut(),
+        count: 0,
+    };
+    if count > 16384 || !(1..=32).contains(&width) {
+        return failed;
+    }
+    let size = count * width;
+    let words = &mut heap.words;
+    if size == 0 {
+        *words = Vec::new();
+    } else {
+        if words.try_reserve(size.saturating_sub(words.len())).is_err() {
+            return failed;
+        }
+        words.resize(size, 0);
+    }
+    Allocation {
+        base: words.as_mut_ptr(),
+        count,
+    }
+}
+
 fn array(name: &str, data: &mut [i64]) -> Result<Outcome, String> {
     match name {
         /* arrays */
@@ -60,6 +96,7 @@ fn check(outcome: Outcome) -> Result<i64, String> {
         1 => Err("division by zero".into()),
         2 => Err("integer overflow".into()),
         4 => Err("array index out of bounds".into()),
+        5 => Err("record allocation failed or exceeded 16384 records".into()),
         _ => Err("operation failed or branch limit reached".into()),
     }
 }

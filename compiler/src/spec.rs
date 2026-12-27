@@ -137,6 +137,13 @@ impl Program {
         for array in &self.arrays {
             ensure!(ids.insert(&array.id), "duplicate operation {}", array.id);
             array.validate(docs, &scalars)?;
+            if let Some(ty) = &array.scratch {
+                ensure!(
+                    array.mode == crate::arrays::Mode::Custom
+                        && self.structures.iter().any(|s| &s.id == ty),
+                    "unknown or unsupported scratch type {ty}"
+                );
+            }
         }
         Ok(())
     }
@@ -302,6 +309,7 @@ pub fn offline(docs: &Documents) -> Result<Program> {
                     };
                     program.arrays.push(ArrayOp {
                         helpers: vec![],
+                        scratch: None,
                         id: name.into(),
                         mode,
                         helper: helper.into(),

@@ -237,3 +237,70 @@ test("record fields and projections must resolve before generation", async (t) =
     await assert.rejects(run, reason);
   }
 });
+
+test("custom kernels resize typed scratch storage and check field accesses", async (t) => {
+  const { gateway, project, input, run } = await setup(t);
+  await writeFile(
+    path.join(project, "Math.md"),
+    "Transform an array using temporary pair records."
+  );
+  const native = process.platform === "darwin" && process.arch === "arm64";
+  const data = {
+    ...manifest,
+    structures: [{ id: "pair", fields: ["left", "right"] }],
+    arrays: [
+      {
+        id: "scratch",
+        mode: "custom",
+        description: "test storage",
+        scratch: "pair",
+        helpers: ["maximum"],
+        source: "Math.md",
+        tests: [
+          [
+            [5, 7, 9],
+            [7, 0, 0],
+          ],
+        ],
+      },
+    ],
+  };
+  const code = [
+    "len x9",
+    "resize x9",
+    "load x0, x10",
+    "mov x11, #1",
+    "load x1, x11",
+    "call maximum",
+    "put x0, x11, right",
+    "add x9, x9, #1",
+    "resize x9",
+    "get x0, x11, right",
+    "store x0, x10",
+    "get x0, x11, left",
+    "store x0, x11",
+    "resize xzr",
+    "resize x9",
+    "get x0, x11, right",
+    "mov x11, #2",
+    "store x0, x11",
+    "ret",
+  ];
+  const replies = [
+    data,
+    valid,
+    { instructions: ["put x0, x9, missing", "ret"] },
+    { instructions: code },
+  ];
+  gateway.request = async (_, body) => {
+    if (replies.length === 1) assert.match(body.messages[1].content, /unknown record field/);
+    return reply(replies.shift());
+  };
+  if (native) input.messages[0].content = "/hushc run scratch [5,7,9]";
+  const result = await run();
+  assert.equal(replies.length, 0);
+  const asm = await readFile(path.join(project, ".hush", "scratch.s"), "utf8");
+  assert.match(asm, /bl _hc_resize/);
+  assert.match(asm, /str x0, \[x4, #8\]/);
+  if (native) assert.match(result.choices[0].message.content, /\[7, 0, 0\]$/);
+});

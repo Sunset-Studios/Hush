@@ -107,7 +107,11 @@ impl Compiler {
         });
         let index_project = docs.values().any(|text| {
             let text = text.to_ascii_lowercase();
-            text.contains("index")
+            (text.contains("spatial index")
+                || text.contains("index name")
+                || text.contains("record index")
+                || text.contains("index by")
+                || text.contains("hash index"))
                 && (text.contains("structure")
                     || text.contains("spatial")
                     || text.contains("record"))
@@ -131,6 +135,16 @@ impl Compiler {
             })
         {
             prompt += "\nList all direct scalar dependencies by id in each scalar operation's optional calls array. For custom array kernels list their scalar dependencies in helpers and omit helper. No recursion.";
+        }
+        if array_project
+            && !index_project
+            && docs.values().any(|doc| {
+                let text = doc.to_ascii_lowercase();
+                text.contains("record") || text.contains("structure")
+            })
+        {
+            prompt += r#"
+For temporary records declare top-level "structures":[{"id":"pair","fields":["left","right"]}] using the requested names in field order. Set "scratch":"pair" on the custom array operation to use a resizable table of these records. All fields are signed i64."#;
         }
         let key = hash((&docs, &prompt, self.bridge, env!("CARGO_PKG_VERSION")))?;
         let manifest = self.cache.join("manifest.json");
@@ -253,7 +267,7 @@ impl Compiler {
             };
             let result = (|| -> Result<()> {
                 let body: Assembly = serde_json::from_str(&response)?;
-                let text = arm64::generate(id, &body.instructions, false, &allowed)?;
+                let text = arm64::generate(id, &body.instructions, false, &allowed, &[])?;
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;
@@ -292,7 +306,13 @@ impl Compiler {
             .iter()
             .filter(|s| helpers.contains(&s.id.as_str()))
             .collect::<Vec<_>>();
-        let key = hash((op, &contracts, &program.invariants, KERNEL))?;
+        let fields = program
+            .structures
+            .iter()
+            .find(|ty| Some(&ty.id) == op.scratch.as_ref())
+            .map(|ty| ty.fields.as_slice())
+            .unwrap_or_default();
+        let key = hash((op, &contracts, &program.invariants, KERNEL, fields))?;
         let cache = self.cache.join(format!("kernel-{key}.json"));
         let custom = op.mode == arrays::Mode::Custom;
         let mut cached: Option<Assembly> = if custom && !self.fresh {
@@ -313,11 +333,11 @@ impl Compiler {
             } else {
                 ensure!(self.bridge, "custom kernels require Hush");
                 self.event(format!("Generating {id} (attempt {})", attempt + 1));
-                self.request(KERNEL,json!({"operation":op,"helpers":contracts,"invariants":program.invariants,"failure":failure}))?
+                self.request(KERNEL,json!({"operation":op,"scratch_fields":fields,"helpers":contracts,"invariants":program.invariants,"failure":failure}))?
             };
             let result = (|| -> Result<()> {
                 let code: Assembly = serde_json::from_str(&body)?;
-                let text = arm64::generate(id, &code.instructions, true, &allowed)?;
+                let text = arm64::generate(id, &code.instructions, true, &allowed, fields)?;
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;

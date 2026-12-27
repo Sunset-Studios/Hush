@@ -58,6 +58,53 @@ fn call_helper(helper: &str, array: bool) -> String {
     )
 }
 
+/// x5 owns the opaque heap handle. Only resize can change the x6 base and x7 count.
+/// Scalar callees reserve x5..x7. The Rust allocator may clobber every caller-saved register.
+fn record_instruction(op: &str, args: &[&str], fields: &[String]) -> Result<String> {
+    let width = fields.len();
+    match (op, args) {
+        ("resize", [count]) if register(count) => Ok(format!(
+            "    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    stp x2, x3, [sp, #32]
+    stp x5, x8, [sp, #48]
+    stp x9, x10, [sp, #64]
+    stp x11, x12, [sp, #80]
+    stp x13, x14, [sp, #96]
+    str x15, [sp, #112]
+    mov x1, {count}
+    mov x0, x5
+    mov x2, #{width}
+    bl _hc_resize
+    mov x6, x0
+    mov x7, x1
+    ldr x15, [sp, #112]
+    ldp x13, x14, [sp, #96]
+    ldp x11, x12, [sp, #80]
+    ldp x9, x10, [sp, #64]
+    ldp x5, x8, [sp, #48]
+    ldp x2, x3, [sp, #32]
+    ldp x0, x1, [sp, #16]
+    ldp x29, x30, [sp], #128
+    cbz x6, L_hush_allocation\n"
+        )),
+        ("get" | "put", [reg, index, field]) if register(reg) && register(index) => {
+            let offset = fields
+                .iter()
+                .position(|f| f == field)
+                .ok_or_else(|| anyhow::anyhow!("unknown record field {field}"))?
+                * 8;
+            let stride = width * 8;
+            let inst = if op == "get" { "ldr" } else { "str" };
+            Ok(format!(
+                "    cmp {index}, x7\n    b.hs L_hush_bounds\n    mov x4, #{stride}\n    madd x4, {index}, x4, x6\n    {inst} {reg}, [x4, #{offset}]\n"
+            ))
+        }
+        _ => bail!("invalid record instruction {op} {args:?}"),
+    }
+}
+
 fn array_instruction(op: &str, args: &[&str]) -> Result<String> {
     Ok(match (op, args) {
         ("len", [dst]) if register(dst) => format!("    mov {dst}, x3\n"),
@@ -79,11 +126,17 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
 
 #[cfg(test)]
 pub fn function(name: &str, lines: &[String], helper: Option<&str>) -> Result<String> {
-    generate(name, lines, helper.is_some(), helper.as_slice())
+    generate(name, lines, helper.is_some(), helper.as_slice(), &[])
 }
 
 /// Parse a closed instruction grammar. x8 bounds control flow without changing NZCV.
-pub fn generate(name: &str, lines: &[String], array: bool, allowed: &[&str]) -> Result<String> {
+pub fn generate(
+    name: &str,
+    lines: &[String],
+    array: bool,
+    allowed: &[&str],
+    fields: &[String],
+) -> Result<String> {
     ensure!(
         super::identifier(name) && (1..=256).contains(&lines.len()),
         "bad symbol or function size"
@@ -100,6 +153,9 @@ pub fn generate(name: &str, lines: &[String], array: bool, allowed: &[&str]) -> 
     }
     text += "    cmp xzr, xzr\n";
     if array {
+        if !fields.is_empty() {
+            text += "    mov x5, x2\n    mov x6, #0\n    mov x7, #0\n";
+        }
         text += "    mov x2, x0\n    mov x3, x1\n    mov x0, #0\n    mov x1, #0\n";
     }
     for raw in lines {
@@ -136,6 +192,10 @@ pub fn generate(name: &str, lines: &[String], array: bool, allowed: &[&str]) -> 
                 text += "    sub x4, x4, #1\n    cbz x4, L_hush_limit\n";
             }
             text += &call_helper(args[0], array);
+            continue;
+        }
+        if array && !fields.is_empty() && matches!(op, "resize" | "get" | "put") {
+            text += &record_instruction(op, &args, fields)?;
             continue;
         }
         if array && matches!(op, "len" | "load" | "store") {
@@ -181,6 +241,9 @@ pub fn generate(name: &str, lines: &[String], array: bool, allowed: &[&str]) -> 
         "function must end in a return"
     );
     text += "L_hush_limit:\n    mov x0, #0\n    mov x1, #3\n    ret\n";
+    if !fields.is_empty() {
+        text += "L_hush_allocation:\n    mov x0, #0\n    mov x1, #5\n    ret\n";
+    }
     if array || !allowed.is_empty() {
         text += "L_hush_bounds:\n    mov x0, #0\n    mov x1, #4\nL_hush_error:\n    ret\n";
     }
@@ -248,5 +311,44 @@ mod tests {
             .unwrap()
             .contains("cbz x8, L_hush_limit")
         );
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn heap_bounds_on_hardware() {
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let cases = [
+        ("shrink", "mov x9, #1", "out of bounds"),
+        ("release", "mov x9, #0", "out of bounds"),
+        ("oversize", "mov x9, #16385", "allocation failed"),
+        ("negative", "mov x9, #-1", "allocation failed"),
+    ];
+    let names = cases.map(|case| case.0);
+    for (name, size, _) in cases {
+        let instructions = [
+            "mov x9, #2",
+            "resize x9",
+            size,
+            "resize x9",
+            "mov x10, #1",
+            "put x0, x10, key",
+            "ret",
+        ]
+        .map(String::from);
+        let body = generate(name, &instructions, true, &[], &["key".to_string()]).unwrap();
+        fs::write(path.join(format!("{name}.s")), body).unwrap();
+        crate::native::assemble(path, name).unwrap();
+    }
+    crate::native::link(path, &[], &names).unwrap();
+    for (name, _, error) in cases {
+        let out = Command::new(path.join("candidate"))
+            .args([name, "[]"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(error));
     }
 }

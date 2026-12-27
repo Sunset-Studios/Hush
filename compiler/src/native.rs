@@ -59,8 +59,8 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
         assert!(super::identifier(name));
         kernels += &format!(
             r#""{name}" => {{
-            unsafe extern "C" {{ fn hush_{name}(ptr:*mut i64,len:usize)->Outcome; }}
-            Ok(unsafe {{ hush_{name}(data.as_mut_ptr(),data.len()) }})
+            unsafe extern "C" {{ fn hush_{name}(ptr:*mut i64,len:usize,heap:*mut std::ffi::c_void)->Outcome; }}
+            Ok(unsafe {{ hush_{name}(data.as_mut_ptr(),data.len(),std::ptr::from_mut(&mut Heap::default()).cast()) }})
         }},
 "#
         );

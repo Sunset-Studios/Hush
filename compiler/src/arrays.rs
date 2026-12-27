@@ -21,6 +21,8 @@ pub struct ArrayOp {
     pub helper: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub helpers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
     #[serde(default)]
     pub description: String,
     pub tests: Vec<(Vec<i64>, Vec<i64>)>,

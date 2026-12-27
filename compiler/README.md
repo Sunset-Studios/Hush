@@ -113,6 +113,24 @@ prose project. Inserts follow field order and lookups follow key order.
 Input and output each have a 16,384-integer limit. This supports exact
 bucket lookups. Range queries and arbitrary heap objects are outside this version.
 
+### Use records outside a grid
+
+For an in-place array transform, describe the temporary record fields and
+when the table should grow or shrink. The manifest names the type in
+`structures` and selects it with the custom kernel’s `scratch` property.
+Each kernel owns one initially empty table. Its generated instructions can
+resize it at runtime and read or write individual fields.
+
+| Instruction | Effect |
+| --- | --- |
+| `resize x9` | Set the record count to the value in x9, preserving the prefix and zeroing new fields. |
+| `put x0, x9, weight` | Write x0 into the weight field of record x9. |
+| `get x0, x9, weight` | Read that field into x0. |
+| `resize xzr` | Release the table. Return from the kernel also frees it. |
+
+The compiler resolves field offsets and checks every access. Negative sizes
+and counts above 16,384 fail. Generated code cannot see heap addresses.
+
 ## Commands
 
 | In the Hush panel | What it does |
