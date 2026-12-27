@@ -681,12 +681,12 @@ export class Gateway {
           let summarizing = false;
           const complete = async (history, tools, worker, on_compact) => {
             const model = worker ?? input.model;
-            const { budget, output } = context_limits(
+            const { budget: context_budget, output } = context_limits(
               model,
               this.context_catalog,
               worker ? 1000 : undefined
             );
-            const { messages, context } = bound_context(history, tools, budget);
+            const { messages, context } = bound_context(history, tools, context_budget);
             if (context.original) {
               on_compact?.();
               stats.compactions = (stats.compactions ?? 0) + 1;
