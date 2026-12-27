@@ -95,3 +95,65 @@ fn native_calculator_and_rollback() {
     assert!(!invoke(root, "build").status.success());
     assert_eq!(previous, fs::read(bin).unwrap());
 }
+
+#[test]
+fn arrays_require_scalar_targets() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path();
+    let spec = path.join("Program.md");
+    let source = include_str!("../examples/totals/Program.md");
+    fs::write(&spec, source).unwrap();
+    let output = invoke(path, "emit");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let asm = fs::read_to_string(path.join(".hush/sum.s")).unwrap();
+    for pattern in [
+        "bl _hush_add",
+        "ldr x1, [x2",
+        "str x0, [x2",
+        "b.hs L_hush_bounds",
+    ] {
+        assert!(asm.contains(pattern));
+    }
+    for change in [
+        source.replace("scan add", "scan sum"),
+        source.replace("scan add", "scan missing"),
+        source.replace("[4, 2, 9]", "[4]"),
+        source.replace("## sum", "## add"),
+    ] {
+        fs::write(&spec, change).unwrap();
+        assert!(!invoke(path, "emit").status.success());
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn native_arrays_propagate_helper_errors() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path();
+    fs::copy("examples/totals/Program.md", path.join("Program.md")).unwrap();
+    let output = invoke(path, "build");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = |arg: &str| {
+        Command::new(path.join("build/totals"))
+            .args(["sum", arg])
+            .output()
+            .unwrap()
+    };
+    for arg in [
+        "[9223372036854775807,1]",
+        "[1,]",
+        "[2,a]",
+        "12",
+        &format!("[{}0]", "0,".repeat(16384)),
+    ] {
+        let out = run(arg);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(run("[81]").stdout, b"[81]\n");
+    assert_eq!(run("[]").stdout, b"[]\n");
+}

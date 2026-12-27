@@ -10,6 +10,9 @@ test("only explicit compiler commands invoke hushc", () => {
   const command = (content) => compiler_command([{ role: "user", content }]);
   assert.equal(command("discuss /hushc build"), null);
   assert.deepEqual(command("/hushc run add 2 -4"), ["run", "add", "2", "-4"]);
+  assert.deepEqual(command("/hushc run lows [2, -4, 5]"), ["run", "lows", "[2, -4, 5]"]);
+  assert.deepEqual(command("/hushc run lows []"), ["run", "lows", "[]"]);
+  assert.throws(() => command("/hushc run lows [2,]"));
   assert.throws(() => command("/hushc run add 1 --bridge"));
   assert.throws(() => command("/hushc build ../other"));
 });

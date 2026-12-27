@@ -12,12 +12,13 @@ export function compiler_command(messages) {
   if (["build", "test", "emit", "rebuild"].includes(action) && !args.length) return [action];
   if (
     action === "run" &&
-    args.length === 3 &&
+    args.length >= 2 &&
     /^[a-z][a-z0-9_]*$/.test(args[0]) &&
-    args.slice(1).every((v) => /^-?\d+$/.test(v))
+    ((args.length === 3 && args.slice(1).every((v) => /^-?\d+$/.test(v))) ||
+      /^\[(?:-?\d+(?:,\s*-?\d+)*)?\]$/.test(args.slice(1).join(" ")))
   )
-    return [action, ...args];
-  throw new Error("Use /hushc build, emit, test, rebuild or run OP LEFT RIGHT.");
+    return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
+  throw new Error("Use /hushc build, emit, test, rebuild or run OP LEFT RIGHT / run OP [1,2,3].");
 }
 
 export async function run_compiler(command, project, complete, on_event, signal) {

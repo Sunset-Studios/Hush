@@ -1,4 +1,5 @@
 mod arm64;
+mod arrays;
 mod native;
 mod spec;
 
@@ -14,6 +15,8 @@ use std::{
 };
 
 const ANALYZE: &str = include_str!("../prompts/analyze.md");
+const ARRAYS: &str = include_str!("../prompts/arrays.md");
+const KERNEL: &str = include_str!("../prompts/kernel.md");
 const GENERATE: &str = include_str!("../prompts/generate.md");
 const REPAIR: &str = include_str!("../prompts/repair.md");
 
@@ -92,7 +95,16 @@ impl Compiler {
 
     fn analyze(&self, root: &Path) -> Result<Program> {
         let docs = spec::documents(root)?;
-        let key = hash((&docs, ANALYZE, self.bridge, env!("CARGO_PKG_VERSION")))?;
+        let array_project = docs.values().any(|s| {
+            s.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "array" | "arrays" | "slice" | "list" | "vector" | "scan"
+                )
+            })
+        });
+        let prompt = if array_project { ARRAYS } else { ANALYZE };
+        let key = hash((&docs, prompt, self.bridge, env!("CARGO_PKG_VERSION")))?;
         let manifest = self.cache.join("manifest.json");
         let previous: Option<Program> = read_json(&manifest)?;
         let mut program = if !self.fresh
@@ -105,12 +117,26 @@ impl Compiler {
             self.event(format!("Analyzing {} documents", docs.len()));
             let mut p: Program = if self.bridge {
                 serde_json::from_str(
-                    &self.request(ANALYZE, json!({"documents":docs,"previous":previous}))?,
+                    &self.request(prompt, json!({"documents":docs,"previous":previous}))?,
                 )
                 .context("invalid model manifest")?
             } else {
                 spec::offline(&docs)?
             };
+            if self.bridge {
+                for index in 0..p.arrays.len() {
+                    let src = &p.arrays[index].source;
+                    if p.arrays.iter().filter(|a| &a.source == src).count() == 1
+                        && let Some(doc) = docs.get(src)
+                    {
+                        let written = arrays::examples(doc);
+                        if !written.is_empty() {
+                            self.event(format!("Using {} written array examples from {src} instead of model suggestions",written.len()));
+                            p.arrays[index].tests = written;
+                        }
+                    }
+                }
+            }
             if let Some(old) = previous {
                 p.retain_tests(&old)?
             }
@@ -176,7 +202,7 @@ impl Compiler {
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;
-                    native::link(dir, &[id])?;
+                    native::link(dir, &[id], &[])?;
                     native::check(dir, tests)?;
                 }
                 Ok(())
@@ -189,6 +215,69 @@ impl Compiler {
                 Err(error) if self.bridge && attempt < 3 => {
                     self.event(format!("{id}: {error}"));
                     failure = json!({"previous":response,"diagnostic":format!("{error:#}")});
+                }
+                Err(error) => return Err(error).with_context(|| format!("{} > {id}", op.source)),
+            }
+        }
+        unreachable!()
+    }
+
+    fn kernel(
+        &self,
+        op: &arrays::ArrayOp,
+        program: &Program,
+        dir: &Path,
+        tests: &str,
+    ) -> Result<()> {
+        let id = op.id.as_str();
+        let scalar = program.operations.iter().find(|s| s.id == op.helper);
+        let helpers = scalar
+            .map(|s| s.id.as_str())
+            .into_iter()
+            .collect::<Vec<_>>();
+        let key = hash((op, scalar, &program.invariants, KERNEL))?;
+        let cache = self.cache.join(format!("kernel-{key}.json"));
+        let custom = op.mode == arrays::Mode::Custom;
+        let mut cached: Option<Assembly> = if custom && !self.fresh {
+            read_json(&cache)?
+        } else {
+            None
+        };
+        let mut failure = Value::Null;
+        for attempt in 0..=3 {
+            let body = if !custom {
+                self.event(format!("Lowering {id} with {}", op.helper));
+                serde_json::to_string(&Assembly {
+                    instructions: op.lower(),
+                })?
+            } else if let Some(old) = cached.take() {
+                self.event(format!("Reusing {id}"));
+                serde_json::to_string(&old)?
+            } else {
+                ensure!(self.bridge, "custom kernels require Hush");
+                self.event(format!("Generating {id} (attempt {})", attempt + 1));
+                self.request(KERNEL,json!({"operation":op,"helper":scalar,"invariants":program.invariants,"failure":failure}))?
+            };
+            let result = (|| -> Result<()> {
+                let code: Assembly = serde_json::from_str(&body)?;
+                let text = arm64::function(id, &code.instructions, Some(&op.helper))?;
+                fs::write(dir.join(format!("{id}.s")), &text)?;
+                if self.native {
+                    self.object(dir, id, &text)?;
+                    native::link(dir, &helpers, &[id])?;
+                    native::check(dir, tests)?;
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    if custom {
+                        save(&cache, body.as_bytes())?
+                    }
+                    return Ok(());
+                }
+                Err(error) if custom && attempt < 3 => {
+                    failure = json!({"previous":body,"diagnostic":format!("{error:#}")})
                 }
                 Err(error) => return Err(error).with_context(|| format!("{} > {id}", op.source)),
             }
@@ -215,19 +304,26 @@ impl Compiler {
             names.push(op.id.as_str());
             cases += &tests;
         }
+        let mut kernels = vec![];
+        for op in &program.arrays {
+            let tests = op.cases()?;
+            self.kernel(op, &program, dir, &tests)?;
+            kernels.push(op.id.as_str());
+            cases += &tests;
+        }
         let path = output.join(&program.name);
         if self.native {
             self.event(format!(
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link(dir, &names)?;
+            native::link(dir, &names, &kernels)?;
             native::check(dir, &cases)?;
         } else {
-            fs::write(dir.join("main.rs"), native::runtime(&names))?;
+            fs::write(dir.join("main.rs"), native::runtime(&names, &kernels))?;
             fs::write(dir.join("cases"), cases)?;
         }
-        for name in names {
+        for name in names.into_iter().chain(kernels) {
             let file = format!("{name}.s");
             fs::rename(dir.join(&file), self.cache.join(file))?;
         }
@@ -250,7 +346,7 @@ impl Compiler {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "hushc <build|emit|test|run|inspect|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT]";
+    let usage = "hushc <build|emit|test|run|inspect|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
     let [action, project, extra @ ..] = args.as_slice() else {
         bail!("{usage}")
     };
@@ -271,7 +367,7 @@ fn main() -> Result<()> {
     let rest = &extra[usize::from(bridge)..];
     ensure!(
         if action == "run" {
-            rest.len() == 4 && rest[0] == "--"
+            matches!(rest.len(), 3 | 4) && rest[0] == "--"
         } else {
             rest.is_empty()
         },

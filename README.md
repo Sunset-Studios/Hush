@@ -22,8 +22,8 @@ compiler/examples/calculator/build/calculator multiply 12 8
 
 For free-form specifications, select a **dedicated Markdown folder** in Hush
 and send `/hushc build` in a project task. This sends eligible Markdown and the
-previous manifest to your selected model. Phase 1 supports two signed integer
-inputs per operation. See [compiler setup and limits](compiler/README.md).
+previous manifest to your selected model. Operations accept two signed integers or a variable-length
+array. See [compiler setup and limits](compiler/README.md).
 
 ## Run Hush
 

@@ -1,3 +1,4 @@
+use crate::arrays::ArrayOp;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,6 +16,8 @@ pub struct Program {
     pub name: String,
     pub invariants: Vec<String>,
     pub operations: Vec<Operation>,
+    #[serde(default)]
+    pub arrays: Vec<ArrayOp>,
     pub conflicts: Vec<String>,
     pub assumptions: Vec<String>,
 }
@@ -83,7 +86,8 @@ impl Program {
             self.conflicts
         );
         ensure!(
-            identifier(&self.name) && (1..=32).contains(&self.operations.len()),
+            identifier(&self.name)
+                && (1..=32).contains(&(self.operations.len() + self.arrays.len())),
             "invalid program name or operation count"
         );
         let mut ids = BTreeSet::new();
@@ -120,10 +124,24 @@ impl Program {
                 }
             }
         }
+        let scalars = ids.clone();
+        for array in &self.arrays {
+            ensure!(ids.insert(&array.id), "duplicate operation {}", array.id);
+            array.validate(docs, &scalars)?;
+        }
         Ok(())
     }
 
     pub fn retain_tests(&mut self, previous: &Program) -> Result<()> {
+        for array in &mut self.arrays {
+            if let Some(old) = previous.arrays.iter().find(|item| item.id == array.id) {
+                for case in &old.tests {
+                    if !array.tests.contains(case) {
+                        array.tests.push(case.clone());
+                    }
+                }
+            }
+        }
         for op in &mut self.operations {
             if let Some(old) = previous.operations.iter().find(|item| item.id == op.id) {
                 for test in &old.tests {
@@ -185,11 +203,13 @@ pub fn offline(docs: &Documents) -> Result<Program> {
     let mut program = Program {
         name: String::new(),
         operations: vec![],
+        arrays: vec![],
         invariants: vec![],
         assumptions: vec![],
         conflicts: vec![],
     };
     for (source, text) in docs {
+        let mut in_array = false;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Some(name) = line.strip_prefix("# Program ") {
                 ensure!(program.name.is_empty(), "multiple programs");
@@ -207,6 +227,27 @@ pub fn offline(docs: &Documents) -> Result<Program> {
             ) {
                 program.invariants.push(line.into());
             } else if let Some(id) = line.strip_prefix("## ") {
+                if let Some((name, params)) = id.split_once(" = ") {
+                    let (mode, helper) = params
+                        .split_once(' ')
+                        .context("expected scan or adjacent followed by helper")?;
+                    let mode = match mode {
+                        "scan" => crate::arrays::Mode::Scan,
+                        "adjacent" => crate::arrays::Mode::Adjacent,
+                        _ => bail!("unsupported offline array mode"),
+                    };
+                    program.arrays.push(ArrayOp {
+                        id: name.into(),
+                        mode,
+                        helper: helper.into(),
+                        description: String::new(),
+                        source: source.clone(),
+                        tests: vec![],
+                    });
+                    in_array = true;
+                    continue;
+                }
+                in_array = false;
                 ensure!(
                     oracle(id, 1, 1).is_some(),
                     "unknown offline operation: {id}"
@@ -218,6 +259,18 @@ pub fn offline(docs: &Documents) -> Result<Program> {
                     tests: vec![],
                 });
             } else if let Some(example) = line.strip_prefix("- ") {
+                if in_array {
+                    let (input, output) = example
+                        .split_once("->")
+                        .context("expected input -> output")?;
+                    program
+                        .arrays
+                        .last_mut()
+                        .unwrap()
+                        .tests
+                        .push((serde_json::from_str(input)?, serde_json::from_str(output)?));
+                    continue;
+                }
                 let op = program
                     .operations
                     .last_mut()

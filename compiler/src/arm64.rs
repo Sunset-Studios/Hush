@@ -50,8 +50,33 @@ fn return_status(line: &str) -> Option<u8> {
     }
 }
 
-/// Parse a closed instruction grammar. x8 bounds control flow without changing NZCV.
+/// Preserve kernel registers and restore the frame before propagating helper errors.
+fn call_helper(helper: &str) -> String {
+    format!(
+        "    stp x29, x30, [sp, #-96]!\n    mov x29, sp\n    stp x2, x3, [sp, #16]\n    stp x8, x9, [sp, #32]\n    stp x10, x11, [sp, #48]\n    stp x12, x13, [sp, #64]\n    stp x14, x15, [sp, #80]\n    bl _hush_{helper}\n    ldp x14, x15, [sp, #80]\n    ldp x12, x13, [sp, #64]\n    ldp x10, x11, [sp, #48]\n    ldp x8, x9, [sp, #32]\n    ldp x2, x3, [sp, #16]\n    ldp x29, x30, [sp], #96\n    cbnz x1, L_hush_error\n"
+    )
+}
+
+fn array_instruction(op: &str, args: &[&str], helper: &str) -> Result<String> {
+    Ok(match (op, args) {
+        ("len", [dst]) if register(dst) => format!("    mov {dst}, x3\n"),
+        ("load" | "store", [reg, index]) if register(reg) && register(index) => {
+            let inst = if op == "load" { "ldr" } else { "str" };
+            format!(
+                "    cmp {index}, x3\n    b.hs L_hush_bounds\n    {inst} {reg}, [x2, {index}, lsl #3]\n"
+            )
+        }
+        ("call", [name]) if *name == helper && super::identifier(name) => call_helper(name),
+        _ => bail!("invalid array instruction or undeclared helper: {op} {args:?}"),
+    })
+}
+
 pub fn emit(name: &str, lines: &[String]) -> Result<String> {
+    function(name, lines, None)
+}
+
+/// Parse a closed instruction grammar. x8 bounds control flow without changing NZCV.
+pub fn function(name: &str, lines: &[String], array_helper: Option<&str>) -> Result<String> {
     ensure!(
         super::identifier(name) && (1..=256).contains(&lines.len()),
         "bad symbol or function size"
@@ -64,6 +89,9 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
         text += &format!("    mov x{r}, #0\n");
     }
     text += "    cmp xzr, xzr\n";
+    if array_helper.is_some() {
+        text += "    mov x2, x0\n    mov x3, x1\n    mov x0, #0\n    mov x1, #0\n";
+    }
     for raw in lines {
         let line = raw.trim();
         ensure!(
@@ -72,7 +100,7 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
         );
         if let Some(l) = line.strip_suffix(':') {
             ensure!(
-                label(l) && labels.insert(l),
+                label(l) && !l.starts_with("L_hush_") && labels.insert(l),
                 "invalid or repeated label {l}"
             );
             text += &format!("{l}:\n");
@@ -89,6 +117,12 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
             bail!("invalid instruction: {line}")
         };
         let args = rest.split(',').map(str::trim).collect::<Vec<_>>();
+        if let Some(helper) = array_helper
+            && matches!(op, "len" | "load" | "store" | "call")
+        {
+            text += &array_instruction(op, &args, helper)?;
+            continue;
+        }
         let valid = match (op, args.as_slice()) {
             ("mov" | "movz" | "movk" | "cmp" | "cmn" | "tst", [a, b]) => register(a) && operand(b),
             ("neg" | "mvn" | "clz" | "rbit", [a, b]) => register(a) && register(b),
@@ -128,6 +162,9 @@ pub fn emit(name: &str, lines: &[String]) -> Result<String> {
         "function must end in a return"
     );
     text += "L_hush_limit:\n    mov x0, #0\n    mov x1, #3\n    ret\n";
+    if array_helper.is_some() {
+        text += "L_hush_bounds:\n    mov x0, #0\n    mov x1, #4\nL_hush_error:\n    ret\n";
+    }
     Ok(text)
 }
 

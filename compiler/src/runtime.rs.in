@@ -2,52 +2,112 @@ use std::io::{self, BufRead};
 use std::process::ExitCode;
 
 #[repr(C)]
-#[derive(Debug, PartialEq)]
 struct Outcome {
     value: i64,
     status: u64,
 }
 
-fn invoke(name: &str, a: i64, b: i64) -> Result<Outcome, String> {
+fn scalar(name: &str, a: i64, b: i64) -> Result<Outcome, String> {
     match name {
         /* operations */
-        _ => Err(format!("unknown operation {name}")),
+        _ => Err(format!("unknown scalar operation {name}")),
     }
+}
+
+fn array(name: &str, data: &mut [i64]) -> Result<Outcome, String> {
+    match name {
+        /* arrays */
+        _ => Err(format!("unknown array operation {name}")),
+    }
+}
+
+fn integer(s: &str) -> Result<i64, String> {
+    s.parse().map_err(|_| format!("invalid signed integer {s}"))
+}
+
+fn parse_array(s: &str) -> Result<Vec<i64>, String> {
+    let body = s
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .ok_or("expected [1,2,3]")?;
+    if body.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let values: Vec<_> = body
+        .split(',')
+        .take(16385)
+        .map(|v| integer(v.trim()))
+        .collect::<Result<_, _>>()?;
+    if values.len() > 16384 {
+        return Err("maximum array length is 16384".into());
+    }
+    Ok(values)
+}
+
+fn check(outcome: Outcome) -> Result<i64, String> {
+    match outcome.status {
+        0 => Ok(outcome.value),
+        1 => Err("division by zero".into()),
+        2 => Err("integer overflow".into()),
+        4 => Err("array index out of bounds".into()),
+        _ => Err("operation failed or branch limit reached".into()),
+    }
+}
+
+fn verify(row: &str) -> Result<(), String> {
+    let fields: Vec<_> = row.split_whitespace().collect();
+    match fields.as_slice() {
+        [name, input, expected] => {
+            let mut values = parse_array(input)?;
+            check(array(name, &mut values)?)?;
+            if values != parse_array(expected)? {
+                return Err(format!(
+                    "{name} mismatch for {:.160}, expected {:.160}, got {:?}",
+                    input,
+                    expected,
+                    &values[..values.len().min(12)]
+                ));
+            }
+        }
+        [name, a, b, value, status] => {
+            let actual = scalar(name, integer(a)?, integer(b)?)?;
+            if actual.value != integer(value)? || actual.status != integer(status)? as u64 {
+                return Err(format!(
+                    "{name}({a}, {b}) expected ({value}, {status}), got ({}, {})",
+                    actual.value, actual.status
+                ));
+            }
+        }
+        _ => return Err("invalid test case".into()),
+    }
+    Ok(())
 }
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["--hush-check"] {
-        for row in io::stdin().lock().lines() {
-            let row = row.map_err(|e| e.to_string())?;
-            let mut fields = row.split_whitespace();
-            let name = fields.next().unwrap();
-            let mut number = || fields.next().unwrap().parse::<i64>().unwrap();
-            let (a, b) = (number(), number());
-            let expected = Outcome { value: number(), status: number() as u64 };
-            let actual = invoke(name, a, b)?;
-            if actual != expected {
-                return Err(format!("{name}({a}, {b}) expected {expected:?}, got {actual:?}"));
+    match args.as_slice() {
+        [flag] if flag == "--hush-check" => {
+            for row in io::stdin().lock().lines() {
+                verify(&row.map_err(|e| e.to_string())?)?;
             }
         }
-        return Ok(());
+        [name, input] => {
+            let mut values = parse_array(input)?;
+            check(array(name, &mut values)?)?;
+            println!("{values:?}");
+        }
+        [name, a, b] => println!("{}", check(scalar(name, integer(a)?, integer(b)?)?)?),
+        _ => return Err("expected OP LEFT RIGHT or OP '[1,2,3]'".into()),
     }
-    let [name, left, right] = args.as_slice() else {
-        return Err("expected OPERATION LEFT RIGHT".into());
-    };
-    let integer = |s: &str| s.parse().map_err(|_| format!("invalid signed integer {s}"));
-    let result = invoke(name, integer(left)?, integer(right)?)?;
-    match result.status {
-        0 => { println!("{}", result.value); Ok(()) }
-        1 => Err("division by zero".into()),
-        2 => Err("integer overflow".into()),
-        _ => Err("operation failed or branch limit reached".into()),
-    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => { eprintln!("{message}"); ExitCode::FAILURE }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
     }
 }

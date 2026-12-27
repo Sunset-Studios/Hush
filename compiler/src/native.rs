@@ -42,7 +42,7 @@ pub fn assemble(dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn runtime(names: &[&str]) -> String {
+pub fn runtime(names: &[&str], arrays: &[&str]) -> String {
     let mut arms = String::new();
     for name in names {
         assert!(super::identifier(name));
@@ -54,11 +54,24 @@ pub fn runtime(names: &[&str]) -> String {
 "#
         );
     }
-    include_str!("runtime.rs.in").replace("/* operations */", &arms)
+    let mut kernels = String::new();
+    for name in arrays {
+        assert!(super::identifier(name));
+        kernels += &format!(
+            r#""{name}" => {{
+            unsafe extern "C" {{ fn hush_{name}(ptr:*mut i64,len:usize)->Outcome; }}
+            Ok(unsafe {{ hush_{name}(data.as_mut_ptr(),data.len()) }})
+        }},
+"#
+        );
+    }
+    include_str!("runtime.rs.in")
+        .replace("/* operations */", &arms)
+        .replace("/* arrays */", &kernels)
 }
 
-pub fn link(dir: &Path, names: &[&str]) -> Result<()> {
-    fs::write(dir.join("main.rs"), runtime(names))?;
+pub fn link(dir: &Path, names: &[&str], arrays: &[&str]) -> Result<()> {
+    fs::write(dir.join("main.rs"), runtime(names, arrays))?;
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir).args([
         "main.rs",
@@ -67,7 +80,7 @@ pub fn link(dir: &Path, names: &[&str]) -> Result<()> {
         "-o",
         "candidate",
     ]);
-    for name in names {
+    for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));
     }
     command(&mut cmd)?;

@@ -85,6 +85,84 @@ try {
       }
     console.log("Passed 49 independent native CLI checks, including both i64 limits.");
   }
+  const records = path.join(root, "records");
+  for (const name of ["Compare.md", "Readings.md"]) {
+    await cp(path.join("compiler/examples/records", name), path.join(records, name));
+  }
+  const build = await gateway.invoke(
+    "agent",
+    {
+      project: records,
+      model,
+      messages: [{ role: "user", content: native ? "/hushc build" : "/hushc emit" }],
+    },
+    (event) => {
+      if (event.state === "status") console.log(event.label);
+    },
+    records
+  );
+  console.log("Array inference", build.turn_usage);
+  assert.ok(build.turn_usage.requests >= 2 && build.turn_usage.output > 0);
+  const spec = JSON.parse(await readFile(path.join(records, ".hush/manifest.json"), "utf8"));
+  console.log(JSON.stringify(spec));
+  assert.equal(spec.name, "records");
+  const kernel = spec.arrays.find((a) => a.id === "lows");
+  assert.equal(kernel.mode, "scan");
+  assert.equal(kernel.helper, "minimum");
+  const asm = await readFile(path.join(records, ".hush/lows.s"), "utf8");
+  console.log(asm);
+  assert.match(asm, /ldr x1,/);
+  assert.match(asm, /str x0,/);
+  assert.match(asm, /bl _hush_minimum/);
+  if (native) {
+    const binary = path.join(records, "build/records");
+    const info = execFileSync("file", [binary], { encoding: "utf8" });
+    console.log(info);
+    assert.match(info, /Mach-O 64-bit executable arm64/);
+    let seed = 12345;
+    const inputs = [
+      [],
+      [0n],
+      [5n, 5n, 5n],
+      [(1n << 63n) - 1n, 0n, -(1n << 63n), 3n],
+      [7n, 4n, 6n, -2n, 8n],
+    ];
+    for (const length of [...Array.from({ length: 64 }, (_, i) => i + 2), 257, 1024, 16384]) {
+      inputs.push(
+        Array.from({ length }, () => {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          return BigInt((seed % 201) - 100);
+        })
+      );
+    }
+    for (const values of inputs) {
+      let low = values[0];
+      const expected = values.map((v) => (low = v < low ? v : low));
+      const result = execFileSync(binary, ["lows", "[" + values.join(",") + "]"], {
+        env: {},
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      assert.equal(result, "[" + expected.join(", ") + "]\n");
+    }
+    const run = await gateway.invoke(
+      "agent",
+      {
+        project: records,
+        model,
+        messages: [{ role: "user", content: "/hushc run lows [7, 4, 6, -2, 8]" }],
+      },
+      undefined,
+      records
+    );
+    assert.equal(run.turn_usage.requests, 0);
+    assert.match(run.choices[0].message.content, /\[7, 4, 4, -2, -2\]$/);
+    console.log(
+      "Passed",
+      inputs.length,
+      "native prefix scans (0 to 16384 values) and cached Hush run."
+    );
+  }
 } finally {
   await gateway.stop();
   await rm(root, { recursive: true, force: true });
