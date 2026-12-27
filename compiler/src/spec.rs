@@ -10,9 +10,11 @@ use std::{
 pub type Documents = BTreeMap<String, String>;
 pub type Case = (i64, i64, i64, u8);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Program {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<crate::pointers::Source>,
     pub name: String,
     pub invariants: Vec<String>,
     pub operations: Vec<Operation>,
@@ -93,10 +95,24 @@ impl Program {
         );
         ensure!(
             identifier(&self.name)
-                && (1..=32)
-                    .contains(&(self.operations.len() + self.arrays.len() + self.indexes.len())),
+                && (1..=32).contains(
+                    &(self.operations.len()
+                        + self.arrays.len()
+                        + self.indexes.len()
+                        + usize::from(self.pointer.is_some()))
+                ),
             "invalid program name or operation count"
         );
+        if let Some(p) = &self.pointer {
+            ensure!(
+                self.operations.is_empty()
+                    && self.arrays.is_empty()
+                    && self.indexes.is_empty()
+                    && self.structures.is_empty(),
+                "pointer programs require a dedicated project"
+            );
+            p.validate(docs)?;
+        }
         let mut ids = BTreeSet::new();
         for op in &self.operations {
             ensure!(
@@ -193,6 +209,13 @@ impl Program {
     }
 
     pub fn retain_tests(&mut self, previous: &Program) -> Result<()> {
+        if let (Some(p), Some(old)) = (&mut self.pointer, &previous.pointer) {
+            for case in &old.tests {
+                if !p.tests.contains(case) {
+                    p.tests.push(case.clone())
+                }
+            }
+        }
         for index in &mut self.indexes {
             if let Some(old) = previous.indexes.iter().find(|i| i.id == index.id) {
                 for test in &old.tests {
@@ -270,6 +293,7 @@ pub fn cases(op: &Operation) -> String {
 /// The offline dialect is deliberately closed. Unknown prose must go through analysis.
 pub fn offline(docs: &Documents) -> Result<Program> {
     let mut program = Program {
+        pointer: None,
         name: String::new(),
         operations: vec![],
         arrays: vec![],

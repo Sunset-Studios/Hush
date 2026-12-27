@@ -79,10 +79,16 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
 }
 
 pub fn link(dir: &Path, names: &[&str], arrays: &[&str]) -> Result<()> {
-    link_program(dir, names, arrays, "")
+    link_program(dir, names, arrays, "", false)
 }
 
-pub fn link_program(dir: &Path, names: &[&str], arrays: &[&str], records: &str) -> Result<()> {
+pub fn link_program(
+    dir: &Path,
+    names: &[&str],
+    arrays: &[&str],
+    records: &str,
+    pointer: bool,
+) -> Result<()> {
     fs::write(dir.join("main.rs"), runtime(names, arrays, records))?;
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir).args([
@@ -92,6 +98,9 @@ pub fn link_program(dir: &Path, names: &[&str], arrays: &[&str], records: &str) 
         "-o",
         "candidate",
     ]);
+    if pointer {
+        cmd.arg("-Clink-arg=run.o");
+    }
     for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));
     }

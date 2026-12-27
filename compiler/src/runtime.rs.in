@@ -95,6 +95,8 @@ fn check(outcome: Outcome) -> Result<i64, String> {
         0 => Ok(outcome.value),
         1 => Err("division by zero".into()),
         2 => Err("integer overflow".into()),
+        6 => Err("null pointer dereference".into()),
+        7 => Err("function did not return".into()),
         4 => Err("array index out of bounds".into()),
         5 => Err("record allocation failed or exceeded 16384 records".into()),
         _ => Err("operation failed or branch limit reached".into()),

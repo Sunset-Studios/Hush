@@ -25,7 +25,9 @@ and send `/hushc build` in a project task. This sends eligible Markdown and the
 previous manifest when applicable to your selected model. Try the
 [spatial grid](compiler/README.md#3-build-a-spatial-grid) to compile a point
 record, two ARM64 functions and a dynamically allocated index from three
-Markdown files. See [compiler setup and limits](compiler/README.md).
+Markdown files. The [BVH example](compiler/README.md#4-build-a-bvh-from-prose)
+uses typed pointers and recursive calls to build and query a hierarchy from
+prose. See [compiler setup and limits](compiler/README.md).
 
 ## Run Hush
 

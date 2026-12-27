@@ -1,3 +1,4 @@
+import { bvh_test } from "./hushc_live_bvh.mjs";
 import { spatial_test } from "./hushc_live_index.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -37,6 +38,7 @@ try {
       apiBase: endpoint + "/v1",
     });
   }
+  await bvh_test(gateway, model, root, native);
   await spatial_test(gateway, model, root, native);
   const result = await gateway.invoke(
     "agent",

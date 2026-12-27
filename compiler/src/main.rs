@@ -1,6 +1,7 @@
 mod arm64;
 mod arrays;
 mod native;
+mod pointers;
 mod records;
 mod spec;
 
@@ -116,7 +117,13 @@ impl Compiler {
                     || text.contains("spatial")
                     || text.contains("record"))
         });
-        let prompt = if index_project {
+        let pointer_project = docs.values().any(|s| {
+            let text = s.to_ascii_lowercase();
+            text.contains("pointer") || text.contains("recursive structure")
+        });
+        let prompt = if pointer_project {
+            pointers::PROMPT
+        } else if index_project {
             INDEXES
         } else if array_project {
             ARRAYS
@@ -124,7 +131,8 @@ impl Compiler {
             ANALYZE
         };
         let mut prompt = prompt.to_owned();
-        if !index_project
+        if !pointer_project
+            && !index_project
             && docs.values().any(|doc| {
                 doc.split_whitespace().any(|word| {
                     matches!(
@@ -136,7 +144,8 @@ impl Compiler {
         {
             prompt += "\nList all direct scalar dependencies by id in each scalar operation's optional calls array. For custom array kernels list their scalar dependencies in helpers and omit helper. No recursion.";
         }
-        if array_project
+        if !pointer_project
+            && array_project
             && !index_project
             && docs.values().any(|doc| {
                 let text = doc.to_ascii_lowercase();
@@ -168,7 +177,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             cached
         } else {
             self.event(format!("Analyzing {} documents", docs.len()));
-            let mut p: Program = if self.bridge && index_project {
+            let mut p: Program = if self.bridge && pointer_project {
+                self.pointer_program(&docs)?
+            } else if self.bridge && index_project {
                 self.index_program(&docs)?
             } else if self.bridge {
                 serde_json::from_str(
@@ -406,7 +417,24 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             kernels.push(op.id.as_str());
             cases += &tests;
         }
-        let records = program.record_code();
+        let records = if let Some(source) = &program.pointer {
+            self.event("Lowering typed pointers and function calls");
+            let (assembly, runtime) = source.compile()?;
+            fs::write(dir.join("run.s"), &assembly)?;
+            if self.native {
+                self.object(dir, "run", &assembly)?;
+            }
+            for (input, expected) in &source.tests {
+                cases += &format!(
+                    "run {} {}\n",
+                    serde_json::to_string(input)?,
+                    serde_json::to_string(expected)?
+                );
+            }
+            runtime
+        } else {
+            program.record_code()
+        };
         for index in &program.indexes {
             self.event(format!(
                 "Building {} with {} key projections",
@@ -428,7 +456,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link_program(dir, &names, &kernels, &records)?;
+            native::link_program(dir, &names, &kernels, &records, program.pointer.is_some())?;
             native::check(dir, &cases)?;
         } else {
             fs::write(
@@ -437,7 +465,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             )?;
             fs::write(dir.join("cases"), cases)?;
         }
-        for name in names.into_iter().chain(kernels) {
+        for name in names
+            .into_iter()
+            .chain(kernels)
+            .chain(program.pointer.as_ref().map(|_| "run"))
+        {
             let file = format!("{name}.s");
             fs::rename(dir.join(&file), self.cache.join(file))?;
         }

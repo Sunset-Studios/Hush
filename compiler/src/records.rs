@@ -240,6 +240,7 @@ impl crate::Compiler {
             tests,
         };
         Ok(Program {
+            pointer: None,
             name: plan.name,
             structures: vec![Structure {
                 id: plan.structure,

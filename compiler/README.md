@@ -131,6 +131,58 @@ resize it at runtime and read or write individual fields.
 The compiler resolves field offsets and checks every access. Negative sizes
 and counts above 16,384 fail. Generated code cannot see heap addresses.
 
+## 4. Build a BVH from prose
+
+Select [examples/bvh](examples/bvh) as a dedicated Hush project. The four
+documents describe a record, a recursive builder, a recursive point query
+and the entry function. Send each task separately.
+
+```text
+/hushc build
+/hushc run run [4,5,4,5,8,7,4,5]
+```
+
+The first `run` is the Hush command and the second names the entry function.
+The first pair is the query. The remaining points are (4,5), (8,7) and
+(4,5), so the expected output is **`[2]`**. Once built, try an empty query
+result from the repository root.
+
+```sh
+HUSHC_TRACE=1 compiler/examples/bvh/build/program run '[9,9,0,0,2,2]'
+```
+
+The output is `[0]`. The optional trace on stderr shows three allocated
+records and just one call to `count`. The root rejects the query before
+either child is visited. Trace links are one-based allocation numbers
+with zero for null. This is a 2D point hierarchy that halves the input
+range in its original order. Unsorted points can produce overlapping bounds.
+
+### Write a pointer project
+
+Use the word “pointer” or “recursive structure” in your prose. Put one
+record layout in its own file and each function in a separate file. Name
+the entry function `run`. Each request receives its own document, so name
+the fields and functions it needs. Include a sample input array and a
+one-integer result array together on a line. Each build retains earlier
+examples. Use `/hushc rebuild` to regenerate all definitions.
+
+The model writes a small, typed C-like intermediate representation. Inspect
+`.hush/manifest.json` for those definitions and `.hush/run.s` for the
+ARM64 code emitted directly by hushc. The Rust wrapper parses input, owns
+the arena and reports errors. The builder and traversal come from the model.
+No external C compiler processes the model output.
+
+- One record type can hold up to 32 signed integers or nullable pointers
+  to that type. Objects can share links or point back to themselves.
+- Each invocation has a zeroed arena of 16,384 records. Addresses remain
+  stable until the entire arena is released on exit. Pointer arithmetic,
+  integer casts, manual frees and external calls are unavailable.
+- Up to 32 functions can call one another with up to eight arguments.
+  Execution stops at 128 active calls or 65,535 total calls. Invalid input
+  indexes, null dereferences and arithmetic overflow return errors.
+- The entry function reads the input array and returns one integer.
+  A pointer project is separate from scalar, array and grid projects.
+
 ## Commands
 
 | In the Hush panel | What it does |
@@ -153,11 +205,11 @@ directly.
   integers. An array operation mutates its own input and preserves its length.
   Custom kernels and scalar functions can call multiple declared scalar
   helpers. The compiler resolves forward references and links transitive
-  dependencies. Each scalar call tree permits 65,534 nested calls. Recursive calls, raw
-  pointers and arbitrary external calls are unsupported.
+  dependencies. Each scalar call tree permits 65,534 nested calls.
+  Recursion is available in pointer projects only.
 - **Loops** include inclusive prefix scans and adjacent pairs. Both preserve
   the first element. Custom loops can use checked `len`, `load`, `store`
-  and `call` instructions. Each function has a 256-line limit and a budget
+  and `call` instructions. Each scalar or array function has a 256-line limit and a budget
   of 65,534 executed branches. Verification runs in a subprocess with a
   five-second timeout. Use trusted projects, as this provides no OS sandbox.
 - **Compiler missing** means Hush could not launch `~/.cargo/bin/hushc`.
@@ -188,7 +240,8 @@ For the **real model test**, install the Hush dependencies on an ARM64 Mac,
 then run `bash tools/tests/hushc_live.sh`. This downloads checksum-pinned
 llama.cpp and Qwen2.5-Coder 3B weights (about 2 GB), starts a local server on
 port 18085 and runs fresh projects through Hush directly and through LiteLLM.
-It checks the executable architecture, 49 scalar input pairs, 72 arrays,
+It checks the executable architecture, recursive record links and bounds,
+subtree pruning, exact point counts, 49 scalar input pairs, 72 arrays,
 cached runs and the spatial grid against a linear scan. The grid checks
 include signed limits, growth, duplicates, resets and malformed streams. It uses no saved account and deletes the temporary projects
 and model after the test.

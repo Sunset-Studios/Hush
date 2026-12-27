@@ -1,0 +1,44 @@
+fn indexed(name: &str, input: &[i64]) -> Option<Result<Vec<i64>, String>> {
+    if name != "run" {
+        return None;
+    }
+    Some(execute(input))
+}
+
+fn execute(input: &[i64]) -> Result<Vec<i64>, String> {
+    unsafe extern "C" {
+        fn hush_run(
+            data: *const i64,
+            len: usize,
+            arena: *mut i64,
+            end: *mut i64,
+            counters: *mut usize,
+        ) -> Outcome;
+    }
+    const POINTERS: &[bool] = &/* layout */;
+    const FUNCTIONS: &[&str] = &/* functions */;
+    let width = POINTERS.len();
+    let words = width * 16384;
+    let mut arena = Vec::<i64>::new();
+    arena.try_reserve_exact(words).map_err(|_| "arena allocation failed")?;
+    arena.resize(words, 0);
+    let mut counters = [0usize; 33];
+    let range = arena.as_mut_ptr_range();
+    let result = check(unsafe {
+        hush_run(input.as_ptr(),input.len(),range.start,range.end,counters.as_mut_ptr())
+    })?;
+    if std::env::var_os("HUSHC_TRACE").is_some() {
+        for (i, name) in FUNCTIONS.iter().enumerate() {
+            eprintln!("calls {name} {}", counters[i+1]);
+        }
+        for row in arena.chunks_exact_mut(width).take(counters[0]) {
+            for (word, pointer) in row.iter_mut().zip(POINTERS) {
+                if *pointer && *word != 0 {
+                    *word = 1 + ((*word as usize - range.start as usize) / (width * 8)) as i64;
+                }
+            }
+            eprintln!("record {row:?}");
+        }
+    }
+    Ok(vec![result])
+}
