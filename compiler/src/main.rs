@@ -1,6 +1,7 @@
 mod arm64;
 mod arrays;
 mod native;
+mod records;
 mod spec;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -14,6 +15,7 @@ use std::{
     process::Command,
 };
 
+const INDEXES: &str = include_str!("../prompts/indexes.md");
 const ANALYZE: &str = include_str!("../prompts/analyze.md");
 const ARRAYS: &str = include_str!("../prompts/arrays.md");
 const KERNEL: &str = include_str!("../prompts/kernel.md");
@@ -103,8 +105,34 @@ impl Compiler {
                 )
             })
         });
-        let prompt = if array_project { ARRAYS } else { ANALYZE };
-        let key = hash((&docs, prompt, self.bridge, env!("CARGO_PKG_VERSION")))?;
+        let index_project = docs.values().any(|text| {
+            let text = text.to_ascii_lowercase();
+            text.contains("index")
+                && (text.contains("structure")
+                    || text.contains("spatial")
+                    || text.contains("record"))
+        });
+        let prompt = if index_project {
+            INDEXES
+        } else if array_project {
+            ARRAYS
+        } else {
+            ANALYZE
+        };
+        let mut prompt = prompt.to_owned();
+        if !index_project
+            && docs.values().any(|doc| {
+                doc.split_whitespace().any(|word| {
+                    matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "call" | "calls" | "depends" | "helpers"
+                    )
+                })
+            })
+        {
+            prompt += "\nList all direct scalar dependencies by id in each scalar operation's optional calls array. For custom array kernels list their scalar dependencies in helpers and omit helper. No recursion.";
+        }
+        let key = hash((&docs, &prompt, self.bridge, env!("CARGO_PKG_VERSION")))?;
         let manifest = self.cache.join("manifest.json");
         let previous: Option<Program> = read_json(&manifest)?;
         let mut program = if !self.fresh
@@ -115,9 +143,11 @@ impl Compiler {
             cached
         } else {
             self.event(format!("Analyzing {} documents", docs.len()));
-            let mut p: Program = if self.bridge {
+            let mut p: Program = if self.bridge && index_project {
+                self.index_program(&docs)?
+            } else if self.bridge {
                 serde_json::from_str(
-                    &self.request(prompt, json!({"documents":docs,"previous":previous}))?,
+                    &self.request(&prompt, json!({"documents":docs,"previous":previous}))?,
                 )
                 .context("invalid model manifest")?
             } else {
@@ -165,13 +195,35 @@ impl Compiler {
     fn operation(
         &self,
         op: &Operation,
+        program: &Program,
+        linked: &[&str],
         invariants: &[String],
         dir: &Path,
         tests: &str,
     ) -> Result<()> {
         let id = op.id.as_str();
-        let contract = json!({"id":id,"description":op.description,"invariants":invariants});
-        let key = hash((&contract, GENERATE, self.bridge, env!("CARGO_PKG_VERSION")))?;
+        let mut contract = json!({"id":id,"description":op.description,"invariants":invariants});
+        let allowed = op.calls.iter().map(String::as_str).collect::<Vec<_>>();
+        if !allowed.is_empty() {
+            contract["calls"] = json!(
+                program
+                    .operations
+                    .iter()
+                    .filter(|dep| allowed.contains(&dep.id.as_str()))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let generator = if program.indexes.iter().any(|index| {
+            index
+                .keys
+                .iter()
+                .any(|key| key.helper.as_deref() == Some(id))
+        }) {
+            include_str!("../prompts/project.md")
+        } else {
+            GENERATE
+        };
+        let key = hash((&contract, generator, self.bridge, env!("CARGO_PKG_VERSION")))?;
         let cache = self.cache.join(format!("{key}.json"));
         let mut cached: Option<Assembly> = if self.fresh { None } else { read_json(&cache)? };
         let mut failure = Value::Null;
@@ -181,11 +233,14 @@ impl Compiler {
                 serde_json::to_string(&assembly)?
             } else if self.bridge {
                 self.event(format!("Generating {id} (attempt {})", attempt + 1));
-                let prompt = if attempt == 0 {
-                    GENERATE.into()
+                let mut prompt: String = if attempt == 0 {
+                    generator.into()
                 } else {
-                    format!("{GENERATE}\n{REPAIR}")
+                    format!("{generator}\n{REPAIR}")
                 };
+                if !allowed.is_empty() {
+                    prompt += "\nUse call NAME for declared dependencies. Pass x0 and x1. x0 receives the result. x1 is cleared and x9 to x15 survive. Errors propagate.";
+                }
                 self.request(
                     &prompt,
                     json!({"contract":contract,"tests":op.tests,"failure":failure}),
@@ -198,11 +253,11 @@ impl Compiler {
             };
             let result = (|| -> Result<()> {
                 let body: Assembly = serde_json::from_str(&response)?;
-                let text = arm64::emit(id, &body.instructions)?;
+                let text = arm64::generate(id, &body.instructions, false, &allowed)?;
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;
-                    native::link(dir, &[id], &[])?;
+                    native::link(dir, linked, &[])?;
                     native::check(dir, tests)?;
                 }
                 Ok(())
@@ -230,12 +285,14 @@ impl Compiler {
         tests: &str,
     ) -> Result<()> {
         let id = op.id.as_str();
-        let scalar = program.operations.iter().find(|s| s.id == op.helper);
-        let helpers = scalar
-            .map(|s| s.id.as_str())
-            .into_iter()
+        let allowed = op.dependencies();
+        let helpers = program.dependencies(&allowed)?;
+        let contracts = program
+            .operations
+            .iter()
+            .filter(|s| helpers.contains(&s.id.as_str()))
             .collect::<Vec<_>>();
-        let key = hash((op, scalar, &program.invariants, KERNEL))?;
+        let key = hash((op, &contracts, &program.invariants, KERNEL))?;
         let cache = self.cache.join(format!("kernel-{key}.json"));
         let custom = op.mode == arrays::Mode::Custom;
         let mut cached: Option<Assembly> = if custom && !self.fresh {
@@ -256,11 +313,11 @@ impl Compiler {
             } else {
                 ensure!(self.bridge, "custom kernels require Hush");
                 self.event(format!("Generating {id} (attempt {})", attempt + 1));
-                self.request(KERNEL,json!({"operation":op,"helper":scalar,"invariants":program.invariants,"failure":failure}))?
+                self.request(KERNEL,json!({"operation":op,"helpers":contracts,"invariants":program.invariants,"failure":failure}))?
             };
             let result = (|| -> Result<()> {
                 let code: Assembly = serde_json::from_str(&body)?;
-                let text = arm64::function(id, &code.instructions, Some(&op.helper))?;
+                let text = arm64::generate(id, &code.instructions, true, &allowed)?;
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;
@@ -298,9 +355,16 @@ impl Compiler {
         let dir = stage.path();
         let mut names = vec![];
         let mut cases = String::new();
-        for op in &program.operations {
+        for op in program.order()? {
             let tests = spec::cases(op);
-            self.operation(op, &program.invariants, dir, &tests)?;
+            self.operation(
+                op,
+                &program,
+                &program.dependencies(&[&op.id])?,
+                &program.invariants,
+                dir,
+                &tests,
+            )?;
             names.push(op.id.as_str());
             cases += &tests;
         }
@@ -311,16 +375,35 @@ impl Compiler {
             kernels.push(op.id.as_str());
             cases += &tests;
         }
+        let records = program.record_code();
+        for index in &program.indexes {
+            self.event(format!(
+                "Building {} with {} key projections",
+                index.id,
+                index.keys.len()
+            ));
+            for (input, expected) in &index.tests {
+                cases += &format!(
+                    "{} {} {}\n",
+                    index.id,
+                    serde_json::to_string(input)?,
+                    serde_json::to_string(expected)?
+                );
+            }
+        }
         let path = output.join(&program.name);
         if self.native {
             self.event(format!(
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link(dir, &names, &kernels)?;
+            native::link_program(dir, &names, &kernels, &records)?;
             native::check(dir, &cases)?;
         } else {
-            fs::write(dir.join("main.rs"), native::runtime(&names, &kernels))?;
+            fs::write(
+                dir.join("main.rs"),
+                native::runtime(&names, &kernels, &records),
+            )?;
             fs::write(dir.join("cases"), cases)?;
         }
         for name in names.into_iter().chain(kernels) {

@@ -19,12 +19,21 @@ pub struct ArrayOp {
     pub mode: Mode,
     #[serde(default)]
     pub helper: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<String>,
     #[serde(default)]
     pub description: String,
     pub tests: Vec<(Vec<i64>, Vec<i64>)>,
 }
 
 impl ArrayOp {
+    pub fn dependencies(&self) -> Vec<&str> {
+        std::iter::once(self.helper.as_str())
+            .filter(|s| !s.is_empty())
+            .chain(self.helpers.iter().map(String::as_str))
+            .collect()
+    }
+
     pub fn validate(&self, docs: &Documents, scalars: &BTreeSet<&String>) -> Result<()> {
         ensure!(
             identifier(&self.id) && docs.contains_key(&self.source),
@@ -37,6 +46,17 @@ impl ArrayOp {
             self.id,
             self.helper
         );
+        ensure!(
+            self.helpers.is_empty() || self.mode == Mode::Custom,
+            "extra helpers require a custom kernel"
+        );
+        let mut unique = BTreeSet::new();
+        for helper in self.dependencies() {
+            ensure!(
+                unique.insert(helper) && scalars.iter().any(|v| v.as_str() == helper),
+                "missing or duplicate helper {helper}"
+            );
+        }
         ensure!(
             self.mode != Mode::Custom || !self.description.trim().is_empty(),
             "custom kernel needs a description"

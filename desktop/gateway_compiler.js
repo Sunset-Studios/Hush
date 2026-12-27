@@ -63,7 +63,10 @@ export async function run_compiler(command, project, complete, on_event, signal)
       } else if (event.event === "model") {
         const response = await complete([
           { role: "system", content: event.system },
-          { role: "user", content: JSON.stringify(event.input) },
+          {
+            role: "user",
+            content: typeof event.input === "string" ? event.input : JSON.stringify(event.input),
+          },
         ]);
         const content = response?.choices?.[0]?.message?.content;
         if (typeof content !== "string") throw new Error("hushc needs a text model response");

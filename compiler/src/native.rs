@@ -42,7 +42,7 @@ pub fn assemble(dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn runtime(names: &[&str], arrays: &[&str]) -> String {
+pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
     let mut arms = String::new();
     for name in names {
         assert!(super::identifier(name));
@@ -66,12 +66,24 @@ pub fn runtime(names: &[&str], arrays: &[&str]) -> String {
         );
     }
     include_str!("runtime.rs.in")
+        .replace(
+            "/* record store */",
+            if records.is_empty() {
+                "fn indexed(_: &str, _: &[i64]) -> Option<Result<Vec<i64>,String>> {None}"
+            } else {
+                records
+            },
+        )
         .replace("/* operations */", &arms)
         .replace("/* arrays */", &kernels)
 }
 
 pub fn link(dir: &Path, names: &[&str], arrays: &[&str]) -> Result<()> {
-    fs::write(dir.join("main.rs"), runtime(names, arrays))?;
+    link_program(dir, names, arrays, "")
+}
+
+pub fn link_program(dir: &Path, names: &[&str], arrays: &[&str], records: &str) -> Result<()> {
+    fs::write(dir.join("main.rs"), runtime(names, arrays, records))?;
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir).args([
         "main.rs",

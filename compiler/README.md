@@ -72,6 +72,47 @@ these written pairs in preference to model-suggested array tests.
 Select that folder in Hush and send `/hushc build`. Check the inferred
 operations and tests in `.hush/manifest.json` before relying on the result.
 
+## 3. Build a spatial grid
+
+After installing the compiler and connecting a model, select
+[examples/spatial](examples/spatial) as your Hush project. The three files
+describe a point, the cell calculation and a sample query in ordinary prose.
+Send these two project tasks in order.
+
+```text
+/hushc build
+/hushc run grid [1,0,0,42,1,3,7,9,2,1,1,2,4,0]
+```
+
+You should get **`[2, 42, 9, 0]`**. The first lookup finds two points in
+the same 4 × 8 cell. The second lookup lands in the empty cell to its right.
+The input is a sequence of commands, all within one invocation.
+
+| Command | Effect |
+| --- | --- |
+| `1, x, y, id` | Insert a point. Keep duplicates in insertion order. |
+| `2, x, y` | Append the match count and IDs for this cell to the output. |
+| `3` | Release all buckets and start an empty grid. Keep earlier results. |
+
+Try a negative coordinate directly from the repository root after building.
+
+```sh
+compiler/examples/spatial/build/atlas grid '[1,-1,-8,17,2,-4,-1]'
+```
+
+The result is `[1, 17]`. The model chooses the ordered fields, key functions
+and result field, then writes the ARM64 for `column` and `row`. Inspect
+`.hush/manifest.json`, `.hush/column.s` and `.hush/row.s` in the project.
+The compiler generates a Rust record with C layout and uses a hash map of
+growable record vectors. Storage lasts until clear or process exit.
+
+For your own record index, describe the index and record together, name
+each key function, and put a sample stream and expected output on one line.
+Use one record type with up to 32 signed integer fields and one index per
+prose project. Inserts follow field order and lookups follow key order.
+Input and output each have a 16,384-integer limit. This supports exact
+bucket lookups. Range queries and arbitrary heap objects are outside this version.
+
 ## Commands
 
 | In the Hush panel | What it does |
@@ -92,7 +133,9 @@ directly.
 
 - **Inputs** are two signed 64-bit integers or one array of 0–16,384 such
   integers. An array operation mutates its own input and preserves its length.
-  It can call one declared scalar helper repeatedly. Recursive calls, raw
+  Custom kernels and scalar functions can call multiple declared scalar
+  helpers. The compiler resolves forward references and links transitive
+  dependencies. Each scalar call tree permits 65,534 nested calls. Recursive calls, raw
   pointers and arbitrary external calls are unsupported.
 - **Loops** include inclusive prefix scans and adjacent pairs. Both preserve
   the first element. Custom loops can use checked `len`, `load`, `store`
@@ -127,6 +170,7 @@ For the **real model test**, install the Hush dependencies on an ARM64 Mac,
 then run `bash tools/tests/hushc_live.sh`. This downloads checksum-pinned
 llama.cpp and Qwen2.5-Coder 3B weights (about 2 GB), starts a local server on
 port 18085 and runs fresh projects through Hush directly and through LiteLLM.
-It checks the executable architecture, 49 scalar input pairs, 72 arrays and
-a cached Hush run. It uses no saved account and deletes the temporary projects
+It checks the executable architecture, 49 scalar input pairs, 72 arrays,
+cached runs and the spatial grid against a linear scan. The grid checks
+include signed limits, growth, duplicates, resets and malformed streams. It uses no saved account and deletes the temporary projects
 and model after the test.

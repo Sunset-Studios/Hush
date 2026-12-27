@@ -159,3 +159,81 @@ test("custom kernels reject unsafe indexes and call a declared scalar", async (t
   assert.equal(responses.length, 0);
   if (native) assert.match(result.choices[0].message.content, /\[9, 9\]$/);
 });
+
+test("forward references link multiple helpers and transitive dependencies", async (t) => {
+  const { gateway, run, input, project } = await setup(t);
+  const op = (id, calls, value) => ({
+    id,
+    calls,
+    description: id,
+    source: "Math.md",
+    tests: [[2, 0, value, 0]],
+  });
+  const plan = {
+    ...manifest,
+    operations: [
+      op("outer", ["combo"], 6),
+      op("combo", ["inc", "twice"], 6),
+      op("inc", [], 3),
+      op("twice", [], 4),
+    ],
+  };
+  const code = {
+    outer: ["call combo", "ret"],
+    combo: ["call inc", "call twice", "ret"],
+    inc: ["add x0, x0, #1", "ret"],
+    twice: ["add x0, x0, x0", "ret"],
+  };
+  const seen = [];
+  gateway.request = async (_, body) => {
+    const { contract } = JSON.parse(body.messages[1].content);
+    if (!contract) return reply(plan);
+    seen.push(contract.id);
+    return reply({ instructions: code[contract.id] });
+  };
+  await run();
+  assert.deepEqual(seen, ["inc", "twice", "combo", "outer"]);
+  assert.match(
+    await readFile(path.join(project, ".hush", "combo.s"), "utf8"),
+    /bl _hc_nested_inc[\s\S]*bl _hc_nested_twice/
+  );
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    input.messages[0].content = "/hushc run outer 4 0";
+    assert.match((await run()).choices[0].message.content, /10$/);
+  }
+  input.messages[0].content = "/hushc emit";
+  for (const [calls, reason] of [
+    [["outer"], /cyclic/],
+    [["missing"], /missing or repeated/],
+    [["twice", "twice"], /missing or repeated/],
+  ]) {
+    plan.operations[2].calls = calls;
+    await writeFile(path.join(project, "Math.md"), "inc calls " + calls.join(" and "));
+    await assert.rejects(run, reason);
+  }
+});
+
+test("record fields and projections must resolve before generation", async (t) => {
+  const { gateway, project, run } = await setup(t);
+  await writeFile(
+    path.join(project, "Math.md"),
+    "Record index with zone function. [2,0] gives [0]."
+  );
+  const plan = {
+    name: "stock",
+    structure: "item",
+    fields: ["area", "sku"],
+    value: "sku",
+    index: "search",
+    keys: [["area", "zone", "identity", 1, 1]],
+  };
+  for (const [change, reason] of [
+    [{ fields: ["area", "area"] }, /duplicate fields/],
+    [{ fields: ["area", "sku}"] }, /invalid or duplicate/],
+    [{ value: "price" }, /unknown result field/],
+    [{ fields: ["price", "sku"] }, /invalid index key/],
+  ]) {
+    gateway.request = async () => reply({ ...plan, ...change });
+    await assert.rejects(run, reason);
+  }
+});

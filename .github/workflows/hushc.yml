@@ -6,14 +6,14 @@ on:
       - "compiler/**"
       - "desktop/gateway_compiler.js"
       - "tools/tests/hushc.test.js"
-      - "tools/tests/hushc_live.*"
+      - "tools/tests/hushc_live*"
       - ".github/workflows/hushc.yml"
 permissions:
   contents: read
 jobs:
   native:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:

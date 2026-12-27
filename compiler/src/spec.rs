@@ -18,6 +18,10 @@ pub struct Program {
     pub operations: Vec<Operation>,
     #[serde(default)]
     pub arrays: Vec<ArrayOp>,
+    #[serde(default)]
+    pub structures: Vec<crate::records::Structure>,
+    #[serde(default)]
+    pub indexes: Vec<crate::records::Index>,
     pub conflicts: Vec<String>,
     pub assumptions: Vec<String>,
 }
@@ -28,6 +32,8 @@ pub struct Operation {
     pub id: String,
     pub description: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
     pub tests: Vec<Case>,
 }
 
@@ -87,7 +93,8 @@ impl Program {
         );
         ensure!(
             identifier(&self.name)
-                && (1..=32).contains(&(self.operations.len() + self.arrays.len())),
+                && (1..=32)
+                    .contains(&(self.operations.len() + self.arrays.len() + self.indexes.len())),
             "invalid program name or operation count"
         );
         let mut ids = BTreeSet::new();
@@ -124,6 +131,8 @@ impl Program {
                 }
             }
         }
+        self.order()?;
+        self.validate_records(docs)?;
         let scalars = ids.clone();
         for array in &self.arrays {
             ensure!(ids.insert(&array.id), "duplicate operation {}", array.id);
@@ -132,7 +141,60 @@ impl Program {
         Ok(())
     }
 
+    /// Resolve forward references once. No recursive call can reach the emitter.
+    pub fn order(&self) -> Result<Vec<&Operation>> {
+        let mut done = BTreeSet::new();
+        let mut order = vec![];
+        for op in &self.operations {
+            let mut seen = BTreeSet::new();
+            for dep in &op.calls {
+                ensure!(
+                    seen.insert(dep) && self.operations.iter().any(|d| &d.id == dep),
+                    "{}: missing or repeated dependency {dep}",
+                    op.id
+                );
+            }
+        }
+        while order.len() < self.operations.len() {
+            let next = self
+                .operations
+                .iter()
+                .find(|op| !done.contains(&op.id) && op.calls.iter().all(|id| done.contains(id)))
+                .context("cyclic function dependencies")?;
+            done.insert(&next.id);
+            order.push(next);
+        }
+        Ok(order)
+    }
+
+    pub fn dependencies(&self, roots: &[&str]) -> Result<Vec<&str>> {
+        let mut ids = BTreeSet::new();
+        for &root in roots {
+            ids.insert(root);
+        }
+        let order = self.order()?;
+        for op in order.iter().rev() {
+            if ids.contains(op.id.as_str()) {
+                ids.extend(op.calls.iter().map(String::as_str));
+            }
+        }
+        Ok(order
+            .into_iter()
+            .map(|op| op.id.as_str())
+            .filter(|id| ids.contains(id))
+            .collect())
+    }
+
     pub fn retain_tests(&mut self, previous: &Program) -> Result<()> {
+        for index in &mut self.indexes {
+            if let Some(old) = previous.indexes.iter().find(|i| i.id == index.id) {
+                for test in &old.tests {
+                    if !index.tests.contains(test) {
+                        index.tests.push(test.clone());
+                    }
+                }
+            }
+        }
         for array in &mut self.arrays {
             if let Some(old) = previous.arrays.iter().find(|item| item.id == array.id) {
                 for case in &old.tests {
@@ -206,6 +268,8 @@ pub fn offline(docs: &Documents) -> Result<Program> {
         arrays: vec![],
         invariants: vec![],
         assumptions: vec![],
+        structures: vec![],
+        indexes: vec![],
         conflicts: vec![],
     };
     for (source, text) in docs {
@@ -237,6 +301,7 @@ pub fn offline(docs: &Documents) -> Result<Program> {
                         _ => bail!("unsupported offline array mode"),
                     };
                     program.arrays.push(ArrayOp {
+                        helpers: vec![],
                         id: name.into(),
                         mode,
                         helper: helper.into(),
@@ -254,6 +319,7 @@ pub fn offline(docs: &Documents) -> Result<Program> {
                 );
                 program.operations.push(Operation {
                     id: id.into(),
+                    calls: vec![],
                     description: format!("checked {id}"),
                     source: source.clone(),
                     tests: vec![],

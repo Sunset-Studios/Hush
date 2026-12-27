@@ -21,6 +21,16 @@ fn array(name: &str, data: &mut [i64]) -> Result<Outcome, String> {
     }
 }
 
+/* record store */
+
+fn transform(name: &str, mut values: Vec<i64>) -> Result<Vec<i64>, String> {
+    if let Some(out) = indexed(name, &values) {
+        return out;
+    }
+    check(array(name, &mut values)?)?;
+    Ok(values)
+}
+
 fn integer(s: &str) -> Result<i64, String> {
     s.parse().map_err(|_| format!("invalid signed integer {s}"))
 }
@@ -58,8 +68,7 @@ fn verify(row: &str) -> Result<(), String> {
     let fields: Vec<_> = row.split_whitespace().collect();
     match fields.as_slice() {
         [name, input, expected] => {
-            let mut values = parse_array(input)?;
-            check(array(name, &mut values)?)?;
+            let values = transform(name, parse_array(input)?)?;
             if values != parse_array(expected)? {
                 return Err(format!(
                     "{name} mismatch for {:.160}, expected {:.160}, got {:?}",
@@ -92,8 +101,7 @@ fn run() -> Result<(), String> {
             }
         }
         [name, input] => {
-            let mut values = parse_array(input)?;
-            check(array(name, &mut values)?)?;
+            let values = transform(name, parse_array(input)?)?;
             println!("{values:?}");
         }
         [name, a, b] => println!("{}", check(scalar(name, integer(a)?, integer(b)?)?)?),
