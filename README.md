@@ -27,7 +27,9 @@ previous manifest when applicable to your selected model. Try the
 record, two ARM64 functions and a dynamically allocated index from three
 Markdown files. The [BVH example](compiler/README.md#4-build-a-bvh-from-prose)
 uses typed pointers and recursive calls to build and query a hierarchy from
-prose. See [compiler setup and limits](compiler/README.md).
+prose. The [3D ray example](compiler/README.md#5-intersect-a-ray-with-a-3d-bvh)
+adds double precision and four record types to construct a sphere hierarchy
+using the surface area heuristic. See [compiler setup and limits](compiler/README.md).
 
 ## Run Hush
 

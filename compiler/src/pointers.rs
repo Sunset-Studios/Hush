@@ -4,23 +4,43 @@
 use crate::spec::Documents;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Number;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub definitions: Documents,
-    pub tests: Vec<(Vec<i64>, Vec<i64>)>,
+    pub tests: Vec<(Vec<Number>, Vec<Number>)>,
 }
 
+pub fn numeric(docs: &Documents) -> bool {
+    docs.values().any(|doc| {
+        let text = doc.to_ascii_lowercase();
+        [
+            "floating-point",
+            "floating point",
+            "double precision",
+            "double function",
+            "double field",
+            "float64",
+            "f64",
+            "binary64",
+        ]
+        .iter()
+        .any(|word| text.contains(word))
+    })
+}
+
+pub const NUMERIC: &str = include_str!("../prompts/numeric.md");
 pub const PROMPT: &str = include_str!("../prompts/pointers.md");
 
 impl crate::Compiler {
-    pub fn pointer_program(&self, docs: &Documents) -> Result<crate::Program> {
+    pub fn pointer_program(&self, docs: &Documents, prompt: &str) -> Result<crate::Program> {
         let mut definitions = Documents::new();
         let tests = docs
             .values()
-            .flat_map(|s| crate::arrays::examples(s))
+            .flat_map(|s| crate::arrays::number_examples(s))
             .collect::<Vec<_>>();
         ensure!(
             !tests.is_empty(),
@@ -28,7 +48,7 @@ impl crate::Compiler {
         );
         for (name, text) in docs {
             self.event(format!("Generating definition from {name}"));
-            let code = self.request(PROMPT, serde_json::Value::String(text.clone()))?;
+            let code = self.request(prompt, serde_json::Value::String(text.clone()))?;
             definitions.insert(name.clone(), code);
         }
         Ok(crate::Program {
@@ -42,7 +62,9 @@ impl crate::Compiler {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ty {
     Int,
-    Ptr,
+    Real,
+    Ptr(usize),
+    Null,
 }
 use Ty::*;
 
@@ -55,11 +77,17 @@ struct Function {
 }
 
 #[derive(Default)]
+struct Layout {
+    name: String,
+    fields: Vec<(String, Ty)>,
+}
+
+#[derive(Default)]
 struct Emitter {
     tokens: Vec<String>,
     pos: usize,
-    record: String,
-    fields: Vec<(String, Ty)>,
+    layouts: Vec<Layout>,
+    real_input: bool,
     functions: BTreeMap<String, Function>,
     locals: Vec<(String, Ty)>,
     code: String,
@@ -75,9 +103,25 @@ fn lex(text: &str) -> Result<Vec<String>> {
         }
         let mut s = line.split("//").next().unwrap().trim();
         while !s.is_empty() {
-            let size = if ["->", "==", "!=", "<=", ">=", "&&", "||"]
-                .iter()
-                .any(|p| s.starts_with(p))
+            let size = if s.as_bytes()[0].is_ascii_digit() {
+                let mut i = s.bytes().take_while(u8::is_ascii_digit).count();
+                if s[i..].starts_with('.') {
+                    i += 1;
+                    i += s[i..].bytes().take_while(u8::is_ascii_digit).count();
+                }
+                if s[i..].starts_with(['e', 'E']) {
+                    i += 1;
+                    if s[i..].starts_with(['-', '+']) {
+                        i += 1
+                    }
+                    i += s[i..].bytes().take_while(u8::is_ascii_digit).count();
+                }
+                i
+            } else if [
+                "++", "--", "+=", "-=", "*=", "/=", "->", "==", "!=", "<=", ">=", "&&", "||",
+            ]
+            .iter()
+            .any(|p| s.starts_with(p))
             {
                 2
             } else if "{}[](),;+-*/%!<>=.".contains(s.as_bytes()[0] as char) {
@@ -122,47 +166,63 @@ impl Emitter {
         self.pos += 1;
         Ok(s)
     }
+    fn type_id(&self, name: &str) -> Result<usize> {
+        self.layouts
+            .iter()
+            .position(|l| l.name == name)
+            .with_context(|| format!("unknown structure {name}"))
+    }
     fn kind(&mut self) -> Result<Ty> {
         if self.eat("int") {
             return Ok(Int);
         }
+        if self.eat("double") || self.eat("float") {
+            return Ok(Real);
+        }
         self.eat("struct");
-        ensure!(
-            self.id()? == self.record,
-            "expected {} pointer",
-            self.record
-        );
+        let name = self.id()?;
         self.need("*")?;
-        Ok(Ptr)
+        Ok(Ptr(self.type_id(&name)?))
     }
     fn layout(&mut self) -> Result<()> {
         self.eat("typedef");
         self.need("struct")?;
-        self.record = self.id()?;
+        let record = self.id()?;
+        let idx = self.type_id(&record)?;
         self.need("{")?;
+        let mut fields = vec![];
         while !self.eat("}") {
             let ty = self.kind()?;
             loop {
                 let name = self.id()?;
                 ensure!(
-                    self.fields.len() < 32 && !self.fields.iter().any(|(n, _)| n == &name),
+                    fields.len() < 32 && !fields.iter().any(|(n, _)| n == &name),
                     "duplicate field or too many fields"
                 );
-                self.fields.push((name, ty));
+                fields.push((name, ty));
                 if !self.eat(",") {
                     break;
                 }
-                if ty == Ptr {
+                if matches!(ty, Ptr(_)) {
                     self.need("*")?
                 }
             }
             self.need(";")?;
         }
-        ensure!(!self.fields.is_empty(), "empty structure");
-        if self.peek() == self.record {
+        ensure!(!fields.is_empty(), "empty structure");
+        if self.peek() == record {
             self.pos += 1
         }
-        self.need(";")
+        self.need(";")?;
+        self.layouts[idx].fields = fields;
+        Ok(())
+    }
+    fn stride(&self) -> usize {
+        self.layouts
+            .iter()
+            .map(|l| l.fields.len())
+            .max()
+            .unwrap_or(1)
     }
     fn signatures(&mut self) -> Result<()> {
         while !self.peek().is_empty() {
@@ -171,7 +231,7 @@ impl Emitter {
             ensure!(
                 !matches!(
                     name.as_str(),
-                    "alloc" | "min" | "max" | "input" | "length" | "NULL"
+                    "alloc" | "min" | "max" | "sqrt" | "input" | "length" | "NULL"
                 ) && !self.functions.contains_key(&name)
                     && self.functions.len() < 32,
                 "duplicate, reserved or excess function {name}"
@@ -216,8 +276,8 @@ impl Emitter {
         ensure!(
             self.functions
                 .get("run")
-                .is_some_and(|f| f.result == Int && f.params.is_empty()),
-            "expected int run()"
+                .is_some_and(|f| matches!(f.result, Int | Real) && f.params.is_empty()),
+            "expected a numeric run()"
         );
         Ok(())
     }
@@ -255,15 +315,16 @@ impl Emitter {
             .with_context(|| format!("unknown variable {name}"))?;
         Ok(((i + 1) * 8, self.locals[i].1))
     }
-    fn field(&mut self) -> Result<(usize, Ty)> {
+    fn field(&mut self, idx: usize) -> Result<(usize, Ty)> {
         let name = self.id()?;
-        let i = self
-            .fields
+        let fields = &self.layouts[idx].fields;
+        let i = fields
             .iter()
             .position(|(n, _)| n == &name)
             .with_context(|| format!("unknown field {name}"))?;
+        let ty = fields[i].1;
         self.emit("cbz x0, Lnull");
-        Ok((i * 8, self.fields[i].1))
+        Ok((i * 8, ty))
     }
     fn function(&mut self, name: &str) -> Result<()> {
         let f = &self.functions[name];
@@ -294,9 +355,23 @@ impl Emitter {
                 self.statement(result)?
             }
             self.locals.truncate(before);
+        } else if self.eat("while") {
+            let top = self.next_label();
+            let end = self.next_label();
+            self.mark(top);
+            self.emit("subs x23, x23, #1\n    b.lo Llimit");
+            self.need("(")?;
+            self.condition()?;
+            self.need(")")?;
+            self.emit(&format!("cbz x0, Lbranch{end}"));
+            let before = self.locals.len();
+            self.statement(result)?;
+            self.locals.truncate(before);
+            self.emit(&format!("b Lbranch{top}"));
+            self.mark(end);
         } else if self.eat("if") {
             self.need("(")?;
-            self.expr(0)?;
+            self.condition()?;
             self.need(")")?;
             let skip = self.next_label();
             self.emit(&format!("cbz x0, Lbranch{skip}"));
@@ -314,15 +389,17 @@ impl Emitter {
                 self.mark(skip)
             }
         } else if self.eat("return") {
-            ensure!(self.expr(0)? == result, "wrong return type");
+            self.value(result)?;
             self.need(";")?;
             self.emit("mov sp, x29\n    ldp x29, x30, [sp], #16\n    add x24, x24, #1\n    ret");
-        } else if matches!(self.peek(), "struct" | "int") || self.peek() == self.record {
+        } else if matches!(self.peek(), "struct" | "int" | "double" | "float")
+            || self.layouts.iter().any(|l| l.name == self.peek())
+        {
             let ty = self.kind()?;
             loop {
                 let name = self.id()?;
                 if self.eat("=") {
-                    ensure!(self.expr(0)? == ty, "bad initializer for {name}")
+                    self.value(ty)?
                 } else {
                     self.emit("mov x0, #0")
                 }
@@ -331,10 +408,31 @@ impl Emitter {
                 if !self.eat(",") {
                     break;
                 }
-                if ty == Ptr {
+                if matches!(ty, Ptr(_)) {
                     self.need("*")?
                 }
             }
+            self.need(";")?;
+        } else if self
+            .tokens
+            .get(self.pos + 1)
+            .is_some_and(|s| matches!(s.as_str(), "++" | "--" | "+=" | "-=" | "*=" | "/="))
+        {
+            let name = self.id()?;
+            let (slot, ty) = self.local(&name)?;
+            let op = self.peek().to_owned();
+            self.pos += 1;
+            self.emit(&format!("ldur x0, [x29, #-{slot}]"));
+            self.push();
+            let rhs = if op.ends_with('=') {
+                self.expr(0)?
+            } else {
+                self.emit("mov x0, #1");
+                Int
+            };
+            self.pop(9);
+            ensure!(self.binary(&op[..1], ty, rhs)? == ty, "invalid update");
+            self.emit(&format!("stur x0, [x29, #-{slot}]"));
             self.need(";")?;
         } else {
             self.expr(0)?;
@@ -343,55 +441,99 @@ impl Emitter {
         self.nesting -= 1;
         Ok(())
     }
+    fn condition(&mut self) -> Result<()> {
+        let ty = self.expr(0)?;
+        self.truth(ty);
+        Ok(())
+    }
+    fn truth(&mut self, ty: Ty) {
+        if ty == Real {
+            self.emit("fmov d0, x0\n    fcmp d0, #0.0\n    cset x0, ne");
+        }
+    }
+    fn value(&mut self, expected: Ty) -> Result<()> {
+        let actual = self.expr(0)?;
+        if actual == Int && expected == Real {
+            self.emit("scvtf d0, x0\n    fmov x0, d0");
+        } else {
+            ensure!(
+                actual == expected || (matches!(expected, Ptr(_)) && actual == Null),
+                "expected {expected:?}, got {actual:?}"
+            );
+        }
+        Ok(())
+    }
     fn call(&mut self, name: &str) -> Result<Ty> {
         if name == "alloc" {
+            let id = if self.peek() == ")" {
+                ensure!(self.layouts.len() == 1, "specify alloc(Type)");
+                0
+            } else {
+                self.eat("struct");
+                let ty = self.id()?;
+                self.type_id(&ty)?
+            };
             self.need(")")?;
             self.emit("cmp x21, x22\n    b.hs Lfull\n    mov x0, x21");
-            self.emit(&format!("add x21, x21, #{}", self.fields.len() * 8));
-            self.emit("ldr x9, [x26]\n    add x9, x9, #1\n    str x9, [x26]");
-            return Ok(Ptr);
+            self.emit(&format!("add x21, x21, #{}", self.stride() * 8));
+            self.emit(&format!("ldr x9, [x26]\n    add x10, x26, #264\n    mov x11, #{id}\n    str x11, [x10, x9, lsl #3]\n    add x9, x9, #1\n    str x9, [x26]"));
+            return Ok(Ptr(id));
         }
-        let (types, result) = if matches!(name, "min" | "max") {
-            (vec![Int, Int], Int)
-        } else {
-            let f = self
-                .functions
-                .get(name)
-                .with_context(|| format!("unknown function {name}"))?;
-            (f.params.iter().map(|(_, t)| *t).collect(), f.result)
-        };
-        for (i, ty) in types.iter().enumerate() {
+        if name == "sqrt" {
+            self.value(Real)?;
+            self.need(")")?;
+            self.emit("fmov d0, x0\n    fsqrt d0, d0");
+            self.finite();
+            return Ok(Real);
+        }
+        if matches!(name, "min" | "max") {
+            let a = self.expr(0)?;
+            self.push();
+            self.need(",")?;
+            let b = self.expr(0)?;
+            self.pop(9);
+            self.need(")")?;
+            return self.binary(name, a, b);
+        }
+        let f = self
+            .functions
+            .get(name)
+            .with_context(|| format!("unknown function {name}"))?;
+        let (params, result) = (f.params.clone(), f.result);
+        for (i, (_, ty)) in params.iter().enumerate() {
             if i > 0 {
-                self.need(",")?;
+                self.need(",")?
             }
-            ensure!(self.expr(0)? == *ty, "argument type mismatch in {name}");
+            self.value(*ty)?;
             self.push();
         }
         self.need(")")?;
-        for i in (0..types.len()).rev() {
+        for i in (0..params.len()).rev() {
             self.pop(i)
         }
-        match name {
-            "min" => self.emit("cmp x0, x1\n    csel x0, x0, x1, lt"),
-            "max" => self.emit("cmp x0, x1\n    csel x0, x0, x1, gt"),
-            _ => self.emit(&format!("bl Lfn_{name}")),
-        }
+        self.emit(&format!("bl Lfn_{name}"));
         Ok(result)
     }
     fn atom(&mut self, assign: bool) -> Result<Ty> {
         if self.eat("!") {
-            self.expr(7)?;
+            let t = self.expr(7)?;
+            self.truth(t);
             self.emit("cmp x0, #0\n    cset x0, eq");
             return Ok(Int);
         }
         if self.eat("-") {
-            ensure!(self.expr(7)? == Int, "cannot negate pointer");
+            let ty = self.expr(7)?;
+            if ty == Real {
+                self.emit("eor x0, x0, #0x8000000000000000");
+                return Ok(Real);
+            }
+            ensure!(ty == Int, "cannot negate pointer");
             self.emit("negs x0, x0\n    b.vs Loverflow");
             return Ok(Int);
         }
         if self.eat("NULL") {
             self.emit("mov x0, #0");
-            return Ok(Ptr);
+            return Ok(Null);
         }
         if self.eat("length") {
             self.emit("mov x0, x20");
@@ -402,9 +544,21 @@ impl Emitter {
             ensure!(self.expr(0)? == Int, "integer index required");
             self.need("]")?;
             self.emit("cmp x0, x20\n    b.hs Lbounds\n    ldr x0, [x19, x0, lsl #3]");
-            return Ok(Int);
+            return Ok(if self.real_input { Real } else { Int });
         }
-        if let Ok(n) = self.peek().parse::<i64>() {
+        if self
+            .peek()
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
+        {
+            let (n, ty) = if self.peek().contains(['.', 'e', 'E']) {
+                let v = self.peek().parse::<f64>()?;
+                ensure!(v.is_finite(), "invalid literal");
+                (v.to_bits() as i64, Real)
+            } else {
+                (self.peek().parse::<i64>()?, Int)
+            };
             self.pos += 1;
             self.emit(&format!("mov x0, #{}", n & 65535));
             for shift in [16, 32, 48] {
@@ -413,7 +567,7 @@ impl Emitter {
                     self.emit(&format!("movk x0, #{part}, lsl #{shift}"))
                 }
             }
-            return Ok(Int);
+            return Ok(ty);
         }
         let mut ty = if self.eat("(") {
             let t = self.expr(0)?;
@@ -426,7 +580,7 @@ impl Emitter {
             } else {
                 let (slot, t) = self.local(&name)?;
                 if assign && self.eat("=") {
-                    ensure!(self.expr(0)? == t, "assignment type mismatch");
+                    self.value(t)?;
                     self.emit(&format!("stur x0, [x29, #-{slot}]"));
                     return Ok(t);
                 }
@@ -435,12 +589,14 @@ impl Emitter {
             }
         };
         while self.eat("->") {
-            ensure!(ty == Ptr, "dereferencing an integer");
-            let (offset, t) = self.field()?;
+            let Ptr(idx) = ty else {
+                anyhow::bail!("dereferencing a non-pointer")
+            };
+            let (offset, t) = self.field(idx)?;
             ty = t;
             if assign && self.eat("=") {
                 self.push();
-                ensure!(self.expr(0)? == ty, "field type mismatch");
+                self.value(ty)?;
                 self.pop(9);
                 self.emit(&format!("str x0, [x9, #{offset}]"));
                 return Ok(ty);
@@ -470,39 +626,96 @@ impl Emitter {
             }
             self.pos += 1;
             if precedence <= 2 {
+                self.truth(ty);
                 let done = self.next_label();
                 let branch = if op == "||" { "cbnz" } else { "cbz" };
                 self.emit(&format!("{branch} x0, Lbranch{done}"));
-                self.expr(precedence + 1)?;
+                let right = self.expr(precedence + 1)?;
+                self.truth(right);
                 self.mark(done);
                 self.emit("cmp x0, #0\n    cset x0, ne");
             } else {
                 self.push();
                 let rhs = self.expr(precedence + 1)?;
-                ensure!(
-                    ty == rhs && (ty == Int || precedence == 3),
-                    "incompatible operands for {op}"
-                );
                 self.pop(9);
-                match op.as_str() {
-                    "+"=>self.emit("adds x0, x9, x0\n    b.vs Loverflow"),
-                    "-"=>self.emit("subs x0, x9, x0\n    b.vs Loverflow"),
-                    "*"=>self.emit("smulh x10, x9, x0\n    mul x0, x9, x0\n    cmp x10, x0, asr #63\n    b.ne Loverflow"),
-                    "/"|"%"=> {
-                        self.emit("cbz x0, Ldiv\n    sdiv x10, x9, x0");
-                        self.emit("cmn x0, #1\n    ccmp x9, #1, #0, eq\n    b.vs Loverflow");
-                        self.emit(if op=="/"{"mov x0, x10"}else{"msub x0, x10, x0, x9"});
-                    }
-                    _=>{
-                        let cond=match op.as_str(){"=="=>"eq","!="=>"ne","<"=>"lt",">"=>"gt","<="=>"le",">="=>"ge",_=>unreachable!()};
-                        self.emit(&format!("cmp x9, x0\n    cset x0, {cond}"));
-                    }
-                }
+                ty = self.binary(&op, ty, rhs)?;
+                continue;
             }
             ty = Int;
         }
         self.nesting -= 1;
         Ok(ty)
+    }
+}
+
+impl Emitter {
+    fn finite(&mut self) {
+        self.emit(
+            "fmov x0, d0\n    ubfx x10, x0, #52, #11\n    cmp x10, #2047\n    b.eq Lnonfinite",
+        );
+    }
+    fn binary(&mut self, op: &str, a: Ty, b: Ty) -> Result<Ty> {
+        let numeric = matches!(a, Int | Real) && matches!(b, Int | Real);
+        let equality = matches!(op, "==" | "!=")
+            && (a == b || matches!((a, b), (Ptr(_), Null) | (Null, Ptr(_))));
+        ensure!(numeric || equality, "incompatible operands for {op}");
+        let real = a == Real || b == Real;
+        if real {
+            self.emit(if a == Real {
+                "fmov d0, x9"
+            } else {
+                "scvtf d0, x9"
+            });
+            self.emit(if b == Real {
+                "fmov d1, x0"
+            } else {
+                "scvtf d1, x0"
+            });
+        }
+        if let Some(cond) = match op {
+            "==" => Some("eq"),
+            "!=" => Some("ne"),
+            "<" => Some("lt"),
+            ">" => Some("gt"),
+            "<=" => Some("le"),
+            ">=" => Some("ge"),
+            _ => None,
+        } {
+            self.emit(if real { "fcmp d0, d1" } else { "cmp x9, x0" });
+            self.emit(&format!("cset x0, {cond}"));
+            return Ok(Int);
+        }
+        if real {
+            let inst = match op {
+                "+" => "fadd",
+                "-" => "fsub",
+                "*" => "fmul",
+                "/" => "fdiv",
+                "min" => "fmin",
+                "max" => "fmax",
+                _ => anyhow::bail!("unsupported floating operation {op}"),
+            };
+            if op == "/" {
+                self.emit("fcmp d1, #0.0\n    b.eq Ldiv")
+            }
+            self.emit(&format!("{inst} d0, d0, d1"));
+            self.finite();
+            return Ok(Real);
+        }
+        match op {
+            "min"=>self.emit("cmp x9, x0\n    csel x0, x9, x0, lt"),
+            "max"=>self.emit("cmp x9, x0\n    csel x0, x9, x0, gt"),
+            "+"=>self.emit("adds x0, x9, x0\n    b.vs Loverflow"),
+            "-"=>self.emit("subs x0, x9, x0\n    b.vs Loverflow"),
+            "*"=>self.emit("smulh x10, x9, x0\n    mul x0, x9, x0\n    cmp x10, x0, asr #63\n    b.ne Loverflow"),
+            "/"|"%"=> {
+                self.emit("cbz x0, Ldiv\n    sdiv x10, x9, x0");
+                self.emit("cmn x0, #1\n    ccmp x9, #1, #0, eq\n    b.vs Loverflow");
+                self.emit(if op=="/"{"mov x0, x10"}else{"msub x0, x10, x0, x9"});
+            }
+            _=>anyhow::bail!("unknown operation {op}"),
+        }
+        Ok(Int)
     }
 }
 
@@ -522,7 +735,7 @@ impl Source {
                 input.len() <= 16384
                     && expected.len() == 1
                     && seen
-                        .insert(input, expected)
+                        .insert(serde_json::to_string(input)?, expected)
                         .is_none_or(|old| old == expected),
                 "invalid or conflicting pointer tests"
             );
@@ -532,25 +745,41 @@ impl Source {
     pub fn compile(&self) -> Result<(String, String)> {
         let mut e = Emitter::default();
         let mut bodies = vec![];
+        let mut layouts = vec![];
         for (name, text) in &self.definitions {
             let tokens = lex(text).with_context(|| format!("in {name}"))?;
-            ensure!(tokens.len() <= 4096, "definition too long");
-            if tokens.first().is_some_and(|t| t == "typedef")
-                || (tokens.first().is_some_and(|t| t == "struct")
-                    && tokens.get(2).is_some_and(|t| t == "{"))
+            ensure!(
+                !tokens.is_empty() && tokens.len() <= 4096,
+                "missing or excess code in {name}"
+            );
+            e.real_input |= tokens
+                .iter()
+                .any(|s| matches!(s.as_str(), "double" | "float"));
+            let start = usize::from(tokens[0] == "typedef");
+            if tokens.get(start).is_some_and(|t| t == "struct")
+                && tokens.get(start + 2).is_some_and(|t| t == "{")
             {
-                ensure!(e.record.is_empty(), "expected one record layout");
-                e.tokens = tokens;
-                e.layout()?;
-                ensure!(e.peek().is_empty(), "put functions in separate documents");
+                let record = tokens[start + 1].clone();
+                ensure!(
+                    e.layouts.len() < 32 && !e.layouts.iter().any(|l| l.name == record),
+                    "duplicate or excess structure {record}"
+                );
+                e.layouts.push(Layout {
+                    name: record,
+                    fields: vec![],
+                });
+                layouts.push(tokens);
             } else {
-                bodies.extend(tokens);
+                bodies.extend(tokens)
             }
         }
-        ensure!(
-            !e.record.is_empty() && bodies.len() <= 8192,
-            "missing layout or excess code"
-        );
+        for tokens in layouts {
+            e.tokens = tokens;
+            e.pos = 0;
+            e.layout()?;
+            ensure!(e.peek().is_empty(), "put functions in separate documents");
+        }
+        ensure!(bodies.len() <= 8192, "excess code");
         e.tokens = bodies;
         e.pos = 0;
         e.signatures()?;
@@ -561,9 +790,35 @@ impl Source {
             names[e.functions[name].counter - 1] = name;
             e.function(name).with_context(|| format!("in {name}"))?;
         }
-        let layout = e.fields.iter().map(|(_, t)| *t == Ptr).collect::<Vec<_>>();
+        let layouts = e
+            .layouts
+            .iter()
+            .map(|layout| {
+                let fields = layout
+                    .fields
+                    .iter()
+                    .map(|(name, t)| {
+                        let kind = match t {
+                            Ptr(_) => 1,
+                            Real => 2,
+                            _ => 0,
+                        };
+                        format!("({name:?},{kind})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("({:?}, &[{fields}])", layout.name)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         let runtime = include_str!("pointer_runtime.rs.in")
-            .replace("/* layout */", &format!("{layout:?}"))
+            .replace("/* layout */", &format!("[{layouts}]"))
+            .replace("/* stride */", &e.stride().to_string())
+            .replace("/* real_input */", &e.real_input.to_string())
+            .replace(
+                "/* real_output */",
+                &(e.functions["run"].result == Real).to_string(),
+            )
             .replace("/* functions */", &format!("{names:?}"));
         Ok((e.code, runtime))
     }
@@ -605,6 +860,82 @@ mod tests {
             return p->value + sum(p->next);
         }
     "#;
+
+    fn pair(code: &str) -> Source {
+        Source {
+            definitions: Documents::from([
+                (
+                    "A.md".into(),
+                    "struct A { B *target; double weight; };".into(),
+                ),
+                ("B.md".into(), "struct B { A *owner; int count; };".into()),
+                ("Main.md".into(), code.into()),
+            ]),
+            tests: vec![],
+        }
+    }
+
+    const PAIR: &str = r#"
+        double run() {
+            A *a = alloc(A);
+            B *b = alloc(B);
+            a->target = b;
+            b->owner = a;
+            b->count = 2;
+            a->weight = input[0];
+            if (length == 1) return sqrt(a->weight);
+            return b->owner->weight * a->target->count / input[1] + 2.5e-1;
+        }
+    "#;
+
+    #[test]
+    fn nominal_layouts_and_numeric_types() {
+        let (asm, _) = pair(PAIR).compile().unwrap();
+        for op in ["scvtf", "fmul", "fsqrt", "fdiv", "fadd"] {
+            assert!(asm.contains(op))
+        }
+        for body in [
+            "A *a = alloc(B); return 1;",
+            "B *b = alloc(); return 1;",
+            "A *a = alloc(A); a->target = a; return 1;",
+            "A *a = alloc(A); return a->count;",
+            "return alloc(A)==alloc(B);",
+            "return sqrt(alloc(A));",
+            "int i = 1.5; return i;",
+            "return input[0.5];",
+            "return 1e999;",
+            "return 2.0 % 1;",
+        ] {
+            assert!(
+                pair(&format!("double run() {{ {body} }}"))
+                    .compile()
+                    .is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn native_float_records_and_faults() {
+        use crate::native;
+        use std::{fs, process::Command};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (asm, runtime) = pair(PAIR).compile().unwrap();
+        fs::write(dir.join("run.s"), asm).unwrap();
+        native::assemble(dir, "run").unwrap();
+        native::link_program(dir, &[], &[], &runtime, true).unwrap();
+        native::check(dir, "run [2.25] [1.5]\nrun [-1.25,5] [-0.25]\n").unwrap();
+        for input in ["[NaN]", "[1e999]", "[-1]", "[1,-0.0]", "[1e308,2]"] {
+            let out = Command::new(dir.join("candidate"))
+                .args(["run", input])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{input}");
+            assert!(out.stdout.is_empty());
+        }
+    }
 
     #[test]
     fn typed_links_and_recursive_calls() {

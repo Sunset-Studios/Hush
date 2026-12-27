@@ -157,13 +157,56 @@ either child is visited. Trace links are one-based allocation numbers
 with zero for null. This is a 2D point hierarchy that halves the input
 range in its original order. Unsorted points can produce overlapping bounds.
 
+## 5. Intersect a ray with a 3D BVH
+
+Select [examples/sah](examples/sah) in Hush. Send these tasks separately.
+
+```text
+/hushc build
+/hushc run run [0,0,0,0,0,1,0,0,5,1.5]
+```
+
+Expect **`[3.5]`**. The ray starts at the origin and travels along positive
+Z. It reaches the sphere centered at Z = 5 exactly 1.5 units before its center.
+
+| Input positions | Meaning |
+| --- | --- |
+| 0–2 | Ray origin (x, y, z) |
+| 3–5 | Direction (x, y, z) |
+| Each subsequent group of four | Sphere center (x, y, z) and nonnegative radius |
+
+The result is the nearest nonnegative parameter t on origin + t × direction.
+It equals distance when the direction is normalized. A miss returns `[-1]`.
+Each invocation builds a fresh hierarchy for one ray. Try two spheres
+on the same ray with the farther sphere listed first.
+
+```sh
+compiler/examples/sah/build/program run '[0,0,0,0,0,1,0,0,10,1,0,0,3,0.5]'
+```
+
+The result is `[2.5]`. Set `HUSHC_TRACE=1` to inspect typed records and call
+counts on stderr. Each record has a one-based allocation ID in print order.
+
+The [score](examples/sah/09-Score.md) and [choose](examples/sah/10-Choose.md)
+documents describe how to minimize the sum of each child's surface area
+times its primitive count over centroid splits on all three axes. The
+builder forces single-sphere leaves and separates one sphere when all centers
+coincide. [Slab tests](examples/sah/14-Slabs.md) reject missed subtrees.
+[Sphere tests](examples/sah/15-Sphere.md) resolve the actual intersections.
+
+This example targets small scenes. It rescans candidates and allocates
+temporary boxes while scoring. Those boxes share the fixed arena with the
+tree, so the scene limit depends on the distribution of spheres. The example
+uses 1e100 as the initial cost and far limit.
+
 ### Write a pointer project
 
-Use the word “pointer” or “recursive structure” in your prose. Put one
-record layout in its own file and each function in a separate file. Name
+Use “pointer” or “recursive structure” for integer projects and
+“floating-point” for numeric projects. Put each record layout and function
+in its own Markdown file. Name
 the entry function `run`. Each request receives its own document, so name
 the fields and functions it needs. Include a sample input array and a
-one-integer result array together on a line. Each build retains earlier
+single-number result array together on a line. Each build retains earlier
 examples. Use `/hushc rebuild` to regenerate all definitions.
 
 The model writes a small, typed C-like intermediate representation. Inspect
@@ -172,15 +215,20 @@ ARM64 code emitted directly by hushc. The Rust wrapper parses input, owns
 the arena and reports errors. The builder and traversal come from the model.
 No external C compiler processes the model output.
 
-- One record type can hold up to 32 signed integers or nullable pointers
-  to that type. Objects can share links or point back to themselves.
+- Define up to 32 named record types with up to 32 fields each. Fields
+  can hold signed 64-bit integers, binary64 numbers or typed nullable
+  pointers. Types may refer to one another in either declaration order.
+- A floating-point definition switches the input array to binary64. Decimal
+  and scientific notation work. Integers promote to floating point in mixed
+  arithmetic. Division by zero and nonfinite inputs or results fail.
+  The compiler supports square root, min, max and bounded while loops.
 - Each invocation has a zeroed arena of 16,384 records. Addresses remain
   stable until the entire arena is released on exit. Pointer arithmetic,
   integer casts, manual frees and external calls are unavailable.
 - Up to 32 functions can call one another with up to eight arguments.
-  Execution stops at 128 active calls or 65,535 total calls. Invalid input
+  Execution stops at 128 active calls or 65,535 combined calls and loop checks. Invalid input
   indexes, null dereferences and arithmetic overflow return errors.
-- The entry function reads the input array and returns one integer.
+- The entry function reads the input array and returns one integer or double.
   A pointer project is separate from scalar, array and grid projects.
 
 ## Commands
@@ -240,7 +288,10 @@ For the **real model test**, install the Hush dependencies on an ARM64 Mac,
 then run `bash tools/tests/hushc_live.sh`. This downloads checksum-pinned
 llama.cpp and Qwen2.5-Coder 3B weights (about 2 GB), starts a local server on
 port 18085 and runs fresh projects through Hush directly and through LiteLLM.
-It checks the executable architecture, recursive record links and bounds,
+For the 3D project it compares ray hits with brute force, checks the bounds
+and links of each node, enumerates candidate splits independently and checks
+the traversal call counts. It also checks the executable architecture,
+recursive record links and bounds,
 subtree pruning, exact point counts, 49 scalar input pairs, 72 arrays,
 cached runs and the spatial grid against a linear scan. The grid checks
 include signed limits, growth, duplicates, resets and malformed streams. It uses no saved account and deletes the temporary projects

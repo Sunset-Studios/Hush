@@ -126,11 +126,15 @@ impl ArrayOp {
 
 /// Treat a written pair of arrays on a single example line as acceptance data.
 pub fn examples(doc: &str) -> Vec<(Vec<i64>, Vec<i64>)> {
+    number_examples(doc)
+}
+
+pub fn number_examples<T: serde::de::DeserializeOwned>(doc: &str) -> Vec<(Vec<T>, Vec<T>)> {
     doc.lines()
         .filter_map(|line| {
             let mut lists = line.split('[').skip(1).filter_map(|part| {
                 let (body, _) = part.split_once(']')?;
-                serde_json::from_str::<Vec<i64>>(&format!("[{body}]")).ok()
+                serde_json::from_str::<Vec<T>>(&format!("[{body}]")).ok()
             });
             let pair = (lists.next()?, lists.next()?);
             lists.next().is_none().then_some(pair)

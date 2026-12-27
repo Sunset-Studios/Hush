@@ -1,3 +1,4 @@
+import { sah_test } from "./hushc_live_sah.mjs";
 import { bvh_test } from "./hushc_live_bvh.mjs";
 import { spatial_test } from "./hushc_live_index.mjs";
 import assert from "node:assert/strict";
@@ -38,6 +39,7 @@ try {
       apiBase: endpoint + "/v1",
     });
   }
+  await sah_test(gateway, model, root, native);
   await bvh_test(gateway, model, root, native);
   await spatial_test(gateway, model, root, native);
   const result = await gateway.invoke(

@@ -57,6 +57,7 @@ fn array(name: &str, data: &mut [i64]) -> Result<Outcome, String> {
     }
 }
 
+/* numeric defaults */
 /* record store */
 
 fn transform(name: &str, mut values: Vec<i64>) -> Result<Vec<i64>, String> {
@@ -71,7 +72,20 @@ fn integer(s: &str) -> Result<i64, String> {
     s.parse().map_err(|_| format!("invalid signed integer {s}"))
 }
 
-fn parse_array(s: &str) -> Result<Vec<i64>, String> {
+fn number(s: &str, real: bool) -> Result<i64, String> {
+    if !real {
+        return integer(s);
+    }
+    let value = s
+        .parse::<f64>()
+        .map_err(|_| format!("invalid number {s}"))?;
+    if !value.is_finite() {
+        return Err("expected a finite number".into());
+    }
+    Ok(value.to_bits() as i64)
+}
+
+fn parse_array(s: &str, real: bool) -> Result<Vec<i64>, String> {
     let body = s
         .strip_prefix('[')
         .and_then(|v| v.strip_suffix(']'))
@@ -82,7 +96,7 @@ fn parse_array(s: &str) -> Result<Vec<i64>, String> {
     let values: Vec<_> = body
         .split(',')
         .take(16385)
-        .map(|v| integer(v.trim()))
+        .map(|v| number(v.trim(), real))
         .collect::<Result<_, _>>()?;
     if values.len() > 16384 {
         return Err("maximum array length is 16384".into());
@@ -95,6 +109,7 @@ fn check(outcome: Outcome) -> Result<i64, String> {
         0 => Ok(outcome.value),
         1 => Err("division by zero".into()),
         2 => Err("integer overflow".into()),
+        8 => Err("non-finite floating-point result".into()),
         6 => Err("null pointer dereference".into()),
         7 => Err("function did not return".into()),
         4 => Err("array index out of bounds".into()),
@@ -107,8 +122,20 @@ fn verify(row: &str) -> Result<(), String> {
     let fields: Vec<_> = row.split_whitespace().collect();
     match fields.as_slice() {
         [name, input, expected] => {
-            let values = transform(name, parse_array(input)?)?;
-            if values != parse_array(expected)? {
+            let values = transform(name, parse_array(input, REAL_INPUT)?)?;
+            let want = parse_array(expected, REAL_OUTPUT)?;
+            if REAL_OUTPUT {
+                if let ([actual], [expected]) = (values.as_slice(), want.as_slice()) {
+                    let a = f64::from_bits(*actual as u64);
+                    let b = f64::from_bits(*expected as u64);
+                    if a.is_finite() && (a - b).abs() <= 1e-12 * b.abs().max(1.0) {
+                        return Ok(());
+                    }
+                    return Err(format!("{name} expected {b}, got {a}"));
+                }
+                return Err("expected a single result".into());
+            }
+            if values != want {
                 return Err(format!(
                     "{name} mismatch for {:.160}, expected {:.160}, got {:?}",
                     input,
@@ -140,8 +167,12 @@ fn run() -> Result<(), String> {
             }
         }
         [name, input] => {
-            let values = transform(name, parse_array(input)?)?;
-            println!("{values:?}");
+            let values = transform(name, parse_array(input, REAL_INPUT)?)?;
+            if REAL_OUTPUT {
+                println!("[{}]", f64::from_bits(values[0] as u64))
+            } else {
+                println!("{values:?}");
+            }
         }
         [name, a, b] => println!("{}", check(scalar(name, integer(a)?, integer(b)?)?)?),
         _ => return Err("expected OP LEFT RIGHT or OP '[1,2,3]'".into()),

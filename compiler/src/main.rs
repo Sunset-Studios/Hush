@@ -117,11 +117,15 @@ impl Compiler {
                     || text.contains("spatial")
                     || text.contains("record"))
         });
-        let pointer_project = docs.values().any(|s| {
-            let text = s.to_ascii_lowercase();
-            text.contains("pointer") || text.contains("recursive structure")
-        });
-        let prompt = if pointer_project {
+        let numeric = pointers::numeric(&docs);
+        let pointer_project = numeric
+            || docs.values().any(|s| {
+                let text = s.to_ascii_lowercase();
+                text.contains("pointer") || text.contains("recursive structure")
+            });
+        let prompt = if numeric {
+            pointers::NUMERIC
+        } else if pointer_project {
             pointers::PROMPT
         } else if index_project {
             INDEXES
@@ -131,6 +135,16 @@ impl Compiler {
             ANALYZE
         };
         let mut prompt = prompt.to_owned();
+        if pointer_project
+            && !numeric
+            && docs
+                .values()
+                .filter(|doc| doc.to_lowercase().contains("structure"))
+                .count()
+                > 1
+        {
+            prompt += "\nFor multiple structures always allocate with alloc(Type) using the requested type name.";
+        }
         if !pointer_project
             && !index_project
             && docs.values().any(|doc| {
@@ -178,7 +192,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             self.event(format!("Analyzing {} documents", docs.len()));
             let mut p: Program = if self.bridge && pointer_project {
-                self.pointer_program(&docs)?
+                self.pointer_program(&docs, &prompt)?
             } else if self.bridge && index_project {
                 self.index_program(&docs)?
             } else if self.bridge {

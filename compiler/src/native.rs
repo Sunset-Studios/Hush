@@ -65,7 +65,13 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
 "#
         );
     }
+    let defaults = if records.contains("const REAL_INPUT:") {
+        ""
+    } else {
+        "const REAL_INPUT: bool = false;\nconst REAL_OUTPUT: bool = false;\n"
+    };
     include_str!("runtime.rs.in")
+        .replace("/* numeric defaults */", defaults)
         .replace(
             "/* record store */",
             if records.is_empty() {

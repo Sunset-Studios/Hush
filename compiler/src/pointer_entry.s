@@ -37,6 +37,9 @@ Llimit:
 Loverflow:
     mov x1, #2
     b Lfinish
+Lnonfinite:
+    mov x1, #8
+    b Lfinish
 Lmissing:
     mov x1, #7
 Lfinish:

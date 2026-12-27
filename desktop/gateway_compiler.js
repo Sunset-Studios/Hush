@@ -3,6 +3,20 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
+function valid_array(text) {
+  if (!text.startsWith("[") || !text.endsWith("]")) return false;
+  const body = text.slice(1, -1);
+  return (
+    !body ||
+    body
+      .split(",")
+      .every(
+        (part) =>
+          /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(part.trim()) && Number.isFinite(Number(part))
+      )
+  );
+}
+
 export function compiler_command(messages) {
   const last = messages.at(-1);
   if (last?.role !== "user" || typeof last.content !== "string") return null;
@@ -15,7 +29,7 @@ export function compiler_command(messages) {
     args.length >= 2 &&
     /^[a-z][a-z0-9_]*$/.test(args[0]) &&
     ((args.length === 3 && args.slice(1).every((v) => /^-?\d+$/.test(v))) ||
-      /^\[(?:-?\d+(?:,\s*-?\d+)*)?\]$/.test(args.slice(1).join(" ")))
+      valid_array(args.slice(1).join(" ")))
   )
     return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
   throw new Error("Use /hushc build, emit, test, rebuild or run OP LEFT RIGHT / run OP [1,2,3].");
