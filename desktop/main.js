@@ -527,6 +527,7 @@ function start_gateway() {
         switching_project = false;
       }
     }
+    if (action === "answerTask") return sessions.answer(event.sender, input);
     if (action === "pendingSessions") return sessions.pending();
     if (action === "savedSession") {
       if (!sessions.records.get(input)?.data.completed) return;

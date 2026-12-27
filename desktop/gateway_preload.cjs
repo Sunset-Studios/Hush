@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("hush", {
   onDeviceCode: (callback) => ipcRenderer.on("hush:device-code", (_, code) => callback(code)),
   subscriptionUsage: () => invoke("subscriptionUsage"),
   spend: () => invoke("spend"),
+  answerTask: (input) => invoke("answerTask", input),
   pendingSessions: () => invoke("pendingSessions"),
   resumeSession: (id) => invoke("resumeSession", id),
   savedSession: (id) => invoke("savedSession", id),
@@ -30,7 +31,7 @@ contextBridge.exposeInMainWorld("hush", {
     ipcRenderer.on("hush:session", (_, update) => callback(update));
     return invoke("readSession");
   },
-  sessionStatus: (status) => ipcRenderer.send("hush:session-status", status),
+  sessionStatus: (status, event) => ipcRenderer.send("hush:session-status", status, event),
   hidePanel: () => ipcRenderer.send("hush:hide-panel"),
   openAtlas: (project) => invoke("openAtlas", { project }),
   atlasTerminal: (request) => invoke("atlasTerminal", request),

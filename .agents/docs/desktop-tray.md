@@ -155,6 +155,28 @@ Claude routes request ephemeral caching for long text prefixes. Other routes use
 automatic provider caching where available. Cache writes may cost more than plain
 input; check repeated requests rather than assuming a discount.
 
+Each new project turn stores its objective, status, milestones and limits in `turn.task`.
+The primary model can use `update_plan`, `ask_user`, `report_blocker` and `complete_task`.
+Plain replies without a plan still finish directly. A planned task gets one completion
+check if it ends with plain text; unconfirmed outstanding milestones then block it.
+These are model reports, not independent verification. Worker and build tool lists stay read-only.
+
+`ask_user` saves the tool result and question before waiting on an abortable promise.
+The run retains its checkout lock without polling. On restart the loop waits again before
+requesting another completion. `answerTask` requires the owning panel, session ID and
+current question ID. It saves the answer as user input in the same activity before waking
+the agent. Check Stop and stale answers as well as recovery. Transient tasks still skip disk.
+The tray's `waiting` state takes priority over running sessions, reuses the check badge
+and persists until answered or stopped. Unfocused notifications contain no project text.
+
+**Settings → Task budgets** persists defaults in `hush.taskLimits`; the gateway validates
+and snapshots them for each new task. `TaskBudget` counts model attempts, including retries,
+research, completion checks and summaries. Request caps are 1–500 (default 80); optional
+token and USD thresholds default to zero (off). Metered tasks stop before another call if
+usage is missing, including interrupted requests. Estimates use each route's catalog token
+rates, not actual spend. Thresholds can overshoot by one completion. A summary hitting a
+limit keeps the reply. Background naming is separate and skipped for metered or blocked tasks.
+
 Project turns encourage milestone commentary alongside tools, rendered as **Hush · Progress**.
 `delegate_research` resolves a worker only on demand for managed OpenAI, ChatGPT,
 Anthropic and Gemini routes. `research_route` excludes explicit aliases; `research_model`

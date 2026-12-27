@@ -15,10 +15,17 @@ export function* transcript_entries(turns) {
   for (const turn of turns) {
     yield { role: "You", text: turn.text };
     for (const step of turn.steps ?? []) {
-      if (step.state === "response") yield { role: "Hush", text: step.label, update: true };
+      if (step.state === "question") yield { role: "Hush", text: step.label };
+      else if (step.state === "answer") yield { role: "You", text: step.label };
+      else if (step.state === "response") yield { role: "Hush", text: step.label, update: true };
       else if (step.state === "status") yield { role: "Status", text: step.label };
       else yield { role: "Tool", text: format_step(step), failed: step.state === "failed" };
     }
+    const task = turn.task;
+    if (task?.milestones) for (const text of task.milestones) yield { role: "Status", text };
+    if (task?.question) yield { role: "Hush", text: task.question };
+    if (task && !turn.running && (task.milestones || task.status !== "completed"))
+      yield { role: "Status", text: `Task · ${task.status}`, failed: task.status !== "completed" };
     if (turn.reply != null) yield { role: "Hush", text: turn.reply };
     if (turn.running) {
       const latest = turn.steps?.at(-1);
@@ -29,6 +36,7 @@ export function* transcript_entries(turns) {
 }
 
 export function turn_status(turn) {
+  if (turn.task?.question) return "Needs input · Reply in the Hush panel";
   if (turn.operation?.state === "status") return "Waiting to retry…";
   if (turn.operation?.state === "model") {
     const { summary, retries } = turn.operation;

@@ -1173,3 +1173,133 @@ test("architecture overviews report changed sources and outlines retain line num
   };
   await run();
 });
+
+async function wait_for_question(sessions, id) {
+  for (let i = 0; i < 100; i++) {
+    const record = sessions.records.get(id);
+    if (record?.resolve_answer) return record.task;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail("Expected a pending decision");
+}
+
+test("a project decision survives restart, accepts only the current owner and retains budget and plan", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const projects = [{ folder: project }];
+  const dir = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, dir);
+  const request = session_request({ ...input, limits: { requests: 3 } });
+  const id = request.run_id;
+  const responses = [
+    calls(["update_plan", { text: "done: Review\nworking: Choose format" }]),
+    calls(["ask_user", { text: "Which format?" }]),
+  ];
+  gateway.request = async () => responses.shift();
+  const original = sessions.run(panel(), "agent", request, projects);
+  const task = await wait_for_question(sessions, id);
+  assert.equal(task.objective, "Work here");
+  assert.equal(task.status, "waiting_for_user");
+  gateway.controller.abort();
+  assert.equal(await original, null);
+  const next = new Gateway(project);
+  next.state = "ready";
+  const restored = new GatewaySessions(next, dir);
+  const owner = panel();
+  const events = [];
+  owner.send = (_, event) => events.push(structuredClone(event));
+  next.request = t.mock.fn(async (_, body) => {
+    assert.deepEqual(body.messages.at(-1), { role: "user", content: "JSON" });
+    assert.equal(body.messages.at(-2).role, "tool");
+    return calls(["complete_task", { text: "Checked JSON." }]);
+  });
+  const resumed = restored.run(owner, "resumeSession", id, projects);
+  assert.deepEqual(await wait_for_question(restored, id), task);
+  assert.equal(next.request.mock.callCount(), 0);
+  const answer = { id, question_id: task.question_id, text: "JSON" };
+  assert.throws(() => restored.answer(panel(), answer), /pending/);
+  assert.throws(() => restored.answer(owner, { ...answer, question_id: "old" }), /pending/);
+  restored.answer(owner, answer);
+  assert.throws(() => restored.answer(owner, answer), /pending/);
+  const result = await resumed;
+  assert.equal(result.turn_usage.requests, 3);
+  assert.equal(result.choices[0].message.content, "Checked JSON.");
+  const turn = { steps: [] };
+  for (const event of events) apply_progress(turn, event);
+  assert.equal(turn.task.status, "completed");
+  assert.equal(turn.task.question, undefined);
+  assert.match(render_transcript([turn]), /Which format\?[\s\S]*JSON[\s\S]*done: Review/);
+});
+
+test("stop cancels a waiting decision without requesting another completion", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const dir = path.join(project, "pending");
+  const sessions = new GatewaySessions(gateway, dir);
+  const owner = panel();
+  const request = session_request(input);
+  gateway.request = t.mock.fn(async () => calls(["ask_user", { text: "Choose?" }]));
+  const run = sessions.run(owner, "agent", request, [{ folder: project }]);
+  await wait_for_question(sessions, request.run_id);
+  await sessions.stop(owner, request.run_id);
+  assert.deepEqual(await run, { stopped: true });
+  assert.equal(gateway.request.mock.callCount(), 1);
+  assert.deepEqual(new GatewaySessions(gateway, dir).pending(), []);
+});
+
+test("planned work gets a bounded completion check and preserves explicit blockers", async (t) => {
+  const { gateway, project, input } = await setup(t);
+  const sessions = new GatewaySessions(gateway, path.join(project, "pending"));
+  const request = session_request(input);
+  const responses = [
+    calls(["update_plan", { text: "verifying: Run tests" }]),
+    done,
+    calls(["report_blocker", { text: "Missing credentials." }]),
+  ];
+  gateway.request = async () => responses.shift();
+  const result = await sessions.run(panel(), "agent", request, [{ folder: project }]);
+  assert.equal(result.turn_usage.requests, 3);
+  assert.equal(result.choices[0].message.content, "Missing credentials.");
+  assert.equal(sessions.records.get(request.run_id).task.status, "blocked");
+});
+
+test("research shares the primary token and API estimate limits using worker prices", async (t) => {
+  const { gateway, input, run } = await setup(t);
+  input.model = "openai/primary";
+  gateway.research_route = async () => "openai/small";
+  const rate = (input_cost_per_token) => ({ input_cost_per_token, output_cost_per_token: 1 });
+  for (const limits of [{ usd: 8 }, { tokens: 4 }, { requests: 2 }]) {
+    input.limits = limits;
+    const models = [];
+    gateway.request = async (url, body) => {
+      if (url.startsWith("/public/")) return { "openai/primary": rate(5), "openai/small": rate(1) };
+      models.push(body.model);
+      assert.ok(models.length <= 2);
+      return {
+        ...(models.length === 1 ? calls(research_request) : done),
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      };
+    };
+    const result = await run();
+    assert.equal(result.task_status, "blocked");
+    assert.deepEqual(models, ["openai/primary", "openai/small"]);
+    assert.equal(result.turn_usage.requests, 2);
+    if (limits.usd) assert.equal(result.turn_usage.estimated_usd, 8);
+  }
+});
+
+test("metered requests fail closed without usage or prices; retries and summaries respect the request cap", async (t) => {
+  const { gateway, input, run } = await setup(t);
+  input.limits = { tokens: 100 };
+  gateway.request = async () => calls(["list_directory", { path: "." }]);
+  assert.match((await run()).choices[0].message.content, /missing usage/);
+  input.limits = { usd: 1 };
+  gateway.request = async () => ({});
+  assert.match((await run()).choices[0].message.content, /no API pricing/);
+  input.limits = { requests: 1 };
+  gateway.request = async (...args) => args[6]("retry");
+  assert.equal((await run()).turn_usage.requests, 1);
+  input.summary = { text: "Work here" };
+  gateway.request = async () => structuredClone(detailed);
+  const result = await run();
+  assert.equal(result.choices[0].message.content, long_reply);
+  assert.match(result.summary_error, /request limit/);
+});

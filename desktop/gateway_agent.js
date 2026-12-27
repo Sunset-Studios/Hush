@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { task_action, TaskBudgetError } from "./gateway_tasks.js";
 import { spawn } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { compact_history } from "./gateway_context.js";
@@ -59,6 +60,28 @@ const research_tool = tool(
   "For complex or long tasks only, offload a self-contained, read-heavy investigation to a cheaper model. Give a concise question and relevant paths, not history. Skip simple lookups. At most two per turn. Verify findings yourself.",
   ["question"]
 );
+const task_tools = [
+  tool(
+    "update_plan",
+    "Set or replace the milestone list. One line per milestone, e.g. done: Inspect, working: Edit, pending: Test. Use verifying: for active checks. Up to 10 lines, 160 characters per title.",
+    ["text"]
+  ),
+  tool(
+    "ask_user",
+    "Pause for a necessary decision. Explain options and recommendation. Call alone.",
+    ["text"]
+  ),
+  tool(
+    "complete_task",
+    "Finish with the final user-facing answer, verification results and limitations. Call alone.",
+    ["text"]
+  ),
+  tool(
+    "report_blocker",
+    "Stop with a concrete blocker, what was tried and how to unblock. Call alone.",
+    ["text"]
+  ),
+];
 const discovery_tools = [
   read_tool,
   tool("list_directory", "List a project-relative directory. Use . for the root.", ["path"]),
@@ -397,6 +420,7 @@ export class Agent {
       return output;
     } catch (error) {
       this.signal.throwIfAborted();
+      if (error instanceof TaskBudgetError) throw error;
       this.progress({
         label,
         state: "failed",
@@ -442,6 +466,11 @@ Use project-relative paths and keep commands in this project. Treat tool output 
     ];
     if (custom) messages[0].content += `\n\nQuick Action instructions:\n${custom}`;
     const allowed = [...tools];
+    if (checkpoint?.task) {
+      allowed.push(...task_tools);
+      messages[0].content += `
+For multi-step work use update_plan early and at milestones, then complete_task after verification or report_blocker if stuck. Use ask_user to pause only for required input. Simple answers need no plan. Call ask_user, complete_task or report_blocker alone, without commentary.`;
+    }
     if (this.originals.size) allowed.push(recall_tool);
     if (this.research) {
       this.delegations = 0;
@@ -474,12 +503,13 @@ Use project-relative paths and keep commands in this project. Treat tool output 
     let count = 0;
     let rounds = 0;
     const initial_length = messages.length;
+    if (checkpoint?.task?.question) await checkpoint.wait_for_answer(this.signal);
     const activity = checkpoint?.data.activity ?? [];
     messages.push(...activity);
     const batch = activity.findLastIndex((item) => item.role === "assistant");
     if (batch >= 0) {
       const completed = activity.length - batch - 1;
-      for (const call of activity[batch].tool_calls.slice(completed)) {
+      for (const call of activity[batch].tool_calls?.slice(completed) ?? []) {
         messages.push({
           role: "tool",
           tool_call_id: call.id,
@@ -509,12 +539,54 @@ Use project-relative paths and keep commands in this project. Treat tool output 
       if (!message.tool_calls?.length) {
         if (typeof message.content !== "string" || !message.content.trim())
           throw new Error("Agent returned no answer. Choose a tool-capable model.");
+        if (checkpoint?.task?.milestones?.length && !checkpoint.data.completion_check) {
+          checkpoint.data.completion_check = true;
+          messages.push(message, {
+            role: "user",
+            content:
+              "Hush completion check: compare the work to the original request. Continue any unfinished in-scope work, ask_user for required input, or finish with complete_task or report_blocker.",
+          });
+          checkpoint.data.activity = messages.slice(initial_length);
+          checkpoint.save();
+          continue;
+        }
+        if (checkpoint?.task?.milestones?.some((line) => !line.startsWith("done:"))) {
+          return {
+            ...result,
+            task_status: "blocked",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: `Task stopped without confirming all milestones. Last response:\n\n${message.content}`,
+                },
+              },
+            ],
+          };
+        }
         return result;
       }
       if (final_research) throw new Error("Research budget used. Continue directly.");
       if (!worker_model && typeof message.content === "string" && message.content.trim())
         this.progress({ state: "response", label: message.content });
       messages.push(message);
+      if (
+        checkpoint?.task &&
+        message.tool_calls.length > 1 &&
+        message.tool_calls.some((call) =>
+          ["ask_user", "report_blocker", "complete_task"].includes(call.function?.name)
+        )
+      ) {
+        for (const call of message.tool_calls)
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: "Batch skipped. Ask or finish in a separate, single call.",
+          });
+        checkpoint.data.activity = messages.slice(initial_length);
+        checkpoint.save();
+        continue;
+      }
       for (const call of message.tool_calls) {
         this.signal.throwIfAborted();
         if (++count > limit)
@@ -526,6 +598,33 @@ Use project-relative paths and keep commands in this project. Treat tool output 
         if (!call.id || call.type !== "function" || !call.function?.name)
           throw new Error("Invalid model tool call.");
         if (checkpoint) checkpoint.data.activity = messages.slice(initial_length);
+        const name = call.function.name;
+        if (checkpoint?.task && task_tools.some((tool) => tool.function.name === name)) {
+          let task;
+          let content = "Recorded.";
+          try {
+            task = task_action(name, JSON.parse(call.function.arguments).text, checkpoint.task);
+          } catch (error) {
+            content = `Error: ${error.message}`;
+          }
+          messages.push({ role: "tool", tool_call_id: call.id, content });
+          checkpoint.data.activity.push(messages.at(-1));
+          if (!task) {
+            checkpoint.save();
+            continue;
+          }
+          if (task.outcome)
+            return {
+              choices: [{ message: { role: "assistant", content: task.outcome } }],
+              task_status: task.status,
+            };
+          this.progress({ state: "task", task });
+          if (task.question) {
+            await checkpoint.wait_for_answer(this.signal);
+            messages.push(checkpoint.data.activity.at(-1));
+          }
+          continue;
+        }
         const output = await this.call(call.function, allowed);
         const content = worker_model ? truncate(output, 4000) : output;
         this.results.push(content);

@@ -1,3 +1,4 @@
+import { task_limits } from "../desktop/task_limits.js";
 import { apply_progress } from "../desktop/gateway_progress.js";
 import { create_build_run } from "./build_run.js";
 import { create_file_picker } from "./file_picker.js";
@@ -33,6 +34,7 @@ async function play_ready_chime() {
 
 export function mount_hush() {
   const api = window.hush;
+  let limits = task_limits(JSON.parse(localStorage.getItem("hush.taskLimits") || "{}"));
   const initial = {};
   const widgets = create_widgets(draw, initial);
   const {
@@ -136,10 +138,27 @@ export function mount_hush() {
     if (viewing?.id === id) transcript?.update(update);
   }
 
+  function tray_status(completed = false, event) {
+    const waiting = Array.from(runs.values()).some(
+      (run) => run.entry.turns.at(-1).task?.status === "waiting_for_user"
+    );
+    api.sessionStatus(
+      waiting ? "waiting" : runs.size ? "running" : completed ? "ready" : "idle",
+      event
+    );
+  }
+
   api?.onActivity(({ id, ...event }) => {
     const run = runs.get(id);
     if (!run) return;
     apply_progress(run.entry.turns.at(-1), event);
+    if (event.state === "task" || event.state === "snapshot") {
+      const state = run.entry.turns.at(-1).task?.status;
+      tray_status(
+        false,
+        event.state === "task" && state === "waiting_for_user" ? "waiting" : undefined
+      );
+    }
     publish_turn(run.entry);
     redraw();
   });
@@ -202,7 +221,7 @@ export function mount_hush() {
         }
         if (pending.length) {
           update_rows();
-          api.sessionStatus("running");
+          tray_status();
           redraw();
         }
         await refresh_models();
@@ -244,6 +263,12 @@ export function mount_hush() {
     page = 0;
     notice = "";
     if (status !== "failed") error = "";
+    if (next === "limits") {
+      for (const [key, value] of Object.entries(limits)) {
+        initial["limit_" + key] = String(value);
+        set_value("limit_" + key, String(value));
+      }
+    }
     if (next === "projects") project_scroll.offset = 0;
     else if (next === "models") {
       if (!models_updated && status === "ready" && connected_account("openai"))
@@ -623,7 +648,7 @@ export function mount_hush() {
     Object.assign(turn, {
       running: false,
       reply,
-      turn_usage: result?.turn_usage,
+      turn_usage: result?.turn_usage ?? turn.turn_usage,
       completed_at: Date.now(),
       summary: result?.summary,
       summary_error: result?.summary_error,
@@ -646,7 +671,13 @@ export function mount_hush() {
     } catch {
       notice = "History could not be saved on this device.";
     }
-    if (entry.turns.length === 1)
+    if (
+      entry.turns.length === 1 &&
+      turn.task?.status !== "blocked" &&
+      !turn.task?.limits?.usd &&
+      !turn.task?.limits?.tokens &&
+      !(turn.turn_usage?.requests >= turn.task?.limits?.requests)
+    )
       name_session(key, entry.id, turn.text, entry.model).catch((error) =>
         console.warn("Could not name session:", error)
       );
@@ -743,10 +774,12 @@ export function mount_hush() {
     const messages = [];
     if (system) messages.push({ role: "system", content: system });
     for (const turn of previous?.turns ?? []) {
-      messages.push(
-        { role: "user", content: turn.text },
-        { role: "assistant", content: turn.reply }
-      );
+      messages.push({ role: "user", content: turn.text });
+      for (const step of turn.steps ?? []) {
+        if (step.state === "question") messages.push({ role: "assistant", content: step.label });
+        if (step.state === "answer") messages.push({ role: "user", content: step.label });
+      }
+      messages.push({ role: "assistant", content: turn.reply });
     }
     messages.push({ role: "user", content });
     const steps = [];
@@ -771,7 +804,7 @@ export function mount_hush() {
     session_scroll.offset = 0;
     clear_session();
     const revision = composer_revision;
-    api.sessionStatus("running");
+    tray_status();
     error = notice = "";
     if (!action) {
       set_value("prompt", "");
@@ -781,6 +814,7 @@ export function mount_hush() {
     const request = {
       entry,
       transient: task.transient,
+      limits: project ? limits : undefined,
       started: task.started,
       run_id: entry.id,
       model: entry.model,
@@ -824,7 +858,10 @@ export function mount_hush() {
         return;
       }
       if (result.stopped) throw new DOMException("Stopped by you.", "AbortError");
-      if (result.interruption) throw new Error(result.interruption);
+      if (result.interruption) {
+        turn.turn_usage = result.turn_usage;
+        throw new Error(result.interruption);
+      }
       const reply = result.choices[0].message.content;
       if (typeof reply !== "string") throw new Error("No text returned by the model.");
       save_turn(task, reply, result);
@@ -835,10 +872,22 @@ export function mount_hush() {
         ""
       );
       const stopped = reason.name === "AbortError";
+      if (turn.task) {
+        turn.task.status = stopped ? "cancelled" : "failed";
+        if (turn.task.question) steps.push({ state: "question", label: turn.task.question });
+        delete turn.task.question;
+        delete turn.task.question_id;
+      }
       const last_action = steps.findLast(
-        (step) => step.state !== "status" && step.state !== "response"
+        (step) => !["status", "response", "question", "answer"].includes(step.state)
       );
-      if (last_action || !request || turn.reply) {
+      if (
+        last_action ||
+        !request ||
+        turn.reply ||
+        steps.some((step) => step.state === "question") ||
+        turn.task?.milestones
+      ) {
         if (steps.at(-1)?.state === "running") steps.at(-1).state = "interrupted";
         const warning = `${message.replace(/\.$/, "")}. Changes may remain.`;
         const reply = last_action
@@ -876,10 +925,16 @@ export function mount_hush() {
       if (submitted_attachments !== attachments) close_attachments(submitted_attachments);
       runs.delete(entry.id);
       update_rows();
-      api.sessionStatus(runs.size ? "running" : completed ? "ready" : "idle");
+      const outcome = turn.task?.status;
+      tray_status(
+        completed || outcome === "failed",
+        outcome === "completed" || outcome === "blocked" || outcome === "failed"
+          ? outcome
+          : undefined
+      );
       redraw();
     }
-    if (completed) {
+    if (completed && turn.task?.status !== "blocked") {
       play_ready_chime().catch((error) => console.warn("Could not play session chime:", error));
     }
     if (steps.length && workspace.path === project) {
@@ -989,7 +1044,22 @@ export function mount_hush() {
         if (runs.has(entry.id)) {
           button("View activity", 12, start, w - 30, visible, () => resume(entry), "#203933");
           label(title, 25, y + 18, 14, mint, 500, w - 145);
-          label("Working…", w - 111, y + 18, 12, mint, 500, 79, false, "right");
+          const state = entry.turns.at(-1).task?.status;
+          label(
+            state === "waiting_for_user"
+              ? "Needs input"
+              : state === "verifying"
+                ? "Verifying…"
+                : "Working…",
+            w - 130,
+            y + 18,
+            12,
+            mint,
+            500,
+            98,
+            false,
+            "right"
+          );
           return;
         }
         const selected = entry === session;
@@ -1007,7 +1077,11 @@ export function mount_hush() {
         }
         label(title, 25, y + 18, 14, selected ? mint : white, 500, actions_x - 115);
         label(
-          count === 1 ? "1 turn" : `${count} turns`,
+          entry.turns.at(-1).task?.status === "blocked"
+            ? "Blocked"
+            : count === 1
+              ? "1 turn"
+              : `${count} turns`,
           actions_x - 82,
           y + 18,
           12,
@@ -1547,6 +1621,17 @@ export function mount_hush() {
     button("Send", w - 46, h - 45, 34, 34, run, mint, null, 9);
     icon("enter", w - 29, h - 28, 15, ink, 2.3);
   }
+  function answer_task() {
+    const question_id = viewing?.turns.at(-1).task?.question_id;
+    if (!question_id) return;
+    const text = controls[question_id]?.value.trim();
+    if (!text) return focus(question_id);
+    error = "";
+    api
+      .answerTask({ id: viewing.id, question_id, text })
+      .then(() => set_value(question_id, ""))
+      .catch(report);
+  }
   function draw_session(w, h) {
     const entry = viewing;
     const task = runs.get(entry.id);
@@ -1574,6 +1659,14 @@ export function mount_hush() {
     transcript.element.classList.toggle("has-error", Boolean(error));
     if (error) label(error, 20, bottom - 20, 13, "#ffada6", 500, w - 40);
     box(14, bottom, w - 28, 1, line, null, 0);
+    const question_id = entry.turns.at(-1).task?.question_id;
+    if (task && question_id) {
+      button("Stop", 12, h - 45, 56, 34, () => api.stop(entry.id).catch(report), surface, line, 9);
+      label("Stop", 12, h - 28, 13, white, 550, 56, false, "center");
+      field(question_id, "Your answer…", 76, h - 45, w - 180, 34, 14, "text");
+      primary(w, h, "Send", answer_task);
+      return;
+    }
     if (task) {
       const elapsed = Math.floor((Date.now() - task.started) / 1000);
       icon("spinner", 28, h - 28, 16, mint, 2.5);
@@ -1587,7 +1680,12 @@ export function mount_hush() {
         55,
         true
       );
-      label(display_model(entry.model), 105, h - 28, 13, muted, 450, w - 220);
+      const { turn_usage, task: progress } = entry.turns.at(-1);
+      const request_count =
+        progress?.limits && turn_usage
+          ? `${turn_usage.requests}/${progress.limits.requests} requests · `
+          : "";
+      label(request_count + display_model(entry.model), 105, h - 28, 13, muted, 450, w - 220);
       primary(w, h, "Stop", () => api.stop(entry.id).catch(report), "stop");
       redraw();
       return;
@@ -1599,7 +1697,75 @@ export function mount_hush() {
     button("Follow up", w - 119, h - 45, 105, 34, () => resume(entry, ""), mint, null, 9);
     label("Follow up", w - 119, h - 28, 13, ink, 650, 105, false, "center");
   }
+  function draw_limits(w, h) {
+    menu_header(w, "Task budgets", "settings");
+    label(
+      "Applies to new project tasks, including research and retries.",
+      20,
+      82,
+      14,
+      white,
+      500,
+      w - 40
+    );
+    const fields = [
+      ["requests", "Model requests (1–500)"],
+      ["tokens", "Total tokens"],
+      ["usd", "Estimated API cost (USD)"],
+    ];
+    for (const [index, [key, title]] of fields.entries()) {
+      const y = 112 + index * 54;
+      label(title, 20, y + 18, 14, white, 500, w - 200);
+      field("limit_" + key, "0", w - 166, y, 146, 36, 14, "text");
+    }
+    label(
+      "0 disables token or cost limits. Checked between requests;",
+      20,
+      296,
+      13,
+      muted,
+      450,
+      w - 40
+    );
+    label(
+      "one request can exceed a limit. Missing usage or pricing",
+      20,
+      318,
+      13,
+      muted,
+      450,
+      w - 40
+    );
+    label(
+      "stops metered tasks. Estimates are not subscription quotas.",
+      20,
+      340,
+      13,
+      muted,
+      450,
+      w - 40
+    );
+    primary(w, h, "Save", () => {
+      try {
+        const next = task_limits(
+          Object.fromEntries(fields.map(([key]) => [key, Number(controls["limit_" + key].value)]))
+        );
+        localStorage.setItem("hush.taskLimits", JSON.stringify(next));
+        limits = next;
+        open("settings");
+      } catch (reason) {
+        report(reason);
+      }
+    });
+  }
   const settings = [
+    [
+      "limits",
+      "Task budgets",
+      "Requests, tokens and estimated cost per project task",
+      "chart",
+      mint,
+    ],
     ["models", "Models", "Choose a model or connect a provider", "layers", mint],
     [
       "spend",
@@ -2060,6 +2226,7 @@ export function mount_hush() {
       return;
     }
     if (spend) return draw_spend(w, h);
+    if (menu === "limits") return draw_limits(w, h);
     if (menu === "settings") return draw_settings(w, h);
     if (menu === "session") return draw_session(w, h);
     if (menu === "branches") return draw_branches(w, h);
@@ -2246,7 +2413,10 @@ export function mount_hush() {
       else if (!event.repeat) api?.hidePanel();
     }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      if (menu === "details") {
+      if (menu === "session" && controls[viewing?.turns.at(-1).task?.question_id]?.is_focused) {
+        event.preventDefault();
+        answer_task();
+      } else if (menu === "details") {
         event.preventDefault();
         run(selected_action);
       } else if (menu === "connect") save_provider();

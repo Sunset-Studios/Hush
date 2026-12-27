@@ -1,3 +1,4 @@
+import { task_limits } from "./task_limits.js";
 import { apply_progress } from "./gateway_progress.js";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -86,9 +87,32 @@ class SessionCheckpoint {
     }
   }
 
+  get task() {
+    return this.data.entry.turns.at(-1).task;
+  }
+
+  async wait_for_answer(signal) {
+    signal.throwIfAborted();
+    const pending = Promise.withResolvers();
+    const abort = () => pending.reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    this.resolve_answer = pending.resolve;
+    try {
+      await pending.promise;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      this.resolve_answer = null;
+    }
+  }
+
   progress(event) {
     apply_progress(this.data.entry.turns.at(-1), event);
-    if (event.state === "reply" || event.state === "running") this.save();
+    if (
+      (event.state === "task" && !this.data.completed) ||
+      event.state === "reply" ||
+      event.state === "running"
+    )
+      this.save();
   }
 }
 
@@ -131,6 +155,38 @@ export class GatewaySessions {
     this.records.delete(id);
   }
 
+  answer(sender, { id, question_id, text }) {
+    const record = this.records.get(id);
+    if (
+      !record ||
+      record.owner !== sender ||
+      !record.resolve_answer ||
+      !question_id ||
+      record.task?.question_id !== question_id
+    )
+      throw new Error("This question is no longer pending.");
+    if (typeof text !== "string" || !text.trim() || text.length > 12000)
+      throw new Error("Enter a reply up to 12000 characters.");
+    const { question, ...task } = record.task;
+    delete task.question_id;
+    task.status = "working";
+    const answer = text.trim();
+    const event = { state: "task", task, question, answer };
+    const turn = record.data.entry.turns.at(-1);
+    const previous = turn.task;
+    record.data.activity.push({ role: "user", content: answer });
+    try {
+      record.progress(event);
+    } catch (error) {
+      record.data.activity.pop();
+      turn.task = previous;
+      turn.steps.splice(-2);
+      throw error;
+    }
+    record.notify(event);
+    record.resolve_answer();
+  }
+
   stop(sender, id) {
     const checkpoint = this.records.get(id);
     if (checkpoint?.owner !== sender) return;
@@ -150,6 +206,11 @@ export class GatewaySessions {
       if (checkpoint) throw new Error("Session is already pending.");
       const { entry, started, ...request } = input;
       if (action === "chat") delete request.project;
+      if (request.project) {
+        request.limits = task_limits(request.limits);
+        const turn = entry.turns.at(-1);
+        turn.task = { objective: turn.text, status: "working", limits: request.limits };
+      }
       checkpoint = new SessionCheckpoint(this.directory, {
         request,
         entry,
@@ -161,6 +222,7 @@ export class GatewaySessions {
     }
     checkpoint.attach(sender);
     const attachment = checkpoint.detach;
+    if (!restoring && checkpoint.task) checkpoint.notify({ state: "task", task: checkpoint.task });
     if (restoring) {
       checkpoint.notify({ state: "snapshot", turn: checkpoint.data.entry.turns.at(-1) });
     }
@@ -247,7 +309,16 @@ export class GatewaySessions {
         }
         return { paused: `Gateway stopped: ${gateway.error}` };
       }
-      checkpoint.data.completed = { interruption: error.message };
+      checkpoint.data.completed = {
+        interruption: error.message,
+        turn_usage: checkpoint.data.turn_usage,
+      };
+    }
+    if (checkpoint.task) {
+      const status = checkpoint.data.completed.interruption
+        ? "failed"
+        : (checkpoint.data.task_status ?? "completed");
+      this.progress(checkpoint, { state: "task", task: { ...checkpoint.task, status } });
     }
     checkpoint.save();
     return checkpoint.data.completed;

@@ -90,6 +90,7 @@ export function render_turn_usage(usage) {
     <div class="usage-totals">
       <span>Input <b>${format(input)}</b></span>
       <span>Output <b>${format(output)}</b></span>
+      ${Number.isFinite(usage.estimated_usd) ? `<span>API estimate <b>$${usage.estimated_usd.toFixed(5)}</b></span>` : ""}
     </div>
     <div class="usage-cache">${cache}</div>
     ${usage.context ? `<div class="usage-note">Last main input ~${format(count(usage.context.estimate))} / ${format(count(usage.context.budget))} tokens${Number.isFinite(usage.context.actual) ? ` (${format(count(usage.context.actual))} reported)` : ""} · ${format(count(usage.compactions))} compacted requests</div>` : ""}

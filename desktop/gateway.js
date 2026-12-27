@@ -16,6 +16,7 @@ import { discover_models } from "./gateway_providers.js";
 import { price_usage, research_model, subscription_usage } from "./gateway_usage.js";
 import { build_project } from "./gateway_build.js";
 import { bound_context, cache_messages, context_limits, record_usage } from "./gateway_context.js";
+import { TaskBudget, TaskBudgetError } from "./gateway_tasks.js";
 import { Agent } from "./gateway_agent.js";
 
 const run = promisify(execFile);
@@ -673,6 +674,10 @@ export class Gateway {
             summary: 0,
           };
           if (checkpoint) checkpoint.data.turn_usage = stats;
+          let budget;
+          if (action === "agent") {
+            budget = new TaskBudget(input.limits, stats, () => checkpoint?.save());
+          }
           let summarizing = false;
           const complete = async (history, tools, worker, on_compact) => {
             const model = worker ?? input.model;
@@ -688,7 +693,22 @@ export class Gateway {
             }
             if (!summarizing && !worker) stats.context = context;
             const send = async (payload) => {
-              stats.requests++;
+              if (budget?.limits.usd && !budget.prices) {
+                try {
+                  budget.prices = await this.request(
+                    "/public/litellm_model_cost_map?catalog_only=true",
+                    undefined,
+                    this.router_key,
+                    5000,
+                    signal
+                  );
+                } catch (error) {
+                  signal.throwIfAborted();
+                  throw new TaskBudgetError(`Cannot load API pricing: ${error.message}`);
+                }
+              }
+              if (budget) budget.begin(model);
+              else stats.requests++;
               const response = await this.request(
                 "/v1/chat/completions",
                 {
@@ -703,7 +723,8 @@ export class Gateway {
                 signal,
                 "POST",
                 (label) => {
-                  stats.requests++;
+                  if (budget) budget.begin(model);
+                  else stats.requests++;
                   if (!building) on_event?.({ state: "status", label, started_at: Date.now() });
                 },
                 building
@@ -717,8 +738,11 @@ export class Gateway {
                         ...attempt,
                       })
               );
+              const { input: previous_input, output: previous_output } = stats;
               record_usage(stats, response.usage, messages, tools, summarizing);
               context.actual = response.usage?.prompt_tokens ?? response.usage?.input_tokens;
+              budget?.finish(model, previous_input, previous_output);
+              if (checkpoint?.task) on_event?.({ state: "usage", usage: { ...stats } });
               return response;
             };
             const cached = summarizing ? messages : cache_messages(model, messages);
@@ -746,12 +770,29 @@ export class Gateway {
               ? () => this.research_route(input.model, signal)
               : null;
             const agent = new Agent(project, complete, on_event, signal, research);
-            result = await agent.run(input.messages, checkpoint);
+            try {
+              result = await agent.run(input.messages, checkpoint);
+            } catch (error) {
+              if (!(error instanceof TaskBudgetError)) throw error;
+              result = {
+                task_status: "blocked",
+                choices: [
+                  {
+                    message: {
+                      content: `${error.message} Work stopped; check the transcript for any partial changes.`,
+                    },
+                  },
+                ],
+              };
+            }
+            if (checkpoint) checkpoint.data.task_status = result.task_status;
           } else {
             const agent = new Agent(null, complete, on_event, signal);
             result = await agent.chat(input.messages, checkpoint);
           }
           const reply = result?.choices?.[0]?.message?.content;
+          if ((result.task_status ?? checkpoint?.data.task_status) === "blocked")
+            return { ...result, turn_usage: stats };
           if (input.summary && typeof reply === "string") {
             on_event?.({ state: "reply", label: reply });
             try {

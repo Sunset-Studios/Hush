@@ -1,4 +1,4 @@
-import { app, dialog, Menu, nativeImage, nativeTheme, screen, Tray } from "electron";
+import { app, dialog, Menu, Notification, nativeImage, nativeTheme, screen, Tray } from "electron";
 import path from "node:path";
 import { create_app_window } from "./window.js";
 
@@ -60,9 +60,21 @@ async function open_panel(state, hidden = false) {
     panel.on("blur", state.acknowledge);
     panel.webContents.on("did-start-loading", () => state.set_status("idle"));
     panel.webContents.on("render-process-gone", () => state.set_status("idle"));
-    panel.webContents.ipc.on("hush:session-status", (event, status) => {
+    panel.webContents.ipc.on("hush:session-status", (event, status, outcome) => {
       if (event.senderFrame !== panel.webContents.mainFrame) return;
-      if (status === "running" || status === "ready" || status === "idle") state.set_status(status);
+      if (!["running", "ready", "idle", "waiting"].includes(status)) return;
+      state.set_status(status);
+      if (panel.isFocused() || !Notification.isSupported()) return;
+      const labels = {
+        waiting: "A task needs your input",
+        blocked: "A task is blocked",
+        completed: "Task completed",
+        failed: "A task failed",
+      };
+      if (!Object.hasOwn(labels, outcome)) return;
+      const notification = new Notification({ title: "Hush", body: labels[outcome], silent: true });
+      notification.on("click", () => request_open_panel(state));
+      notification.show();
     });
     panel.on("blur", () => panel.hide());
     panel.webContents.ipc.on("hush:hide-panel", () => panel.hide());
@@ -135,7 +147,7 @@ export function start_tray(app_url, config, recover = false) {
     if (tray.isDestroyed()) return;
     const suffix =
       mac && status !== "idle" ? (nativeTheme.shouldUseDarkColors ? "Dark" : "Light") : "";
-    tray.setImage(icons[status + suffix]);
+    tray.setImage(icons[(status === "waiting" ? "ready" : status) + suffix]);
   }
 
   if (mac) nativeTheme.on("updated", update_icon);
@@ -144,7 +156,13 @@ export function start_tray(app_url, config, recover = false) {
     if (tray.isDestroyed() || status === next) return;
     status = next;
     update_icon();
-    tray.setToolTip(next === "idle" ? name : `${name}: Session ${next}`);
+    tray.setToolTip(
+      next === "waiting"
+        ? `${name}: Needs input`
+        : next === "idle"
+          ? name
+          : `${name}: Session ${next}`
+    );
   }
 
   function acknowledge() {

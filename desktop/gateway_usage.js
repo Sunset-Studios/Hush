@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 // Subscription entries have zero rates. Only use a matching OpenAI API model.
-function api_rate(model, prices) {
+export function api_rate(model, prices) {
   const subscription = model.startsWith("chatgpt/");
   const id = subscription ? `openai/${model.slice(8)}` : model;
   const bare = id.slice(id.indexOf("/") + 1);
