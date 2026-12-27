@@ -304,3 +304,13 @@ test("custom kernels resize typed scratch storage and check field accesses", asy
   assert.match(asm, /str x0, \[x4, #8\]/);
   if (native) assert.match(result.choices[0].message.content, /\[7, 0, 0\]$/);
 });
+
+test("an array project name alone does not request scratch records", async (t) => {
+  const { gateway, project, run } = await setup(t);
+  await writeFile(path.join(project, "Math.md"), "The program is called records. Scan an array.");
+  gateway.request = async (_, body) => {
+    assert.doesNotMatch(body.messages[0].content, /scratch/);
+    return reply(body.messages[0].content.includes("manifest") ? manifest : valid);
+  };
+  await run();
+});

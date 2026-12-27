@@ -140,7 +140,18 @@ impl Compiler {
             && !index_project
             && docs.values().any(|doc| {
                 let text = doc.to_ascii_lowercase();
-                text.contains("record") || text.contains("structure")
+                (text.contains("record") || text.contains("structure"))
+                    && [
+                        "field",
+                        "temporary",
+                        "scratch",
+                        "resize",
+                        "allocate",
+                        "table",
+                        "grow",
+                    ]
+                    .iter()
+                    .any(|hint| text.contains(hint))
             })
         {
             prompt += r#"
