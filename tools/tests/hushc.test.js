@@ -110,3 +110,52 @@ test(
     assert.equal(responses.length, 0);
   }
 );
+
+test("custom kernels reject unsafe indexes and call a declared scalar", async (t) => {
+  const { gateway, input, run, project } = await setup(t);
+  await writeFile(
+    path.join(project, "Mirror.md"),
+    "Transform a two-element array by placing its maximum in the first slot."
+  );
+  const native = process.platform === "darwin" && process.arch === "arm64";
+  input.messages[0].content = native ? "/hushc run front [3,9]" : "/hushc emit";
+  const responses = [
+    {
+      ...manifest,
+      arrays: [
+        {
+          id: "front",
+          mode: "custom",
+          description: "Copy the maximum to the first element",
+          helper: "maximum",
+          source: "Mirror.md",
+          tests: [
+            [
+              [2, 5],
+              [5, 5],
+            ],
+          ],
+        },
+      ],
+    },
+    valid,
+    { instructions: ["store x0, x2", "ret"] },
+    {
+      instructions: [
+        "load x0, x9",
+        "mov x10, #1",
+        "load x1, x10",
+        "call maximum",
+        "store x0, x9",
+        "ret",
+      ],
+    },
+  ];
+  gateway.request = async (_, body) => {
+    if (responses.length === 1) assert.match(body.messages[1].content, /invalid array instruction/);
+    return reply(responses.shift());
+  };
+  const result = await run();
+  assert.equal(responses.length, 0);
+  if (native) assert.match(result.choices[0].message.content, /\[9, 9\]$/);
+});

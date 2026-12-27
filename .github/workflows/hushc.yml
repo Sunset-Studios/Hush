@@ -30,6 +30,9 @@ jobs:
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
       - name: Install the gateway database
+        env:
+          npm_config_cache: ${{ runner.temp }}/hushc-npm
+          npm_config_maxsockets: 4
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm rebuild @embedded-postgres/darwin-arm64

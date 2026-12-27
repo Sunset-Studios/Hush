@@ -1,120 +1,132 @@
 # hushc
 
-Phase 1 compiles a directory of Markdown into one native Apple Silicon CLI.
-Each operation accepts two signed 64-bit integers and returns one integer or
-an error. Generated functions are independent leaves. The Rust runtime handles
-dispatch, parsing, output and exit codes. The executable runs without Hush.
+Turn Markdown into a command-line program for an Apple Silicon Mac. Once
+built, the program runs on its own without Hush, a model, or a network.
 
-## First run
+**Start here** if you want to [try it offline](#1-try-it-offline) or
+[compile your own prose with Hush](#2-compile-prose-with-hush).
 
-Use an Apple Silicon terminal with Rust 1.89 or newer and Apple Command Line
-Tools (`xcode-select --install` if missing). Run from the Hush checkout.
+## 1. Try it offline
+
+Use an ARM64 Mac with Rust 1.89+ and Apple's Command Line Tools. If
+`xcrun --find clang` fails, run `xcode-select --install` first.
+
+Run these commands from the **Hush repository root** on the
+`experimental/hushc-phase1` branch.
 
 ```sh
-xcrun --find clang
-cargo test --locked --manifest-path compiler/Cargo.toml
-cargo install --locked --path compiler
-hushc build compiler/examples/calculator
-compiler/examples/calculator/build/calculator multiply 12 8
-hushc run compiler/examples/calculator -- divide -9 2
-hushc inspect compiler/examples/calculator
+cargo install --locked --path compiler --force
+hushc build compiler/examples/totals
+compiler/examples/totals/build/totals sum '[4,-2,7]'
 ```
 
-Expect 96 and -4. Errors go to stderr with exit code 1. The offline CLI
-recognizes the exact headings, invariant phrases and examples shown in
-[the calculator](examples/calculator/Arithmetic.md). It has built-in assembly
-templates for add, subtract, multiply, divide and modulus. Add this section
-to Arithmetic.md and build again to see reuse.
+You should see **`[4, 2, 9]`**. Each value is the sum so far. Quote the
+array in your terminal so the shell passes it as one argument.
 
-```md
-## modulus
+The [totals example](examples/totals/Program.md) also defines `pairs`.
+Try the same input with both operations to see how they differ.
 
-- 10 3 -> 1
-- 10 0 -> division_by_zero
+| Operation | What happens at the third value | Result |
+| --- | --- | --- |
+| `sum` | Add the running total 2 to 7 | `[4, 2, 9]` |
+| `pairs` | Add the original neighbor −2 to 7 | `[4, 2, 5]` |
+
+The offline compiler reads a small set of exact Markdown headings. It
+supports `add`, `subtract`, `multiply`, `divide` and `modulus`, plus
+`## name = scan helper` and `## name = adjacent helper`. For natural
+language, use the Hush panel.
+
+## 2. Compile prose with Hush
+
+1. Install hushc with the Cargo command above. [Start Hush and connect a model](../README.md#run-hush).
+2. In **Add project**, select just [compiler/examples/records](examples/records/).
+   Hush sends eligible Markdown, previous specifications and relevant
+   diagnostics to your chosen provider. Model calls may cost money.
+3. Send `/hushc build` as a project task. Wait for **Verified**.
+4. Send `/hushc run lows [7, 4, 6, -2, 8]` without shell quotes.
+
+The expected result is **`[7, 4, 4, -2, -2]`**. The 6 leaves the running
+low at 4. Once −2 appears, later values must be smaller to change it.
+
+The entire source consists of [Compare.md](examples/records/Compare.md),
+which defines the two-number minimum, and [Readings.md](examples/records/Readings.md),
+which describes the running low. Hush asks a model to identify the operations,
+choose the loop and generate the helper's ARM64 instructions. Rust emits
+the scan loop, checked memory accesses and calls to that helper.
+
+Run the finished program directly from the repository root.
+
+```sh
+compiler/examples/records/build/records lows '[9,3,8,1]'
+# [9, 3, 3, 1]
 ```
 
-## Use your Hush model
+### Write your own example
 
-Run this branch of Hush. The desktop gateway launches `~/.cargo/bin/hushc`
-or the absolute path in `HUSHC_BIN`. Create a separate project folder with
-these two files and select that folder in Hush.
+Copy the two Markdown files into an empty folder. Change the program and
+operation names, explain what should happen, and give concrete examples.
+Use one array operation per document. Put the input and expected output on
+one line, for example `[3, 1, 5] becomes [3, 1, 1]`. The compiler uses
+these written pairs in preference to model-suggested array tests.
 
-**Application.md**
+Select that folder in Hush and send `/hushc build`. Check the inferred
+operations and tests in `.hush/manifest.json` before relying on the result.
 
-> Build a CLI called bounds. Its maximum operation prints the larger
-> of two signed integers. If both are equal return that value.
+## Commands
 
-**Examples.md**
-
-> maximum -10 -3 gives -3. maximum 7 7 gives 7. maximum 12 2 gives 12.
-
-Send `/hushc build` as the entire project task, then `/hushc run maximum -10 -3`.
-Use a normal Hush task to edit the specs between builds. The compiler reads
-up to 64 UTF-8 .md files totaling 64 KiB recursively, skipping symlinks,
-hidden names, build, target, dist and node_modules. Only use trusted project
-directories. The selected provider receives the documents, previous manifest
-and relevant diagnostics. Model usage can incur charges. Stop cancels the turn.
-
-| Command | Behavior |
+| In the Hush panel | What it does |
 | --- | --- |
-| `/hushc emit` | Analyze and emit assembly without assembling or executing. Works on Linux too. |
-| `/hushc build` | Assemble with xcrun clang, link with rustc, check each function and the final binary, then replace build/NAME. |
-| `/hushc test` | Perform the same checked build, including cached functions. |
-| `/hushc rebuild` | Bypass model and object caches, retaining regression tests. |
-| `/hushc run OP A B` | Build and execute the checked binary. |
+| `/hushc build` | Generate, assemble, link and test. Publish to `build/NAME` only after success. |
+| `/hushc run minimum 9 -3` | Build and run a scalar operation. |
+| `/hushc run lows []` | Build and run an array operation on empty input. |
+| `/hushc test` | Repeat the checked build, including tests for cached code. |
+| `/hushc rebuild` | Regenerate with the current model and retain prior examples. |
+| `/hushc emit` | Write assembly without compiling or running it. Also works on Linux. |
 
-Inspect .hush/manifest.json, .hush/history, .hush/*.s and .hush/cases in
-the project. Emit only checks instruction grammar. Some operand combinations
-can still be rejected by Clang. Unchanged inputs reuse the manifest and
-function contracts. Changing models alone does not invalidate them.
-Object files are cached by assembly and toolchain in ~/.hushc-objects.
-Keep .hush and build out of version control. To intentionally discard prior
-examples, back up .hush and move it outside the project before rebuilding.
+In a terminal, use `hushc inspect PROJECT` to view the latest manifest.
+For offline projects, use `hushc run PROJECT -- OP ARGUMENTS` to rebuild
+and run. For free-form projects, use Hush to rebuild or invoke the executable
+directly.
 
-## Correctness limits
+## Limits and troubleshooting
 
-The gateway requests JSON without tools. Rust checks the manifest, merges
-previous examples by operation id, and freezes them during up to three
-repairs. Rejected candidates leave the previous executable in place.
-The five reserved arithmetic names also run 10,000 deterministic differential
-cases each against Rust checked operations. Other operations rely on model
-interpretation of examples and invariants. Inspect the manifest for omissions,
-changed ids and unsupported assumptions. These checks are not formal proofs.
+- **Inputs** are two signed 64-bit integers or one array of 0–16,384 such
+  integers. An array operation mutates its own input and preserves its length.
+  It can call one declared scalar helper repeatedly. Recursive calls, raw
+  pointers and arbitrary external calls are unsupported.
+- **Loops** include inclusive prefix scans and adjacent pairs. Both preserve
+  the first element. Custom loops can use checked `len`, `load`, `store`
+  and `call` instructions. Each function has a 256-line limit and a budget
+  of 65,534 executed branches. Verification runs in a subprocess with a
+  five-second timeout. Use trusted projects, as this provides no OS sandbox.
+- **Compiler missing** means Hush could not launch `~/.cargo/bin/hushc`.
+  Reinstall it or set `HUSHC_BIN` to an absolute path before starting Hush.
+- **Unexpected files** can affect the result. Start with a dedicated folder
+  of up to 64 UTF-8 Markdown files totaling 64 KiB. Hidden paths, symlinks,
+  build, target, dist and node_modules are skipped.
+- **Failed build** leaves the last executable in place. Check the task
+  transcript for the failing input. Look in `.hush/` for the last published
+  manifest, assembly, examples and history. Existing examples are retained by
+  operation name. If behavior intentionally changes, back up and move
+  `.hush` outside the project to reset expectations. Keep `.hush/` and
+  `build/` out of version control.
+- **Switching models** does not clear cached work. Use `/hushc rebuild`.
+  Compiled objects are cached by assembly and toolchain in `~/.hushc-objects`.
 
-The emitter permits up to 256 lines per operation, local branches, no memory
-access or calls, and 65,534 executed branches. x0 and x1 hold inputs and
-return the value and status. x9–x15 are scratch registers. Status 1 means
-division by zero, 2 overflow and 3 branch exhaustion. Verification runs in
-a subprocess with a five-second timeout. This is not an OS sandbox.
+## Developer tests
 
-## Development checks
+From the repository root, run the Rust and Hush gateway tests.
 
 ```sh
+cargo test --locked --manifest-path compiler/Cargo.toml
 cargo build --locked --manifest-path compiler/Cargo.toml
 HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
 ```
 
-The gateway tests use scripted model completions and the real compiler.
-Native checks additionally require an ARM64 Mac.
-
-## Live Apple Silicon test
-
-On an ARM64 Mac with Hush dependencies installed, run from the repository root.
-
-```sh
-cargo build --locked --manifest-path compiler/Cargo.toml
-bash tools/tests/hushc_live.sh
-```
-
-The test downloads a pinned llama.cpp build and roughly 2 GB of Qwen2.5-Coder
-3B weights, checks both SHA-256 digests and starts a local server on port 18085.
-It runs the Hush gateway against the local endpoint directly and then through
-an isolated LiteLLM installation. Each run copies the two
-[bounds specifications](examples/bounds/) into a fresh project and sends
-`/hushc build`. It checks the resulting Mach-O executable against 49 separate
-input pairs. It does not use an account or a saved provider. The test removes
-the temporary project, server and weights when done.
-
-The emitter owns the status register on return. `ret` returns a successful
-result from x0. `ret_zero_divisor` and `ret_overflow` clear x0 and return the
-corresponding error status. These return forms are expanded before assembly.
+For the **real model test**, install the Hush dependencies on an ARM64 Mac,
+then run `bash tools/tests/hushc_live.sh`. This downloads checksum-pinned
+llama.cpp and Qwen2.5-Coder 3B weights (about 2 GB), starts a local server on
+port 18085 and runs fresh projects through Hush directly and through LiteLLM.
+It checks the executable architecture, 49 scalar input pairs, 72 arrays and
+a cached Hush run. It uses no saved account and deletes the temporary projects
+and model after the test.
