@@ -1188,15 +1188,19 @@ test("a project decision survives restart, accepts only the current owner and re
   const projects = [{ folder: project }];
   const dir = path.join(project, "pending");
   const sessions = new GatewaySessions(gateway, dir);
-  const request = session_request({ ...input, limits: { requests: 3 } });
+  const request = session_request({ ...input, limits: { tokens: 100 } });
   const id = request.run_id;
   const responses = [
     calls(["update_plan", { text: "done: Review\nworking: Choose format" }]),
     calls(["ask_user", { text: "Which format?" }]),
   ];
-  gateway.request = async () => responses.shift();
+  gateway.request = async () => ({
+    ...responses.shift(),
+    usage: { prompt_tokens: 1, completion_tokens: 1 },
+  });
   const original = sessions.run(panel(), "agent", request, projects);
   const task = await wait_for_question(sessions, id);
+  assert.equal(task.limits.tokens, 100);
   assert.equal(task.objective, "Work here");
   assert.equal(task.status, "waiting_for_user");
   gateway.controller.abort();
@@ -1266,7 +1270,7 @@ test("research shares the primary token and API estimate limits using worker pri
   input.model = "openai/primary";
   gateway.research_route = async () => "openai/small";
   const rate = (input_cost_per_token) => ({ input_cost_per_token, output_cost_per_token: 1 });
-  for (const limits of [{ usd: 8 }, { tokens: 4 }, { requests: 2 }]) {
+  for (const limits of [{ usd: 8 }, { tokens: 4 }]) {
     input.limits = limits;
     const models = [];
     gateway.request = async (url, body) => {
@@ -1286,7 +1290,7 @@ test("research shares the primary token and API estimate limits using worker pri
   }
 });
 
-test("metered requests fail closed without usage or prices; retries and summaries respect the request cap", async (t) => {
+test("metered requests fail closed without usage or prices", async (t) => {
   const { gateway, input, run } = await setup(t);
   input.limits = { tokens: 100 };
   gateway.request = async () => calls(["list_directory", { path: "." }]);
@@ -1294,12 +1298,22 @@ test("metered requests fail closed without usage or prices; retries and summarie
   input.limits = { usd: 1 };
   gateway.request = async () => ({});
   assert.match((await run()).choices[0].message.content, /no API pricing/);
+});
+
+test("retries and summaries count requests without enforcing legacy caps", async (t) => {
+  const { gateway, input, run } = await setup(t);
   input.limits = { requests: 1 };
-  gateway.request = async (...args) => args[6]("retry");
-  assert.equal((await run()).turn_usage.requests, 1);
   input.summary = { text: "Work here" };
-  gateway.request = async () => structuredClone(detailed);
+  let attempts = 0;
+  gateway.request = async (...args) => {
+    if (++attempts === 1) {
+      args[6]("retry");
+      return structuredClone(detailed);
+    }
+    return done;
+  };
   const result = await run();
   assert.equal(result.choices[0].message.content, long_reply);
-  assert.match(result.summary_error, /request limit/);
+  assert.equal(result.turn_usage.requests, 3);
+  assert.equal(result.summary_error, undefined);
 });
