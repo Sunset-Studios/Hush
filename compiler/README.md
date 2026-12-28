@@ -77,6 +77,42 @@ To run the live Apple Silicon checks below with the brief frontend, set
 `export HUSHC_BRIEFS=1` first. Use `HUSHC_SCENE=energy` for the standalone
 test. Without that flag, the scene tests use their original Project.md files.
 
+## Generate a grid from scratch
+
+Open [Moon](briefs/moon/Grid.md) in Hush by selecting `compiler/briefs/moon`.
+Send `/hushc build`. From that folder run
+
+```sh
+./build/program --out moon.raw '[64,64,50]'
+(printf 'P5\n128 128\n255\n'; cat moon.raw) > moon.pgm
+```
+
+Moon traces parallel rays at a sphere. Change its center and radius on the
+command line. Give each raw export a fresh name. The executable writes
+one byte per cell in row order. The shell command adds a PGM header.
+
+The experimental `Grid.md` frontend accepts a single document. Describe the
+scalar calculation and the ordered numeric inputs first. Put grid dimensions
+and conversion to a byte in the last paragraph before `## Examples`. Each
+example pairs an input array with the expected pixel count. Optional
+`## Probes` lines like `[64,64,50] at 8256 gives 255` check individual
+zero-based byte offsets during native builds.
+
+The model names the record and its ordered double fields, the cell function
+and its numerical dependency. hushc generates the input loader and traversal.
+The cell and value functions share a record pointer and integer coordinates. Further helpers infer parameters from their callers. All return a double.
+Calls to additional helpers trigger further generation up to five levels.
+The compiler rejects cycles. Inspect the plan, call graph, definitions and
+repair diagnostics in `.hush/hushc.lock`. Hush can retry a failed definition
+up to three times using compiler diagnostics or a failed example. A passing
+probe covers only that byte. Use independent tests for the full output.
+
+For live validation on Apple Silicon with the Hush dependencies installed,
+run `cargo build --locked --manifest-path compiler/Cargo.toml` from the
+repository root, then `HUSHC_SCENE=moon bash tools/tests/hushc_live.sh`.
+The test starts with Grid.md alone and checks six images against a separate
+ray equation solver. No rendering library or previous lock enters the build.
+
 ## Render your first image
 
 Use an Apple Silicon Mac with Rust 1.89 or newer and Xcode Command Line Tools.

@@ -427,3 +427,70 @@ test("component plans select only declared prose and keep data local", async (t)
   answers.push('{"query":"other","workers":1}');
   await assert.rejects(run, /unknown query option/);
 });
+
+const grid_plan = JSON.stringify({
+  width: 2,
+  height: 1,
+  record: "Params",
+  fields: ["base"],
+  cell: "sample",
+  value: "offset",
+});
+async function grid_fixture(t, answers) {
+  const { gateway, run, project, input } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(
+    path.join(project, "Grid.md"),
+    "Increment across a row.\n\nOutput two bytes.\n## Examples\n[7] gives [2]\n## Probes\n[7] at 1 gives 8\n"
+  );
+  const requests = [];
+  gateway.request = async (_, body) => {
+    requests.push(body.messages.at(-1).content);
+    assert.ok(answers.length);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  return { run, input, requests, project };
+}
+const sample = "double sample(Params *p,int x,int y){return offset(p,x,y);}";
+test("grid resolves deeper calls and repairs an invalid leaf", async (t) => {
+  const { requests, run, project } = await grid_fixture(t, [
+    grid_plan,
+    sample,
+    "double offset(Params *p,int x,int y){return origin(p,x,y)+x;}",
+    "double origin(Params *p,int x,int y){return p->bad;}",
+    "double origin(Params *p,int x,int y){return p->base;}",
+  ]);
+  await run();
+  assert.match(requests.at(-1), /unknown field bad/);
+  const graph = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+  assert.deepEqual(graph.edges.offset, ["origin"]);
+  assert.equal(graph.repairs.length, 1);
+  await run();
+  assert.equal(requests.length, 5);
+});
+test("grid rejects cycles and untrusted identifiers", async (t) => {
+  const { run } = await grid_fixture(t, [
+    grid_plan,
+    sample,
+    "double offset(Params *p,int x,int y){return sample(p,x,y);}",
+    grid_plan.replace("Params", "Bad;"),
+  ]);
+  await assert.rejects(run, /cycle/);
+  await assert.rejects(run, /invalid name/);
+});
+test(
+  "native byte probe repairs a wrong scalar before publication",
+  { skip: process.platform !== "darwin" || process.arch !== "arm64" },
+  async (t) => {
+    const { requests, input, run } = await grid_fixture(t, [
+      grid_plan,
+      sample,
+      "double offset(Params *p,int x,int y){return p->base;}",
+      "double offset(Params *p,int x,int y){return p->base+x;}",
+    ]);
+    input.messages[0].content = "/hushc build";
+    await run();
+    assert.match(requests.at(-1), /byte mismatch/);
+    assert.equal(requests.length, 4);
+  }
+);

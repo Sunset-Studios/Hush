@@ -1,5 +1,6 @@
 mod arm64;
 mod arrays;
+mod grid;
 mod native;
 mod pointers;
 mod project;
@@ -406,6 +407,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
         let docs = spec::documents(root)?;
+        if let Some(task) = docs.get("Grid.md") {
+            ensure!(docs.len() == 1, "use Grid.md alone");
+            return self.grid(root, task);
+        }
         let (program, lockfile) = if docs.contains_key("Brief.md") {
             let (program, bytes) = self.brief(root, &docs)?;
             (program, Some(bytes))
@@ -422,6 +427,16 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             (self.analyze(docs)?, None)
         };
+        self.publish(root, program, lockfile, "")
+    }
+
+    fn publish(
+        &self,
+        root: &Path,
+        program: Program,
+        lockfile: Option<Vec<u8>>,
+        checks: &str,
+    ) -> Result<PathBuf> {
         let output = directory(&root.join("build"))?;
         let stage = tempfile::tempdir_in(&output)?;
         let dir = stage.path();
@@ -480,6 +495,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 );
             }
         }
+        cases.push_str(checks);
         let path = output.join(&program.name);
         if self.native {
             self.event(format!(

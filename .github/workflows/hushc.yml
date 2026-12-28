@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [tidepool, lagoon, solstice]
+        scene: [moon, tidepool, lagoon, solstice]
     env:
       HUSHC_BRIEFS: "1"
       HUSHC_SCENE: ${{ matrix.scene }}
@@ -49,6 +49,9 @@ jobs:
         run: |
           mv compiler/examples/tidepool/hushc.lock "$RUNNER_TEMP/offline.lock"
           echo "HUSHC_EVIDENCE=$RUNNER_TEMP/tidepool-evidence" >> "$GITHUB_ENV"
+      - name: Capture fresh grid compilation
+        if: matrix.scene == 'moon'
+        run: echo "HUSHC_EVIDENCE=$RUNNER_TEMP/moon-evidence" >> "$GITHUB_ENV"
       - name: Compile prose with local Qwen through Hush and run native checks
         run: bash tools/tests/hushc_live.sh
       - uses: actions/upload-artifact@v4
@@ -60,7 +63,15 @@ jobs:
       - name: Restore the offline example after live verification
         if: matrix.scene == 'tidepool'
         run: mv "$RUNNER_TEMP/offline.lock" compiler/examples/tidepool/hushc.lock
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.scene == 'moon'
+        with:
+          name: moon-live-arm64
+          path: ${{ runner.temp }}/moon-evidence
+          include-hidden-files: true
+          if-no-files-found: error
       - name: Render the locked example offline
+        if: matrix.scene != 'moon'
         run: |
           compiler/target/debug/hushc export compiler/examples/${{ matrix.scene }} sunset.ppm
           shasum -a 256 compiler/examples/${{ matrix.scene }}/build/sunset.ppm
@@ -68,6 +79,7 @@ jobs:
             cmp compiler/examples/tidepool/build/sunset.ppm "$HUSHC_EVIDENCE/direct/build/tidepool.ppm"
           fi
       - uses: actions/upload-artifact@v4
+        if: matrix.scene != 'moon'
         with:
           name: ${{ matrix.scene }}-arm64
           path: |

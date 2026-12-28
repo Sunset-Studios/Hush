@@ -123,6 +123,7 @@ fn check(outcome: Outcome) -> Result<i64, String> {
 fn verify(row: &str) -> Result<(), String> {
     let fields: Vec<_> = row.split_whitespace().collect();
     match fields.as_slice() {
+        /* byte probes */
         [name, input, expected] => {
             let values = transform(name, parse_array(input, REAL_INPUT)?)?;
             let want = parse_array(expected, REAL_OUTPUT)?;

@@ -80,6 +80,16 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
                 records
             },
         )
+        .replace("/* byte probes */", if records.contains("const REAL_INPUT:") {
+            r#"[ "probe", input, offset, expected ] => {
+                let (_, bytes) = execute(&parse_array(input, REAL_INPUT)?)?;
+                let i = offset.parse::<usize>().map_err(|_| "invalid offset")?;
+                let expected = expected.parse::<u8>().map_err(|_| "invalid expected byte")?;
+                if bytes.get(i) != Some(&expected) {
+                    return Err(format!("byte mismatch for {input} at {i}, expected {expected}, got {:?}",bytes.get(i)));
+                }
+            }"#
+        } else {""})
         .replace("/* operations */", &arms)
         .replace("/* arrays */", &kernels)
 }
