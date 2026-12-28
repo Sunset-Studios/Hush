@@ -678,9 +678,24 @@ impl Emitter {
             };
             let (offset, t) = self.field(idx)?;
             ty = t;
-            if assign && self.eat("=") {
+            if assign && matches!(self.peek(), "=" | "+=" | "-=" | "*=" | "/=") {
+                let op = self.peek().to_owned();
+                self.pos += 1;
+                // Preserve the receiver across RHS calls. Compound updates must
+                // evaluate it just once and use the same protected store as '='.
                 self.push();
-                self.value(ty)?;
+                if op == "=" {
+                    self.value(ty)?;
+                } else {
+                    self.emit(&format!("ldr x0, [x0, #{offset}]"));
+                    self.push();
+                    let rhs = self.expr(0)?;
+                    self.pop(9);
+                    ensure!(
+                        self.binary(&op[..1], ty, rhs)? == ty,
+                        "invalid field update"
+                    );
+                }
                 self.pop(9);
                 if self.shared.is_some() {
                     // Only the current arena is writable, even through aliases.
@@ -1072,6 +1087,25 @@ mod tests {
     }
 
     #[test]
+    fn compound_updates_preserve_field_types() {
+        for op in ["+=", "-=", "*=", "/="] {
+            let program = format!(
+                "double run() {{ A *a = alloc(A); a->weight = 4; a->weight {op} 2; return a->weight; }}"
+            );
+            pair(&program).compile().unwrap();
+        }
+        for body in ["p->next += 1;", "p->value *= 0.5;"] {
+            assert!(
+                source(&format!(
+                    "int run() {{ Cell *p = alloc(Cell); {body} return 0; }}"
+                ))
+                .compile()
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn shared_setup_requires_pointer_factory() {
         let mut example =
             source("Cell *make(int n) { return alloc(Cell); } int run() { return 0; }");
@@ -1100,7 +1134,7 @@ mod tests {
             p->next->value = input[0];
             return p;
         }
-        int change(Cell *p) { p->value = 99; return 0; }
+        int change(Cell *p) { p->value += 99; return 0; }
         int run() {
             Cell *p = alloc(Cell);
             p->value = worker;

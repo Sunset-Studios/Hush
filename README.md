@@ -24,7 +24,7 @@ hushc export compiler/examples/lagoon sunset.ppm
 The image lands in `compiler/examples/lagoon/build/sunset.ppm`.
 Try [Solstice](compiler/README.md#render-solstice-on-four-threads) for triangles
 and hard shadows, or [Tidepool](compiler/README.md#render-tidepool) for a
-shared sphere BVH, glass and rough metal.
+shared sphere BVH, glass and rough metal. [Verify Tidepool from Markdown](compiler/README.md#verify-a-fresh-tidepool-build) with a local model.
 
 [Translate the prose with Hush](compiler/README.md#compile-the-prose-with-a-model)
 or [start a new project](compiler/README.md#start-your-own-project).

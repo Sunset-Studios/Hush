@@ -1,3 +1,4 @@
+import { tidepool_test } from "./hushc_live_tidepool.mjs";
 import { solstice_test } from "./hushc_live_solstice.mjs";
 import { frame_test } from "./hushc_live_frame.mjs";
 import { sah_test } from "./hushc_live_sah.mjs";
@@ -22,9 +23,6 @@ async function run() {
     assert.equal(process.platform, "darwin");
     assert.equal(process.arch, "arm64");
   }
-  for (const name of ["Application.md", "Examples.md"]) {
-    await cp(path.join("compiler/examples/bounds", name), path.join(project, name));
-  }
   const models = await (await fetch(endpoint + "/v1/models")).json();
   assert.ok(models.data.some((entry) => entry.id === model));
   if (process.argv.includes("--direct")) {
@@ -41,8 +39,14 @@ async function run() {
       apiBase: endpoint + "/v1",
     });
   }
+  if (process.env.HUSHC_SCENE === "tidepool") {
+    return tidepool_test(gateway, model, root, native, process.argv.includes("--direct"));
+  }
   if (process.env.HUSHC_SCENE === "solstice") {
     return solstice_test(gateway, model, root, native);
+  }
+  for (const name of ["Application.md", "Examples.md"]) {
+    await cp(path.join("compiler/examples/bounds", name), path.join(project, name));
   }
   await frame_test(gateway, model, root, native);
   await sah_test(gateway, model, root, native);

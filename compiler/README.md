@@ -108,10 +108,31 @@ rays treat blockers as opaque, including glass. This approximation misses
 transmitted sunlight and focused caustics. The scene uses separate,
 non-overlapping dielectric spheres in air.
 
-The checked-in Tidepool lock contains reviewed definitions written for this
-example alongside the reused SAH helpers. Native CI checks the locked render
-against a brute-force reference. Solstice is the fresh Qwen translation
-test for the shared tree. A new translation of Tidepool can vary by model.
+### Verify a fresh Tidepool build
+
+On Apple Silicon, install the Hush dependencies and Rust toolchain first.
+From the repository root run
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+export HUSHC_EVIDENCE="$(mktemp -d)"
+HUSHC_SCENE=tidepool bash tools/tests/hushc_live.sh
+open "$HUSHC_EVIDENCE"
+```
+
+The test starts the pinned local Qwen model and makes a new project for
+each Hush route. Only `Project.md` enters the project. The text specifies
+the algorithms, names, arguments and evaluation order in detail. The
+numeric geometry table stays local. Each definition must match its own
+model response. The test checks the ARM64 executable, the shared tree,
+thread counts and SHA-256 digests of both images against a separate
+brute-force renderer. It never uses the bundled offline lock as input.
+
+The evidence folder contains the model responses, generated lock, assembly,
+executable and images for each route. To try another model, select a new
+folder containing only Tidepool's `Project.md` in Hush, send `/hushc rebuild`,
+then `/hushc export fresh.ppm`. Different models may generate different
+definitions or fail the image comparison.
 
 ## Compile the prose with a model
 

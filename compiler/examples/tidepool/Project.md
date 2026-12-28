@@ -39,28 +39,31 @@ near and far, in that order.
 
 ## Ray
 
-Define the Ray structure. Its doubles x, y, z hold the origin and u, v, w the unit direction.
-Then come a double limit, integer index and Interval pointer span for the nearest hit.
+Define only the Ray structure. Its first seven floating-point fields in order are x, y, z, u, v, w and limit. Next it has an integer field named index. The last field is a pointer to Interval named span.
 
 ## Film
 
-Define a Film structure. Store accumulated linear radiance in doubles red, green, blue,
-path throughput in doubles a, b, c, a random unit vector in doubles x, y, z,
-then integers seed and direct. Finish with two Ray pointers ray and shadow.
+Define only the Film structure. Its nine floating-point fields in order
+are red, green, blue, a, b, c, x, y and z. Next come two integer fields
+named seed and direct, then two Ray pointers named ray and shadow.
 
 ## Leaf
 
-Define leaf taking integer i, returning a Node pointer. Read four doubles x, y, z
-and radius from data starting at i. Allocate a Box whose low and high corners
-are the center minus and plus the radius on each axis. Allocate a Node,
-assign its box and set its offset to i. Return the node.
+Write just the function leaf. It takes integer i and returns a Node pointer.
+Read sphere center x, y, z and radius r from four consecutive positions
+in the global double array data starting at i. Allocate a Box called b.
+Its lx, ly and lz are respectively x, y and z minus r. Its hx, hy and hz
+are x, y and z plus r. Allocate a Node called p. Assign b to its box
+pointer, set its offset to i and return p. All other fields are already zero.
 
 ## Union
 
 Write only merge, returning a Box pointer given two Box pointers a and b.
-If a is NULL return b. Otherwise allocate a new Box c. For each of lx, ly
-and lz, set the field on c to the minimum of the same fields on a and b.
-For hx, hy and hz do the same using the maximum. Return c.
+The very first statement must return b immediately if a is NULL.
+Only after that early return, allocate a new Box c.
+For each of lx, ly and lz, set the field on c to the minimum of the
+same fields on a and b. For hx, hy and hz do the same using the maximum.
+Return c.
 
 ## Area
 
@@ -153,14 +156,16 @@ Return the result of calling clip with t, r's z, r's w, b's lz, b's hz.
 
 ## Sphere
 
-Define hit returning a double, taking integer i and Ray pointer r.
-Use the vector from sphere center at data indices i through i plus two
-to the ray origin. Let b be its dot product with the ray direction,
-c its squared length minus the squared radius from data at i plus three.
-Return minus one if b squared minus c is negative. Otherwise use its
-square root as the half chord. Return negative b minus the half chord
-when above 0.00001. Otherwise return negative b plus the half chord,
-so rays inside glass find the exit surface.
+Write only the double function hit taking integer i and Ray pointer r.
+The read-only global array data contains doubles. Use double locals.
+Read sphere center ax, ay, az and radius from four consecutive slots
+of data beginning at index i. Set x to r's x minus ax, y to r's y minus
+ay and z to r's z minus az. Let b be x times r's u plus y times r's v
+plus z times r's w. Let c be x squared plus y squared plus z squared minus
+radius squared. Compute h as b squared minus c. If h is negative return
+minus one. Let middle be negative b and span be the square root of h.
+If middle minus span exceeds 0.00001 return middle minus span.
+Otherwise return middle plus span.
 
 ## Trace
 
@@ -179,139 +184,211 @@ with type Interval. Return r. All other fields are already zero.
 
 ## Random
 
-Define the double function draw taking a Film pointer f. Update its seed using
-the Park–Miller recurrence with multiplier 48271 and modulus 2147483647.
-Divide the updated integer by 2147483647.0 for a uniform variate.
+Write only the double function draw taking a Film pointer f. Multiply
+the integer seed field of f by 48271, then take the remainder modulo
+2147483647. Store this remainder back in f's seed field.
+Return f's updated seed divided by 2147483647.0.
+
+## Signed sample
+
+Define only the double function jitter taking Film pointer f.
+Set double t to the result of calling draw with f.
+Return twice t minus one.
 
 ## Direction
 
-Define integer direction with Film pointer f. Use draw on f three times
-to choose independent doubles in the range minus one to one. Resample
-all three until their squared length is between 1e-10 and one.
-Normalize and store this random direction in f's x, y and z. Return zero.
+Write only the integer function direction taking Film pointer f.
+Start doubles x, y, z and l at zero. While l is less than 1e-10 or
+greater than one, set x to the result of jitter called with f.
+Set y to the result of jitter called with f. Set z to the result
+of jitter called with f.
+Then set l to x squared plus y squared plus z squared inside that loop.
+After the loop replace l with its square root. Set f's x, y and z to
+x divided by l, y divided by l and z divided by l respectively. Return zero.
 
 ## Aim
 
-Define integer aim, taking Ray pointer r and three doubles x, y, z.
-Normalize the vector and write the result to r's u, v, w. Return zero.
+Write only the integer function aim with Ray pointer r and doubles x, y, z.
+Let double l be the square root of the sum of the squares of x, y and z.
+Set r's u to x divided by l, r's v to y divided by l and r's w to z divided
+by l. Return zero.
 
 ## Gather
 
-Define integer gather with Film pointer f and three doubles r, g, b.
-Accumulate their products with path weights a, b, c respectively into
-red, green and blue on f. Return zero.
+Write only the integer function gather taking Film pointer f, doubles r, g and b.
+Set f's red to its current red plus f's a times r. Set f's green to its
+current green plus f's b times g. Set f's blue to its current blue plus
+f's c times b. Return zero.
 
 ## Daylight
 
-Define integer daylight taking Film pointer f. Use the current ray's vertical
-direction clamped to zero from below. Take its square root as the blend from
-pale horizon (1.01, 1.13, 1.34) to blue zenith (0.05, 0.24, 0.73).
-Unless the last bounce sampled direct light, first gather a solar highlight.
-Use the squared distance from the direction to (-0.48, 0.72, -0.5).
-Multiply (9, 7, 5) by the maximum of zero and one minus 32 times that distance.
-Return gather on f and the three mixed radiances.
+Write only the integer function daylight with Film pointer f.
+Let Ray pointer r be f's ray. Set double t to the square root of the
+maximum of zero and r's v.
+If f's direct equals zero, compute the solar highlight as follows.
+Set double x to r's u plus 0.48, y to r's v minus 0.72 and z to r's w
+plus 0.5. Let double d be x squared plus y squared plus z squared.
+Let double sun be the maximum of zero and one minus 32 times d.
+Call gather with f, 9 times sun, 7 times sun and 5 times sun.
+After the conditional, return the result of calling gather with f,
+1.01 minus 0.96 times t, 1.13 minus 0.89 times t, 1.34 minus 0.61 times t.
 
 ## Glass
 
-Define integer glass with Film pointer f, doubles x, y, z for the oriented
-normal, cosine c and relative index eta. Compute the squared transmitted
-cosine as one minus eta squared times one minus c squared.
-Use Schlick reflectance with base ((1-eta)/(1+eta)) squared and the
-fifth power of (1-c). For total internal reflection or a draw below
-reflectance, reflect the incident direction. Otherwise refract with
-Snell's law. Call aim on the current ray with the new vector. Return one.
+Write only the integer function glass taking Film pointer f followed
+by five doubles x, y, z, c and eta. Set Ray pointer r to f's ray.
+For refraction let double k be one minus eta squared times (one minus c squared).
+For Schlick reflectance let double b be (one minus eta) divided by
+(one plus eta), double m be one minus c and double fresnel be b squared
+plus (one minus b squared) times m times m times m times m times m.
+Start double a at eta and double d at zero. If k is nonpositive or
+the result of calling draw with f is below fresnel, set a to one
+and d to twice c. Otherwise set d to eta times c minus the square root of k.
+Call aim with r and three components. They are a times r's u plus d times x,
+a times r's v plus d times y and a times r's w plus d times z.
+Return one.
 
 ## Mask
 
-Define double mask with doubles c and a for a positive cosine and GGX alpha.
-Return the Smith single-direction visibility term, twice c divided by
-the sum of c and the square root of a squared plus (one minus a squared) times c squared.
+Write only the double function mask with doubles c and a.
+Compute double t as a squared plus (one minus a squared) times c times c.
+Return twice c divided by the sum of c and the square root of t.
 
 ## Polished metal
 
-Define integer metal taking Film pointer f, integer i and doubles x, y, z, c
-for the normal and incident cosine. Sample an isotropic GGX half vector.
-Use squared roughness from data at i plus eight as alpha, a uniform random
-direction projected into the tangent plane for azimuth and the inverse
-CDF slope alpha times square root of u divided by (one minus u) for a fresh draw u.
-Normalize the sum of the normal and that tangent times slope. Reject
-degenerate, backfacing or below-horizon samples by returning zero.
-Reflect f's ray about the half vector. Multiply each weight by the
-Schlick Fresnel term with base reflectivity at i plus four through six,
-times both Smith mask terms times view dot half divided by incident cosine
-times normal dot half. Return one.
+Write only the integer function metal with Film pointer f, integer i and
+doubles x, y, z and c. Set Ray pointer r to the value of f's ray field. The global array
+data contains doubles. All numeric locals are doubles.
+Read double roughness from data at index (i plus 8). Let a be roughness times roughness. Call direction with f.
+Let p be x times f's x plus y times f's y plus z times f's z.
+Let u be the result of calling draw with f. If one minus p squared is
+less than 1e-10 or c is less than 1e-9 return zero.
+For the GGX half vector compute slope as a times the square root of
+(u divided by (one minus u)). Set s to slope divided by the square root
+of (one minus p squared). Set h to one divided by the square root of
+(one plus slope squared). Set j to (x plus s times (f's x minus p times x))
+times h. Set k to (y plus s times (f's y minus p times y)) times h.
+Set l to (z plus s times (f's z minus p times z)) times h.
+Let v be the negative of the sum of j times r's u, k times r's v and
+l times r's w. If v is nonpositive return zero.
+Call aim with r, r's u plus twice v times j, r's v plus twice v times k
+and r's w plus twice v times l. Set o to x times r's u plus y times
+r's v plus z times r's w. If o is nonpositive return zero.
+Let incoming be the result of calling the function mask with c and a.
+Let outgoing be the result of calling the function mask with o and a.
+Let weight be (incoming times outgoing times v) divided by (c times h).
+Let m be one minus the minimum of one and v. Let b be m times m times m times m times m.
+Read doubles red, green and blue from the global array data at indices
+(i plus four), (i plus five) and (i plus six) respectively.
+Set f's a to f's a times weight times (b plus (one minus b) times red).
+Set f's b to f's b times weight times (b plus (one minus b) times green).
+Set f's c to f's c times weight times (b plus (one minus b) times blue).
+Return one.
 
 ## Clay
 
-Define integer clay with a Node pointer root, Film pointer f and three
-doubles x, y, z for the surface normal. The diffuse weights already include
-albedo. Copy the ray origin to f's shadow ray. Jitter the light direction
-(-0.48, 0.72, -0.5) by 0.085 times a random unit vector from direction on f,
-then use aim to normalize it. For positive cosine, trace that shadow ray
-with index minus one and limit one million. If unblocked, gather warm
-sunlight (1.65, 1.32, 0.96) scaled by cosine. Sample a cosine-weighted
-Lambertian bounce by adding a fresh random unit direction to the normal.
-Use aim to set the ray direction, returning zero for a degenerate sum
-and one otherwise.
+Write only the integer function clay taking Node pointer root, Film
+pointer f and three doubles x, y, z. Let Ray pointer s be f's shadow
+and Ray pointer r be f's ray. Copy r's x, y and z to s's x, y and z.
+Call direction with f. Call aim with s, negative 0.48 plus 0.085 times
+f's x, 0.72 plus 0.085 times f's y, negative 0.5 plus 0.085 times f's z.
+Let double c be s's u times x plus s's v times y plus s's w times z.
+If c is positive, set s's index to minus one and s's limit to 1e6.
+Call trace with root and s. If s's index remains negative call gather
+with f, 1.65 times c, 1.32 times c and 0.96 times c. End the positive case.
+Always call direction with f again. If x times f's x plus y times f's y
+plus z times f's z is below -0.9999999999 return zero. Call aim with r,
+x plus f's x, y plus f's y and z plus f's z. Return one.
 
 ## Scatter
 
-Define integer scatter on Node pointer root and Film pointer f. Use the
-current ray r with sphere offset i equal to r's index. Set direct to one for clay, zero otherwise. Move its origin
-to the hit point. Subtract the center and divide by radius for the normal.
-Let c be minus normal dot direction. When exiting, negate c and the normal,
-using the material index of refraction as eta. On entry use its reciprocal
-for glass. Clamp c to at most one. Offset seven stores material kind.
-For metal (one), return metal on f, i, normal and c. Otherwise multiply
-throughput by the RGB values at offsets four through six. For glass (two)
-return glass on f, normal, c and eta. Otherwise return clay on root, f and normal.
+Write only the integer function scatter taking Node pointer root and Film pointer f.
+Let Ray pointer r be f's ray and integer i be r's index. The global array data
+contains doubles. Read sphere center ax, ay, az and radius from the first
+four consecutive positions of data beginning at index i.
+Set r's x to r's x plus r's u times r's limit.
+Set r's y to r's y plus r's v times r's limit.
+Set r's z to r's z plus r's w times r's limit.
+Set double x to (r's x minus ax) divided by radius, double y to
+(r's y minus ay) divided by radius and double z to (r's z minus az) divided by radius.
+Let double c be the negative of the sum of r's u times x, r's v times y
+and r's w times z.
+Return the result of calling material with root, f, i, x, y, z and c.
+
+## Material
+
+Write only the integer function material taking Node pointer root, Film pointer f,
+integer i and doubles x, y, z and c. Use the global read-only array data of doubles.
+Set double kind to data at index (i plus seven), double eta to data at index (i plus eight).
+Set f's direct to whether kind is zero.
+If c is negative, set x to negative x, y to negative y, z to negative z and c to negative c.
+Otherwise if kind equals two set eta to 1.0 divided by eta.
+After this conditional set c to the minimum of c and one.
+If kind equals one return the result of calling metal with f, i, x, y, z and c.
+Read doubles red, green and blue from data at indices (i plus four), (i plus five)
+and (i plus six) respectively.
+Set f's a to f's a times red, f's b to f's b times green and f's c to f's c times blue.
+If kind equals two return the result of calling glass with f, x, y, z, c and eta.
+Otherwise return the result of calling clay with root, f, x, y and z.
 
 ## Path
 
-Define integer path taking Node pointer root and Film pointer f. Reset
-the three throughput weights to one and the direct flag to zero. Allow twelve bounces. On each,
-set the current ray index to minus one and limit to one million and
-call trace on root and that ray. On a miss return daylight on f.
-Otherwise call scatter on root and f and stop if it returns zero.
-Return zero at termination.
+Write only the integer function path with Node pointer root and Film pointer f.
+Set Ray pointer r to f's ray. Set f's a, b and c to one, and f's direct
+to zero. Start integer d at zero. While d is less than twelve, set r's
+index to minus one and r's limit to 1e6. Call trace with root and r.
+If r's index is negative return daylight called with f. If scatter called
+with root and f returns zero, return zero. Increment d at the end of the loop.
+After the loop return zero.
 
 ## Develop
 
-Define integer develop on a double sum and integer samples. Scale the
-average radiance by 0.64. Map the result x using the ACES fit
-x times (2.51 x plus 0.03) divided by (x times (2.43 x plus 0.59) plus 0.14).
-Clamp to one, take the square root and return byte of 255.999 times this value.
+Write only the integer function develop taking double sum and integer samples.
+Set double x to 0.64 times sum divided by samples. For the ACES fit set
+double y to the product of x and (2.51 times x plus 0.03), divided by
+(x times (2.43 times x plus 0.59) plus 0.14).
+Return byte called with 255.999 times the square root of the minimum of one and y.
 
 ## Pixel
 
-Define integer pixel taking Node pointer root, Film pointer f, integer col,
-integer row and integer samples. Clear accumulated RGB and initialize seed
-to one plus (row times 640 plus col) times 7919. For each sample use draw
-on f for uniform subpixel positions. The view slopes are (col plus jitter
-minus 320) divided by 494 and (180 minus row minus jitter) divided by
-494 less 0.147. Sample a uniform disk by rejecting pairs outside the unit
-circle from the square centered at zero with side two. Scale disk offsets
-by 0.068. Set the ray origin to the disk translated up 1.68 at depth zero.
-Use aim toward the focal plane at depth 6.2, subtracting the two lens
-offsets from the scaled slopes. Call path on root and f. After all samples
-develop red, green, blue in order using the sample count. Return zero.
+Write only the integer function pixel taking Node pointer root, Film pointer f,
+integer col, integer row and integer samples. Set f's red, green and blue
+to zero. Set f's seed to one plus (row times 640 plus col) times 7919.
+Set Ray pointer r to f's ray. Start integer j at zero. While j is less
+than samples, do the following.
+For subpixel jitter set double x to (col plus draw of f minus 320) divided
+by 494.0. Let double y be (180 minus row minus draw of f) divided by 494.0,
+then subtract 0.147 from y.
+Start doubles a and b at two. While a squared plus b squared exceeds one,
+set a to the result of jitter called with f, then set b to jitter called with f.
+After that inner loop scale both a and b by 0.068.
+Set r's x to a, r's y to 1.68 plus b and r's z to zero. Call aim with
+r, 6.2 times x minus a, 6.2 times y minus b and 6.2. Call path with root
+and f. Increment j. End the sample loop.
+Call develop with f's red and samples, then with f's green and samples,
+then with f's blue and samples. Return zero.
 
 ## Frame
 
-Define integer frame taking Node pointer root, integer row and integer end.
-Allocate a Film. Initialize its ray and shadow with separate camera calls.
-Use 96 samples per pixel for an empty input, or one for a nonempty input.
-Until row reaches end, visit columns zero through 639, calling pixel on
-root, the film, column, row and samples. Return the number of pixels written.
+Define the function named frame returning int. It takes three arguments in
+order, Node pointer root, integer row and integer end.
+Allocate a Film pointer f using alloc with type Film.
+Set f's ray to the result of calling camera without arguments.
+Set f's shadow to another call to camera without arguments.
+Set integer samples to 96. If length is positive change samples to one.
+Start integer pixels at zero. While row is less than end, start integer col
+at zero. While col is less than 640, call pixel with root, f, col, row
+and samples. Increment col and pixels after each pixel. Increment row
+after each complete row. Return pixels after both loops.
+Only output the definition of frame.
 
 ## Run
 
-Define the integer entry function run without parameters. Worker zero
-writes a P6 header with byte values 80, 54, 10, 54, 52, 48, 32, 51, 54, 48,
-10, 50, 53, 53, 10. Each worker calls frame with the shared tree returned
-by tree, worker times 360 divided by lanes and (worker plus one) times
-360 divided by lanes. Return its result. For a quick one-sample check
-the combined result for [1] gives [230400].
+Define the entry function named run with return type int and no parameters. Include the full function signature and body.
+Only when the global integer worker equals zero, output the P6 header by calling byte once for each of these decimal values,
+in this exact order. 80, 54, 10, 54, 52, 48, 32, 51, 54, 48, 10, 50, 53, 53, 10.
+After that block, compute integer start as worker times 360 divided by the global integer lanes. Set integer end to (worker plus one) times 360 divided by lanes. Return the result of calling frame with three arguments, the result of tree with no arguments, start and end.
+The combined result for a quick preview [1] gives [230400].
 
 ## Data
 
