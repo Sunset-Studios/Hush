@@ -180,9 +180,12 @@ For an internal node return the sum of two recursive calls, trace on p's left an
 ## Cast
 
 Write only the integer function cast taking Node pointer root, Ray pointer r,
-and six doubles x, y, z, u, v and w. Copy each of those six arguments
-into the field with the same name on r. Set r's index to negative one
-and its limit to 1e6. Call trace with root and r. Return r's index.
+and six doubles x, y, z, u, v and w in that order.
+Set r's x to x, r's y to y and r's z to z.
+Set r's u to u, r's v to v and r's w to w.
+Set r's index to negative one and its limit to 1000000.0.
+Call the existing function trace with root and r.
+After that call return the index field of r.
 
 ## Diffuse
 

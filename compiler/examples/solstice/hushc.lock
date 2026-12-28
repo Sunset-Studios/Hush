@@ -16,8 +16,8 @@
     "code": "Ray *camera() {\n    Ray *r = alloc(Ray);\n    r->span = alloc(Interval);\n    return r;\n}"
   },
   "Cast": {
-    "fingerprint": "8975962fb9541d9610d312750f03611a0f27d4d5ec29206e04cfbe8e641b6681",
-    "code": "cast(Node *root, Ray *r, double x, double y, double z, double u, double v, double w) {\n    r->x = x;\n    r->y = y;\n    r->z = z;\n    r->u = u;\n    r->v = v;\n    r->w = w;\n    r->index = -1;\n    r->limit = 1e6;\n    trace(root, r);\n    return r->index;\n}"
+    "fingerprint": "ff67d3ff135d9718f03ca87a40837e0bae9249589a298116047988d9ad8dd4d4",
+    "code": "cast(Node *root, Ray *r, double x, double y, double z, double u, double v, double w) {\n    r->x = x;\n    r->y = y;\n    r->z = z;\n    r->u = u;\n    r->v = v;\n    r->w = w;\n    r->index = -1;\n    r->limit = 1000000.0;\n    trace(root, r);\n    return r->index;\n}"
   },
   "Center": {
     "fingerprint": "aee8aee8a6a6a38ecbf9bffe8174e5330feef71edf27122fb1009bdef48100f7",

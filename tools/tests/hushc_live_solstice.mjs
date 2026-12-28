@@ -131,6 +131,26 @@ export async function solstice_test(gateway, model, root, native) {
     mismatches.slice(0, 5),
     createHash("sha256").update(actual).digest("hex")
   );
+  if (mismatches.length) {
+    // Consult the offline definitions only after independent generation and execution.
+    const live = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+    const offline = JSON.parse(await readFile("compiler/examples/solstice/hushc.lock", "utf8"));
+    for (const [section, { code }] of Object.entries(live)) {
+      if (code !== offline[section]?.code) console.log("Different generation", section, code);
+    }
+    const diagnostic = spawnSync(bin, ["run", "[]"], {
+      env: { HUSHC_TRACE: "1" },
+      encoding: "utf8",
+      maxBuffer: 8 << 20,
+      timeout: 20000,
+    });
+    console.log(
+      diagnostic.stderr
+        .split("\n")
+        .filter((line) => line.startsWith("calls "))
+        .join("\n")
+    );
+  }
   assert.equal(mismatches.length, 0);
   assert.ok(
     stats.occluded > 100 &&
