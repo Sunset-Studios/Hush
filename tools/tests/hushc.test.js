@@ -361,3 +361,69 @@ test("single-document projects cache by section and keep the numeric table local
     await assert.rejects(readFile(path.join(project, "build/bad.bin")), /ENOENT/);
   }
 });
+
+test("brief plans use only called helpers and preserve local acceptance cases", async (t) => {
+  const { gateway, run, project } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  const file = path.join(project, "Brief.md");
+  await writeFile(file, "Total the doubled readings.\n## Examples\n[123] gives [246]");
+  const requests = [];
+  const answers = [
+    JSON.stringify({
+      helpers: [
+        { name: "twice", purpose: "Double x." },
+        { name: "unused", purpose: "Ignore x." },
+      ],
+      run: "Sum the doubled readings.",
+    }),
+    "int run() { int n=0; for(int i=0;i<length;i++){n+=twice(input[i]);} return n; }",
+    "int twice(int x){return x+x;}",
+  ];
+  gateway.request = async (_, body) => {
+    requests.push(body.messages.at(-1).content);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every((s) => !s.includes("123")));
+  const lockfile = path.join(project, ".hush/hushc.lock");
+  const good = await readFile(lockfile, "utf8");
+  assert.deepEqual(Object.keys(JSON.parse(good)), ["@plan", "run", "twice"]);
+  await writeFile(file, "Total the doubled readings.\n## Examples\n[1] gives [2]");
+  await run();
+  assert.equal(requests.length, 3);
+  await writeFile(file, "A different problem.\n## Examples\n[1] gives [2]");
+  answers.push(JSON.stringify({ helpers: [{ name: "run", purpose: "bad" }], run: "bad" }));
+  await assert.rejects(run, /invalid helper/);
+  assert.equal(await readFile(lockfile, "utf8"), good);
+});
+
+test("component plans select only declared prose and keep data local", async (t) => {
+  const { gateway, run, project } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(
+    path.join(project, "Brief.md"),
+    "Return the first value.\n## Examples\n[] gives [987]\n## Data\n| x |\n|---|\n| 987 |"
+  );
+  const library = path.join(project, "Library.md");
+  const body =
+    "# query first - first value\n## Entry\nReturn data at offset zero.\n# query last - last value\n## Entry\nUnused text.";
+  await writeFile(library, body);
+  const requests = [];
+  const answers = ['{"query":"first","workers":1}', "double run() { return data[0]; }"];
+  gateway.request = async (_, body) => {
+    requests.push(body.messages.at(-1).content);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((s) => !s.includes("987") && !s.includes("Unused text")));
+  await writeFile(library, body.replace("offset zero", "the first offset"));
+  answers.push("double run() { return data[0]; }");
+  await run();
+  assert.equal(requests.length, 3);
+  assert.match(requests[2], /first offset/);
+  await writeFile(library, body.replace("first value", "initial item"));
+  answers.push('{"query":"other","workers":1}');
+  await assert.rejects(run, /unknown query option/);
+});

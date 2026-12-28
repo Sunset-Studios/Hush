@@ -1,3 +1,4 @@
+import { energy_test } from "./hushc_live_brief.mjs";
 import { tidepool_test } from "./hushc_live_tidepool.mjs";
 import { solstice_test } from "./hushc_live_solstice.mjs";
 import { frame_test } from "./hushc_live_frame.mjs";
@@ -39,8 +40,11 @@ async function run() {
       apiBase: endpoint + "/v1",
     });
   }
+  if (process.env.HUSHC_SCENE === "energy") return energy_test(gateway, model, root, native);
   if (process.env.HUSHC_SCENE === "tidepool") {
-    return tidepool_test(gateway, model, root, native, process.argv.includes("--direct"));
+    await tidepool_test(gateway, model, root, native, process.argv.includes("--direct"));
+    if (process.env.HUSHC_BRIEFS) await energy_test(gateway, model, root, native);
+    return;
   }
   if (process.env.HUSHC_SCENE === "solstice") {
     return solstice_test(gateway, model, root, native);

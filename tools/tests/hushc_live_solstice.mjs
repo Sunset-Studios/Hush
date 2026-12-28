@@ -1,7 +1,8 @@
+import { scene_input, verify_plan } from "./hushc_live_brief.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { dot, triangle } from "./hushc_live_frame.mjs";
 import { inspect } from "./hushc_live_sah.mjs";
@@ -93,8 +94,7 @@ export function reference(source) {
 
 export async function solstice_test(gateway, model, root, native) {
   const project = path.join(root, "solstice");
-  const file = path.join(project, "Project.md");
-  await cp("compiler/examples/solstice/Project.md", file);
+  const file = await scene_input("solstice", project);
   const source = await readFile(file, "utf8");
   const result = await gateway.invoke(
     "agent",
@@ -109,7 +109,10 @@ export async function solstice_test(gateway, model, root, native) {
     project
   );
   console.log("Solstice inference", result.turn_usage);
-  assert.equal(result.turn_usage.requests, source.match(/^## /gm).length - 3);
+  if (process.env.HUSHC_BRIEFS) {
+    await verify_plan(project, result.turn_usage.requests);
+    assert.ok(result.turn_usage.requests >= 31);
+  } else assert.equal(result.turn_usage.requests, source.match(/^## /gm).length - 3);
   assert.ok(result.turn_usage.output > 0);
   if (!native) return;
   const bin = path.join(project, "build/program");

@@ -406,7 +406,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
         let docs = spec::documents(root)?;
-        let (program, lockfile) = if let Some(text) = docs.get("Project.md")
+        let (program, lockfile) = if docs.contains_key("Brief.md") {
+            let (program, bytes) = self.brief(root, &docs)?;
+            (program, Some(bytes))
+        } else if let Some(text) = docs.get("Project.md")
             && text.lines().any(|line| line.starts_with("## "))
             && !text.starts_with("# Program ")
         {

@@ -1,7 +1,8 @@
+import { scene_input, verify_plan } from "./hushc_live_brief.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 function cross(a, b) {
@@ -107,8 +108,7 @@ export function verify_frame(source, image) {
 
 export async function frame_test(gateway, model, root, native) {
   const project = path.join(root, "lagoon");
-  const source = path.join(project, "Project.md");
-  await cp("compiler/examples/lagoon/Project.md", source);
+  const source = await scene_input("lagoon", project);
   const invoke = (content) =>
     gateway.invoke(
       "agent",
@@ -120,7 +120,10 @@ export async function frame_test(gateway, model, root, native) {
     );
   const result = await invoke(native ? "/hushc export scene.ppm" : "/hushc emit");
   console.log("Frame inference", result.turn_usage);
-  assert.equal(result.turn_usage.requests, 7);
+  if (process.env.HUSHC_BRIEFS) {
+    await verify_plan(project, result.turn_usage.requests);
+    assert.ok(result.turn_usage.requests >= 8);
+  } else assert.equal(result.turn_usage.requests, 7);
   assert.ok(result.turn_usage.output > 0);
   if (!native) return;
   const binary = path.join(project, "build/program");

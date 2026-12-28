@@ -114,7 +114,7 @@ struct Emitter {
     nesting: usize,
 }
 
-fn lex(text: &str) -> Result<Vec<String>> {
+pub(crate) fn lex(text: &str) -> Result<Vec<String>> {
     let mut tokens = vec![];
     for line in text.lines() {
         if line.trim().starts_with("```") {

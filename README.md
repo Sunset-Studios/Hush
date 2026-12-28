@@ -12,6 +12,7 @@ robot icon shows a green check.
 ## Experimental hushc compiler
 
 [hushc](compiler/README.md) turns Markdown into native Apple Silicon programs.
+To let Hush plan a program from a short description, [start with a brief](compiler/README.md#start-with-a-brief).
 Try the [CPU ray tracer](compiler/examples/lagoon/Project.md) with Rust 1.89+
 and Xcode Command Line Tools. The included model-generated definitions let
 you compile your first image without configuring Hush.

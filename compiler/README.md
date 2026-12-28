@@ -9,6 +9,74 @@ runs your examples before publishing a native Mac executable.
 *Last light on the lagoon* was rendered by the [Markdown CPU ray tracer](examples/lagoon/Project.md).
 It uses 74 triangles, a perspective camera and a second ray for the reflection.
 
+## Start with a brief
+
+On Apple Silicon install Rust 1.89+, Xcode Command Line Tools and Hush,
+then run `cargo install --locked --path compiler --force` from the repository
+root. Connect a model in Hush and select `compiler/briefs/energy` as the
+project. Its entire [Brief.md](briefs/energy/Brief.md) reads
+
+```md
+# Signal energy
+
+Report the total energy of a list of signed integer signal readings.
+Each reading contributes its square. Empty signals have zero energy.
+
+## Examples
+
+[] gives [0]
+[-3, 4] gives [25]
+```
+
+Send `/hushc run run [-5, 12]` in Hush. Expect `[169]`. The executable
+is `build/program`. Try `./build/program run '[2,3]'` from the project
+folder. Send `/hushc rebuild` to discard cached answers for this build.
+
+A standalone brief currently supports signed integer array reductions.
+The model proposes one to four scalar transformations and a reduction.
+Hush generates the entry point first, then generates the helpers it calls.
+Each helper takes one integer and returns one integer. The compiler checks
+signatures and types, links on the Mac and runs your examples before
+publishing. Keep each input and expected result on a single line under
+`## Examples`. These checks stay local. Look at the `@plan` entry in
+`.hush/hushc.lock` to see the proposal and the other entries for generated
+definitions. A proposal can contain unused helpers.
+
+### Compose a renderer
+
+For larger programs, supply a reusable Markdown library. From the repository
+root, create a fresh folder with one of these commands.
+
+```sh
+node tools/hushc_scene.mjs lagoon ./my-lagoon
+node tools/hushc_scene.mjs solstice ./my-solstice
+node tools/hushc_scene.mjs tidepool ./my-tidepool
+```
+
+Select the new folder in Hush and send `/hushc export image.ppm`.
+Open `build/image.ppm`. First builds can take tens of minutes with local
+CPU inference. The setup script packages two files.
+
+- `Brief.md` contains the [scene goal](briefs/tidepool/Brief.md), numeric
+  acceptance cases and a local geometry table.
+- `Library.md` is identical for all three projects. It groups the detailed
+  prose already in the renderer examples by capability. No generated code
+  or lockfile is imported. The library supplies the underlying algorithms,
+  record layouts, function contracts and supported image sizes.
+
+Each library option starts with `# role option - description` using
+lowercase identifiers. Its body contains the usual Project.md sections.
+The model sees the goal and option descriptions, chooses one option per
+role and sets the worker count. The selected sections are translated
+individually. Unknown options, duplicate definitions and incompatible
+interfaces fail the build. The compiler has no built-in rendering roles.
+Changing only geometry preserves the plan and generated definitions.
+Changing the brief or option descriptions requests a new plan.
+
+To run the live Apple Silicon checks below with the brief frontend, set
+`export HUSHC_BRIEFS=1` first. Use `HUSHC_SCENE=energy` for the standalone
+test. Without that flag, the scene tests use their original Project.md files.
+
 ## Render your first image
 
 Use an Apple Silicon Mac with Rust 1.89 or newer and Xcode Command Line Tools.

@@ -1,3 +1,4 @@
+import { scene_input, verify_plan } from "./hushc_live_brief.mjs";
 // The two PPM digests come from an independent brute-force sphere renderer.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -10,10 +11,10 @@ import path from "node:path";
 // enter the project. Only save evidence after the model has answered.
 export async function tidepool_test(gateway, model, root, native, direct) {
   const project = path.join(root, "tidepool");
-  const file = path.join(project, "Project.md");
-  await cp("compiler/examples/tidepool/Project.md", file);
-  assert.deepEqual(await readdir(project), ["Project.md"]);
-  const source = await readFile(file, "utf8");
+  const file = await scene_input("tidepool", project);
+  if (!process.env.HUSHC_BRIEFS) assert.deepEqual(await readdir(project), ["Project.md"]);
+  const source = await readFile("compiler/examples/tidepool/Project.md", "utf8");
+  const goal = (await readFile(file, "utf8")).split("\n## Examples")[0].trim();
   const sections = new Map(
     source
       .split("\n## ")
@@ -24,6 +25,7 @@ export async function tidepool_test(gateway, model, root, native, direct) {
       })
   );
   for (const key of ["Data", "Shared", "Workers"]) assert.ok(sections.delete(key));
+  if (process.env.HUSHC_BRIEFS) sections.set("@plan", goal);
   const route = direct ? "direct" : "litellm";
   const evidence = path.join(root, "evidence", route);
   await mkdir(evidence, { recursive: true });
@@ -36,7 +38,10 @@ export async function tidepool_test(gateway, model, root, native, direct) {
     if (url !== "/v1/chat/completions")
       return request(url, body, key, timeout, signal, method, onRetry, onAttempt);
     const input = body.messages.at(-1).content;
-    const section = [...sections].find(([, value]) => value === input)?.[0];
+    const section =
+      process.env.HUSHC_BRIEFS && input.startsWith(goal + "\n\nCatalog:\n") && !input.includes("|")
+        ? "@plan"
+        : [...sections].find(([, value]) => value === input)?.[0];
     assert.ok(section && !responses.has(section), "unexpected or duplicate model input");
     // Slow CPU inference can trigger transport retries within one completion.
     const reply = await request(
@@ -77,8 +82,13 @@ export async function tidepool_test(gateway, model, root, native, direct) {
     assert.equal(responses.size, sections.size);
     const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
     assert.deepEqual(Object.keys(lock).sort(), [...sections.keys()].sort());
-    for (const [key, answer] of responses) assert.equal(lock[key].code, answer);
-    console.log("Verified all", responses.size, "definitions against raw completions");
+    if (process.env.HUSHC_BRIEFS) await verify_plan(project, result.turn_usage.requests);
+    for (const [key, answer] of responses)
+      assert.equal(
+        lock[key].code,
+        key === "@plan" ? answer.replace(/^```json([\s\S]*)```$/, "$1").trim() : answer
+      );
+    console.log("Verified all", responses.size, "entries against raw completions");
     if (native) {
       const dir = path.join(project, "build");
       const info = execFileSync("file", [path.join(dir, "program")], { encoding: "utf8" });
@@ -96,7 +106,14 @@ export async function tidepool_test(gateway, model, root, native, direct) {
         path.join(evidence, "responses.json"),
         JSON.stringify(Object.fromEntries(responses), null, 2)
       );
-      for (const relative of ["Project.md", ".hush/run.s", ".hush/hushc.lock", "build"]) {
+      for (const relative of [
+        "Project.md",
+        "Brief.md",
+        "Library.md",
+        ".hush/run.s",
+        ".hush/hushc.lock",
+        "build",
+      ]) {
         const from = path.join(project, relative);
         if (existsSync(from))
           await cp(from, path.join(evidence, path.basename(from)), { recursive: true });

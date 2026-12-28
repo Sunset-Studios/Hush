@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod plan;
+
 const PROMPT: &str = include_str!("../prompts/sections.md");
 
 #[derive(Serialize, Deserialize)]
@@ -118,7 +120,16 @@ impl Project {
 
 impl Compiler {
     pub fn project(&self, root: &Path, text: &str) -> Result<(Program, Vec<u8>)> {
-        let project = Project::parse(text)?;
+        self.generate(root, Project::parse(text)?, None, false)
+    }
+
+    fn generate(
+        &self,
+        root: &Path,
+        project: Project,
+        plan: Option<Definition>,
+        demand: bool,
+    ) -> Result<(Program, Vec<u8>)> {
         let cached = self.cache.join("hushc.lock");
         let path = if self.bridge {
             cached.clone()
@@ -131,17 +142,38 @@ impl Compiler {
             read_json(&path)?.unwrap_or_default()
         };
         let mut lock = Lock::default();
+        let planned = plan.is_some();
+        if let Some(entry) = plan {
+            lock.insert("@plan".to_owned(), entry);
+        }
         let mut definitions = Documents::new();
         let tests = project
             .sections
-            .values()
-            .flat_map(|s| crate::arrays::number_examples(s))
+            .iter()
+            .filter(|(key, _)| !planned || *key == "Examples")
+            .flat_map(|(_, s)| crate::arrays::number_examples(s))
             .collect::<Vec<_>>();
         ensure!(
             !tests.is_empty(),
             "include an example such as [] gives [42] in a section"
         );
-        for (name, section) in &project.sections {
+        let mut sections = project.sections;
+        if planned {
+            sections.remove("Examples");
+        }
+        let mut order = sections.keys().cloned().collect::<Vec<_>>();
+        if demand {
+            order.sort_by_key(|name| name != "run");
+        }
+        let mut calls = Vec::new();
+        for key in order {
+            if demand && key != "run" && !calls.windows(2).any(|w| w[0] == key && w[1] == "(") {
+                self.event(format!("Skipping unused proposal {key}"));
+                sections.remove(&key);
+                continue;
+            }
+            let (name, section) = sections.get_key_value(&key).unwrap();
+
             let prompt = if section.split(|c: char| !c.is_alphabetic()).any(|word| {
                 ["pointer", "pointers", "structure"]
                     .iter()
@@ -165,6 +197,9 @@ impl Compiler {
                 self.event(format!("Generating {name}"));
                 self.request(prompt, serde_json::Value::String(section.clone()))?
             };
+            if demand && name == "run" {
+                calls = crate::pointers::lex(&code)?;
+            }
             lock.insert(
                 name.clone(),
                 Definition {
@@ -185,7 +220,7 @@ impl Compiler {
             }),
             ..Default::default()
         };
-        program.validate(&project.sections)?;
+        program.validate(&sections)?;
         Ok((program, serde_json::to_vec_pretty(&lock)?))
     }
 }

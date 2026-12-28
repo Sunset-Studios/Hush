@@ -7,6 +7,7 @@ on:
       - "desktop/gateway_compiler.js"
       - "tools/tests/hushc.test.js"
       - "tools/tests/hushc_live*"
+      - "tools/hushc_scene.mjs"
       - ".github/workflows/hushc.yml"
 permissions:
   contents: read
@@ -17,6 +18,7 @@ jobs:
       matrix:
         scene: [tidepool, lagoon, solstice]
     env:
+      HUSHC_BRIEFS: "1"
       HUSHC_SCENE: ${{ matrix.scene }}
     runs-on: macos-26
     timeout-minutes: 80
