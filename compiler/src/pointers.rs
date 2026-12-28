@@ -401,17 +401,33 @@ impl Emitter {
                 self.statement(result)?
             }
             self.locals.truncate(before);
-        } else if self.eat("while") {
+        } else if matches!(self.peek(), "while" | "for") {
+            let counted = self.peek() == "for";
+            self.pos += 1;
+            self.need("(")?;
+            let before = self.locals.len();
+            if counted {
+                self.simple(true)?;
+                self.need(";")?;
+            }
             let top = self.next_label();
             let end = self.next_label();
             self.mark(top);
             self.emit("subs x23, x23, #1\n    b.lo Llimit");
-            self.need("(")?;
             self.condition()?;
+            // Parse the step in the initializer's scope, emit it after the body.
+            let step = if counted {
+                self.need(";")?;
+                let start = self.code.len();
+                self.simple(false)?;
+                self.code.split_off(start)
+            } else {
+                String::new()
+            };
             self.need(")")?;
             self.emit(&format!("cbz x0, Lbranch{end}"));
-            let before = self.locals.len();
             self.statement(result)?;
+            self.code += &step;
             self.locals.truncate(before);
             self.emit(&format!("b Lbranch{top}"));
             self.mark(end);
@@ -438,9 +454,18 @@ impl Emitter {
             self.value(result)?;
             self.need(";")?;
             self.emit("mov sp, x29\n    ldp x29, x30, [sp], #16\n    add x24, x24, #1\n    ret");
-        } else if matches!(self.peek(), "struct" | "int" | "double" | "float")
+        } else {
+            self.simple(true)?;
+            self.need(";")?;
+        }
+        self.nesting -= 1;
+        Ok(())
+    }
+    fn simple(&mut self, allow_declaration: bool) -> Result<()> {
+        if matches!(self.peek(), "struct" | "int" | "double" | "float")
             || self.layouts.iter().any(|l| l.name == self.peek())
         {
+            ensure!(allow_declaration, "unexpected declaration in loop step");
             let ty = self.kind()?;
             loop {
                 let name = self.id()?;
@@ -458,7 +483,6 @@ impl Emitter {
                     self.need("*")?
                 }
             }
-            self.need(";")?;
         } else if self
             .tokens
             .get(self.pos + 1)
@@ -479,12 +503,9 @@ impl Emitter {
             self.pop(9);
             ensure!(self.binary(&op[..1], ty, rhs)? == ty, "invalid update");
             self.emit(&format!("stur x0, [x29, #-{slot}]"));
-            self.need(";")?;
         } else {
             self.expr(0)?;
-            self.need(";")?;
         }
-        self.nesting -= 1;
         Ok(())
     }
     fn condition(&mut self) -> Result<()> {
@@ -1083,6 +1104,22 @@ mod tests {
                 .unwrap();
             assert_eq!(out.status.code(), Some(1), "{input}");
             assert!(out.stdout.is_empty());
+        }
+    }
+
+    #[test]
+    fn counted_loops_scope_the_counter_and_check_the_step() {
+        source("int run() { int n = 0; for (int i = 0; i < 3; i++) { int j = 0; while (j < i) { n++; j++; } } int i = n; return i; }").compile().unwrap();
+        for body in [
+            "for (int i = 0; i < 3; i++) {} return i;",
+            "for (int i = 0; i < 3; i += 0.5) {} return 0;",
+            "for (int i = 0; i < 3; j++) { int j = 1; } return 0;",
+        ] {
+            assert!(
+                source(&format!("int run() {{ {body} }}"))
+                    .compile()
+                    .is_err()
+            );
         }
     }
 

@@ -471,7 +471,7 @@ No external C compiler processes the model output.
 - A floating-point definition switches the input array to binary64. Decimal
   and scientific notation work. Integers promote to floating point in mixed
   arithmetic. Division by zero and nonfinite inputs or results fail.
-  The compiler supports square root, min, max and bounded while loops.
+  The compiler supports square root, min, max and bounded `while` and `for` loops.
 - Each invocation has a zeroed arena of 16,384 records. Addresses remain
   stable until the entire arena is released on exit. Pointer arithmetic,
   integer casts, manual frees and external calls are unavailable.
