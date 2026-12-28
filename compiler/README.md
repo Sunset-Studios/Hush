@@ -39,6 +39,44 @@ find the sail color `255 | 241 | 196` and change it to `80 | 220 | 240`.
 Run the export again with `turquoise.ppm`. The geometry and colors are embedded
 in the executable, so the sail and its reflection change together.
 
+## Render Solstice on four threads
+
+![Turquoise crystal casting a shadow on a stepped platform above a lake](examples/solstice/preview.png)
+
+Run this from the repository root after installing hushc.
+
+```sh
+hushc export compiler/examples/solstice crystal.ppm
+open compiler/examples/solstice/build
+```
+
+[Solstice](examples/solstice/Project.md) extends the lagoon renderer. Each
+worker builds a 3D bounding volume hierarchy (BVH) once and renders a band
+of scanlines. The builder scores candidate splits along all three axes
+using the surface area heuristic (SAH). Primary rays, lake reflections and
+shadow rays all traverse the same tree within a worker.
+
+The Data table has one triangle per row. The first nine numbers specify
+three vertices. The remaining columns hold RGB, a unit normal and an
+emission flag. Change the flag from `0` to `1` to make a matte triangle
+self-lit. Emissive surfaces keep their color and do not illuminate nearby
+objects. Matte surfaces receive ambient light and a directional light
+with hard shadows. The lake reflects the scene once.
+
+To translate every section from scratch, add only `compiler/examples/solstice`
+as a Hush project and send `/hushc export fresh.ppm`. The checked-in
+lockfile is for offline CLI builds. Use `/hushc rebuild` to clear the effect
+of any previous model generations in the Hush project cache.
+
+**Check determinism.** Replay the same four bands on one thread with
+the standalone binary. Use fresh output filenames.
+
+```sh
+cd compiler/examples/solstice/build
+HUSHC_SERIAL=1 ./program --out serial.ppm '[]'
+cmp crystal.ppm serial.ppm
+```
+
 ## Compile the prose with a model
 
 1. [Start Hush](../README.md#run-hush) and [connect a model](../README.md#connect-a-model).
@@ -80,7 +118,7 @@ This creates a new folder with one `Project.md`. Open that folder in Hush
 and send `/hushc run run []`. Expect `[42]`. The first `run` is the command,
 the second names the entry function, and `[]` means empty input.
 
-Use one level-two heading per function. The prose under each heading goes to
+Use one level-two heading per function or structure. The prose under each heading goes to
 the model separately, so include the function name, parameter order, return
 type and names of any helpers it calls. Write at least one example with the
 input array and the expected single-value output array on the same line.
@@ -108,8 +146,29 @@ The output stream holds up to 16 MiB. Each call to `byte` truncates its argument
 toward zero and requires the resulting integer to be in 0–255. The caller
 chooses the output path. Normal builds check the return value without writing
 an image. A program using byte output gets 67,108,864 combined loop checks
-and calls. The example scans all triangles per ray and uses flat colors.
+and calls. The lagoon example scans all triangles per ray and uses flat colors.
 It is intended for small scenes.
+
+### Parallel programs
+
+An optional `## Workers` section contains one integer from 1 to 8. The
+default is one. Each worker runs the same entry function with a zero-based
+`worker` index and `lanes` total workers. Divide the work in the prose.
+For example, the first row is the integer quotient of `worker * height`
+and `lanes`. Stop before the first row belonging to the next worker.
+
+Workers share immutable input and table data. Each gets its own zeroed
+16,384-record arena, execution budget and equal share of the 16 MiB
+output limit. The runtime adds integer return values with overflow checks
+and joins byte streams in worker order. Emit a file header only on worker
+zero. A worker failure prevents file creation. With `HUSHC_TRACE=1`, the
+runtime reports thread IDs and function counts for every worker and dumps
+records from worker zero.
+
+Solstice is a small-scene example. The exhaustive SAH search allocates
+temporary boxes for each split candidate. Larger meshes can exhaust the
+arena. Adding workers duplicates tree construction and does not raise
+the per-tree capacity.
 
 ## More examples
 

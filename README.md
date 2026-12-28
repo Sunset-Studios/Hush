@@ -22,6 +22,9 @@ hushc export compiler/examples/lagoon sunset.ppm
 ```
 
 The image lands in `compiler/examples/lagoon/build/sunset.ppm`.
+For a four-thread render with a triangle BVH, materials and hard shadows,
+try [Solstice](compiler/README.md#render-solstice-on-four-threads).
+
 [Translate the prose with Hush](compiler/README.md#compile-the-prose-with-a-model)
 or [start a new project](compiler/README.md#start-your-own-project).
 

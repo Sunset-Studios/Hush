@@ -1,3 +1,4 @@
+import { solstice_test } from "./hushc_live_solstice.mjs";
 import { frame_test } from "./hushc_live_frame.mjs";
 import { sah_test } from "./hushc_live_sah.mjs";
 import { bvh_test } from "./hushc_live_bvh.mjs";
@@ -16,7 +17,7 @@ const native = !process.argv.includes("--emit");
 const endpoint = "http://127.0.0.1:18085";
 const model = "qwen2.5-coder-3b";
 
-try {
+async function run() {
   if (native) {
     assert.equal(process.platform, "darwin");
     assert.equal(process.arch, "arm64");
@@ -39,6 +40,9 @@ try {
       apiKey: "local",
       apiBase: endpoint + "/v1",
     });
+  }
+  if (process.env.HUSHC_SCENE === "solstice") {
+    return solstice_test(gateway, model, root, native);
   }
   await frame_test(gateway, model, root, native);
   await sah_test(gateway, model, root, native);
@@ -171,6 +175,10 @@ try {
       "native prefix scans (0 to 16384 values) and cached Hush run."
     );
   }
+}
+
+try {
+  await run();
 } finally {
   await gateway.stop();
   await rm(root, { recursive: true, force: true });

@@ -13,7 +13,13 @@ pub struct Source {
     pub definitions: Documents,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data: Vec<f64>,
+    #[serde(default = "single_worker")]
+    pub workers: usize,
     pub tests: Vec<(Vec<Number>, Vec<Number>)>,
+}
+
+fn single_worker() -> usize {
+    1
 }
 
 pub fn numeric(docs: &Documents) -> bool {
@@ -59,6 +65,7 @@ impl crate::Compiler {
                 definitions,
                 tests,
                 data: vec![],
+                workers: 1,
             }),
             ..Default::default()
         })
@@ -579,6 +586,15 @@ impl Emitter {
             self.emit("mov x0, x20");
             return Ok(Int);
         }
+        if matches!(self.peek(), "worker" | "lanes")
+            && self.local(self.peek()).is_err()
+            && self.tokens.get(self.pos + 1).is_none_or(|s| s != "(")
+        {
+            let offset = if self.peek() == "worker" { 24 } else { 32 };
+            self.pos += 1;
+            self.emit(&format!("ldr x0, [x28, #{offset}]"));
+            return Ok(Int);
+        }
         if self.peek() == "count"
             && self.local("count").is_err()
             && self.tokens.get(self.pos + 1).is_none_or(|s| s != "(")
@@ -879,7 +895,13 @@ impl Source {
         e.code = e
             .code
             .replace("FUEL_LIMIT", if e.writes { "0x4000000" } else { "65535" });
+        ensure!((1..=8).contains(&self.workers), "Workers must be 1 to 8");
+        ensure!(
+            self.workers == 1 || e.functions["run"].result == Int,
+            "parallel run must return an integer"
+        );
         let runtime = include_str!("pointer_runtime.rs.in")
+            .replace("/* workers */", &self.workers.to_string())
             .replace("/* data */", &format!("{:?}", self.data))
             .replace("/* capacity */", if e.writes { "16777216" } else { "0" })
             .replace("/* layout */", &format!("[{layouts}]"))
@@ -908,6 +930,7 @@ mod tests {
             ]),
             tests: vec![],
             data: vec![],
+            workers: 1,
         }
     }
 
@@ -944,6 +967,7 @@ mod tests {
             ]),
             tests: vec![],
             data: vec![],
+            workers: 1,
         }
     }
 
@@ -1007,6 +1031,58 @@ mod tests {
             assert_eq!(out.status.code(), Some(1), "{input}");
             assert!(out.stdout.is_empty());
         }
+    }
+
+    #[test]
+    fn partition_contract() {
+        let mut example = source("int run() { byte(worker); return lanes; }");
+        for workers in [0, 9] {
+            example.workers = workers;
+            assert!(example.compile().is_err());
+        }
+        example.workers = 3;
+        let (assembly, runtime) = example.compile().unwrap();
+        assert!(assembly.contains("ldr x0, [x28, #24]"));
+        assert!(assembly.contains("ldr x0, [x28, #32]"));
+        assert!(runtime.contains("const WORKERS: usize = 3;"));
+        let mut real = source("double run() { return 1.0; }");
+        real.workers = 2;
+        assert!(real.compile().is_err());
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn ordered_parallel_export_and_faults() {
+        use crate::native;
+        use std::{fs, process::Command};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut example = source(
+            "int run() {
+            Cell *p = alloc(Cell);
+            p->value = worker + 1;
+            byte(p->value);
+            if (length && worker == 1) return input[3];
+            return lanes + worker;
+        }",
+        );
+        example.workers = 3;
+        let (asm, runtime) = example.compile().unwrap();
+        fs::write(dir.join("run.s"), asm).unwrap();
+        native::assemble(dir, "run").unwrap();
+        native::link_program(dir, &[], &[], &runtime, true).unwrap();
+        native::check(dir, "run [] [12]\n").unwrap();
+        let export = |name: &str, input: &str| {
+            Command::new(dir.join("candidate"))
+                .current_dir(dir)
+                .args(["--out", name, input])
+                .output()
+                .unwrap()
+        };
+        assert!(export("ok", "[]").status.success());
+        assert_eq!(fs::read(dir.join("ok")).unwrap(), [1, 2, 3]);
+        assert!(!export("bad", "[1]").status.success());
+        assert!(!dir.join("bad").exists());
     }
 
     #[test]

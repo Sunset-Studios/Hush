@@ -5,7 +5,7 @@ fn indexed(name: &str, input: &[i64]) -> Option<Result<Vec<i64>, String>> {
     if name != "run" {
         return None;
     }
-    Some(execute(input).map(|(values, _)| values))
+    Some(execute(input).map(|(value, _)| vec![value]))
 }
 
 #[repr(C)]
@@ -13,6 +13,8 @@ struct Output {
     data: *mut u8,
     length: usize,
     capacity: usize,
+    worker: usize,
+    workers: usize,
 }
 
 fn export(input: &[i64], path: &str) -> Result<(), String> {
@@ -31,10 +33,42 @@ fn export(input: &[i64], path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn execute(input: &[i64]) -> Result<(Vec<i64>, Vec<u8>), String> {
+fn execute(input: &[i64]) -> Result<(i64, Vec<u8>), String> {
+    const WORKERS: usize = /* workers */;
+    if WORKERS == 1 {
+        return partition(input, 0, 1);
+    }
+    // Logical partitions stay fixed so serial replay uses the same ranges.
+    std::thread::scope(|scope| {
+        let serial = std::env::var_os("HUSHC_SERIAL").is_some();
+        let mut jobs = Vec::new();
+        if !serial {
+            for worker in 0..WORKERS {
+                let job = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || partition(input, worker, WORKERS))
+                    .map_err(|e| format!("worker creation failed: {e}"))?;
+                jobs.push(job);
+            }
+        }
+        let mut jobs = jobs.into_iter();
+        let mut total = 0i64;
+        let mut bytes = Vec::new();
+        for worker in 0..WORKERS {
+            let (value, part) = match jobs.next() {
+                Some(job) => job.join().map_err(|_| "worker failed")??,
+                None => partition(input, worker, WORKERS)?,
+            };
+            total = total.checked_add(value).ok_or("worker result overflow")?;
+            bytes.extend_from_slice(&part);
+        }
+        Ok((total, bytes))
+    })
+}
+
+fn partition(input: &[i64], worker: usize, workers: usize) -> Result<(i64, Vec<u8>), String> {
     static DATA: &[f64] = &/* data */;
     let mut bytes = Vec::<u8>::new();
-    let capacity = /* capacity */;
+    let capacity = /* capacity */ / workers;
     bytes
         .try_reserve_exact(capacity)
         .map_err(|_| "output allocation failed")?;
@@ -43,6 +77,8 @@ fn execute(input: &[i64]) -> Result<(Vec<i64>, Vec<u8>), String> {
         data: bytes.as_mut_ptr(),
         length: 0,
         capacity,
+        worker,
+        workers,
     };
     unsafe extern "C" {
         fn hush_run(
@@ -78,10 +114,15 @@ fn execute(input: &[i64]) -> Result<(Vec<i64>, Vec<u8>), String> {
         )
     })?;
     if std::env::var_os("HUSHC_TRACE").is_some() {
+        if workers > 1 {
+            eprintln!("worker {worker} of {workers} {:?} bytes {}", std::thread::current().id(), output.length);
+        }
         for (i, name) in FUNCTIONS.iter().enumerate() {
             eprintln!("calls {name} {}", counters[i + 1]);
         }
-        for (index, row) in arena.chunks_exact(width).take(counters[0]).enumerate() {
+        // Record IDs refer to a single arena. Dump the first partition only.
+        let records = if worker == 0 { counters[0] } else { 0 };
+        for (index, row) in arena.chunks_exact(width).take(records).enumerate() {
             let (name, fields) = LAYOUTS[counters[33 + index]];
             let mut values = Vec::new();
             for (&word, &(field, kind)) in row.iter().zip(fields) {
@@ -107,5 +148,5 @@ fn execute(input: &[i64]) -> Result<(Vec<i64>, Vec<u8>), String> {
         }
     }
     bytes.truncate(output.length);
-    Ok((vec![result], bytes))
+    Ok((result, bytes))
 }

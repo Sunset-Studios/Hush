@@ -10,11 +10,11 @@ function cross(a, b) {
 function subtract(a, b) {
   return a.map((v, i) => v - b[i]);
 }
-function dot(a, b) {
+export function dot(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function triangle(row) {
+export function triangle(row) {
   const a = row.slice(0, 3),
     b = row.slice(3, 6),
     c = row.slice(6, 9);

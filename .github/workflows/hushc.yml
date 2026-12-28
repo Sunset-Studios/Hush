@@ -12,6 +12,12 @@ permissions:
   contents: read
 jobs:
   native:
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [lagoon, solstice]
+    env:
+      HUSHC_SCENE: ${{ matrix.scene }}
     runs-on: macos-26
     timeout-minutes: 50
     steps:
@@ -40,14 +46,14 @@ jobs:
         run: bash tools/tests/hushc_live.sh
       - name: Render the locked example offline
         run: |
-          compiler/target/debug/hushc export compiler/examples/lagoon sunset.ppm
-          shasum -a 256 compiler/examples/lagoon/build/sunset.ppm
+          compiler/target/debug/hushc export compiler/examples/${{ matrix.scene }} sunset.ppm
+          shasum -a 256 compiler/examples/${{ matrix.scene }}/build/sunset.ppm
       - uses: actions/upload-artifact@v4
         with:
-          name: lagoon-arm64
+          name: ${{ matrix.scene }}-arm64
           path: |
-            compiler/examples/lagoon/build/sunset.ppm
-            compiler/examples/lagoon/build/program
-            compiler/examples/lagoon/.hush/run.s
+            compiler/examples/${{ matrix.scene }}/build/sunset.ppm
+            compiler/examples/${{ matrix.scene }}/build/program
+            compiler/examples/${{ matrix.scene }}/.hush/run.s
           include-hidden-files: true
           if-no-files-found: error

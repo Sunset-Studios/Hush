@@ -25,8 +25,8 @@ function brute(ray, points) {
 
 function bounds(points) {
   return [
-    ...axes.map((i) => Math.min(...points.map((s) => s[i] - s[3]))),
-    ...axes.map((i) => Math.max(...points.map((s) => s[i] + s[3]))),
+    ...axes.map((i) => Math.min(...points.map((s) => (s.length === 4 ? s[i] - s[3] : s[i + 3])))),
+    ...axes.map((i) => Math.max(...points.map((s) => (s.length === 4 ? s[i] + s[3] : s[i + 6])))),
   ];
 }
 
@@ -54,7 +54,8 @@ function intersects(b, ray) {
   return lo <= hi;
 }
 
-function inspect(stderr, points, ray, stats) {
+// Sphere tests pass [x,y,z,r]. Triangle tests supply [center...,min...,max...].
+export function inspect(stderr, points, ray, stats, offsetToIndex = (offset) => (offset - 6) / 4) {
   const records = [null],
     nodes = [],
     children = new Set();
@@ -88,7 +89,7 @@ function inspect(stderr, points, ray, stats) {
     let group;
     if (!n.left) {
       assert.equal(n.right, 0);
-      group = [points[(n.offset - 6) / 4]];
+      group = [points[offsetToIndex(n.offset)]];
     } else {
       const left = visit(n.left, follow),
         right = visit(n.right, follow);
@@ -115,9 +116,10 @@ function inspect(stderr, points, ray, stats) {
     assert.deepEqual(b, bounds(group));
     return group;
   }
-  const all = visit(roots[0], true);
+  const all = visit(roots[0], !!ray);
   assert.equal(new Set(all).size, points.length);
   assert.equal(seen.size, nodes.length);
+  if (!ray) return;
   assert.equal(Number(stderr.match(/calls trace (\d+)/)?.[1]), calls);
   stats.pruned += nodes.length - calls;
   stats.nodes += nodes.length;

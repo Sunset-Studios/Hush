@@ -20,6 +20,7 @@ type Lock = BTreeMap<String, Definition>;
 struct Project {
     sections: Documents,
     data: Vec<f64>,
+    workers: usize,
 }
 
 impl Project {
@@ -86,6 +87,14 @@ impl Project {
                 }
             }
         }
+        project.workers = match project.sections.remove("Workers") {
+            Some(value) => value
+                .trim()
+                .parse()
+                .context("Workers needs an integer from 1 to 8")?,
+            None => 1,
+        };
+        ensure!((1..=8).contains(&project.workers), "Workers must be 1 to 8");
         ensure!(
             !project.sections.is_empty(),
             "add a ## heading for each definition in Project.md"
@@ -128,7 +137,16 @@ impl Compiler {
             "include an example such as [] gives [42] in a section"
         );
         for (name, section) in &project.sections {
-            let fingerprint = hash((PROMPT, section))?;
+            let prompt = if section.split(|c: char| !c.is_alphabetic()).any(|word| {
+                ["pointer", "pointers", "structure"]
+                    .iter()
+                    .any(|term| word.eq_ignore_ascii_case(term))
+            }) {
+                crate::pointers::NUMERIC
+            } else {
+                PROMPT
+            };
+            let fingerprint = hash((prompt, section))?;
             let code = if let Some(previous) =
                 old.remove(name).filter(|d| d.fingerprint == fingerprint)
             {
@@ -140,7 +158,7 @@ impl Compiler {
                     "no matching hushc.lock definition for '{name}'. Open this project in Hush and send /hushc build."
                 );
                 self.event(format!("Generating {name}"));
-                self.request(PROMPT, serde_json::Value::String(section.clone()))?
+                self.request(prompt, serde_json::Value::String(section.clone()))?
             };
             lock.insert(
                 name.clone(),
@@ -157,10 +175,28 @@ impl Compiler {
                 definitions,
                 tests,
                 data: project.data,
+                workers: project.workers,
             }),
             ..Default::default()
         };
         program.validate(&project.sections)?;
         Ok((program, serde_json::to_vec_pretty(&lock)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workers_are_local_metadata() {
+        let body = "## Entry\nReturn the integer zero.\n";
+        assert_eq!(Project::parse(body).unwrap().workers, 1);
+        let project = Project::parse(&format!("{body}## Workers\n4")).unwrap();
+        assert_eq!(project.workers, 4);
+        assert_eq!(project.sections.len(), 1);
+        for bad in ["", "0", "9", "-1", "1.5", "2\n## Workers\n3"] {
+            assert!(Project::parse(&format!("{body}## Workers\n{bad}")).is_err());
+        }
     }
 }
