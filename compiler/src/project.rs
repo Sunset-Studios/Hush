@@ -21,6 +21,7 @@ struct Project {
     sections: Documents,
     data: Vec<f64>,
     workers: usize,
+    shared: Option<String>,
 }
 
 impl Project {
@@ -44,7 +45,7 @@ impl Project {
                     heading = None;
                 } else {
                     ensure!(
-                        project.sections.len() < 32
+                        project.sections.len() < 48
                             && project
                                 .sections
                                 .insert(name.to_owned(), String::new())
@@ -87,6 +88,10 @@ impl Project {
                 }
             }
         }
+        project.shared = project
+            .sections
+            .remove("Shared")
+            .map(|s| s.trim().to_owned());
         project.workers = match project.sections.remove("Workers") {
             Some(value) => value
                 .trim()
@@ -176,6 +181,7 @@ impl Compiler {
                 tests,
                 data: project.data,
                 workers: project.workers,
+                shared: project.shared,
             }),
             ..Default::default()
         };

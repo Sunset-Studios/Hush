@@ -109,7 +109,7 @@ export async function solstice_test(gateway, model, root, native) {
     project
   );
   console.log("Solstice inference", result.turn_usage);
-  assert.equal(result.turn_usage.requests, source.match(/^## /gm).length - 2);
+  assert.equal(result.turn_usage.requests, source.match(/^## /gm).length - 3);
   assert.ok(result.turn_usage.output > 0);
   if (!native) return;
   const bin = path.join(project, "build/program");
@@ -179,7 +179,9 @@ export async function solstice_test(gateway, model, root, native) {
         (n, m) => n + Number(m[1]),
         0
       );
-    assert.equal(calls("tree"), 4);
+    assert.equal(calls("tree"), 1);
+    assert.equal(calls("leaf"), mesh.length);
+    assert.equal(calls("camera"), 4);
     assert.equal(calls("paint"), 92160);
     assert.equal(calls("cast"), stats.rays);
     assert.ok(calls("hit") > 0 && calls("hit") < (stats.rays * mesh.length) / 2);

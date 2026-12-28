@@ -1,12 +1,16 @@
 # Solstice
 
 Trace a floating turquoise crystal between two sunlit pillars above a lake.
-Use a surface area heuristic to build a triangle hierarchy once per worker.
+Use a surface area heuristic to build a triangle hierarchy once for the whole frame.
 Keep ray and interval storage alive across all the pixels in that band.
 The sky is a painted backdrop. The directional key light comes from the upper left.
 The table stores triangle vertices, linear color in byte units, a flat unit normal
 and an emission flag. A zero flag selects matte shading with hard shadows.
 The lake mirrors the scene with a small ripple.
+
+## Shared
+
+tree
 
 ## Workers
 

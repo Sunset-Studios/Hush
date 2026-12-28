@@ -15,6 +15,8 @@ pub struct Source {
     pub data: Vec<f64>,
     #[serde(default = "single_worker")]
     pub workers: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
     pub tests: Vec<(Vec<Number>, Vec<Number>)>,
 }
 
@@ -66,6 +68,7 @@ impl crate::Compiler {
                 tests,
                 data: vec![],
                 workers: 1,
+                shared: None,
             }),
             ..Default::default()
         })
@@ -103,6 +106,7 @@ struct Emitter {
     real_input: bool,
     data_len: usize,
     writes: bool,
+    shared: Option<String>,
     functions: BTreeMap<String, Function>,
     locals: Vec<(String, Ty)>,
     code: String,
@@ -368,6 +372,12 @@ impl Emitter {
         self.pos = f.start;
         self.locals.clear();
         self.code += &format!("Lfn_{name}:\n");
+        // During setup the published root is null, so recursive calls still
+        // execute the initializer. Afterwards even indirect calls reuse it.
+        if self.shared.as_deref() == Some(name) {
+            self.emit("ldr x0, [x28, #40]\n    cbz x0, Lsetup\n    ret");
+            self.code += "Lsetup:\n";
+        }
         self.emit("subs x23, x23, #1\n    b.lo Llimit\n    subs x24, x24, #1\n    b.lo Llimit");
         self.emit(&format!(
             "ldr x9, [x26, #{counter}]\n    add x9, x9, #1\n    str x9, [x26, #{counter}]"
@@ -672,6 +682,10 @@ impl Emitter {
                 self.push();
                 self.value(ty)?;
                 self.pop(9);
+                if self.shared.is_some() {
+                    // Only the current arena is writable, even through aliases.
+                    self.emit("ldr x10, [x28, #48]\n    cmp x9, x10\n    b.lo Lreadonly\n    cmp x9, x21\n    b.hs Lreadonly");
+                }
                 self.emit(&format!("str x0, [x9, #{offset}]"));
                 return Ok(ty);
             }
@@ -823,6 +837,7 @@ impl Source {
         );
         let mut e = Emitter {
             data_len: self.data.len(),
+            shared: self.shared.clone(),
             ..Emitter::default()
         };
         let mut bodies = vec![];
@@ -864,7 +879,20 @@ impl Source {
         e.tokens = bodies;
         e.pos = 0;
         e.signatures()?;
-        e.code = include_str!("pointer_entry.s").into();
+        let entry = if let Some(name) = &self.shared {
+            ensure!(
+                e.functions
+                    .get(name)
+                    .is_some_and(|f| f.params.is_empty() && matches!(f.result, Ptr(_))),
+                "Shared must name a zero-argument function returning a record pointer"
+            );
+            format!(
+                "ldr x9, [x28, #40]\n    cbnz x9, Lworker\n    bl Lfn_{name}\n    b Lsuccess\nLworker:\n    bl Lfn_run"
+            )
+        } else {
+            "bl Lfn_run".to_owned()
+        };
+        e.code = include_str!("pointer_entry.s").replace("// ENTRY", &entry);
         let mut names = vec![""; e.functions.len()];
         let ordered = e.functions.keys().cloned().collect::<Vec<_>>();
         for name in &ordered {
@@ -892,15 +920,23 @@ impl Source {
             })
             .collect::<Vec<_>>()
             .join(",");
-        e.code = e
-            .code
-            .replace("FUEL_LIMIT", if e.writes { "0x4000000" } else { "65535" });
+        e.code = e.code.replace(
+            "FUEL_LIMIT",
+            if e.writes && self.shared.is_some() {
+                "0x80000000"
+            } else if e.writes {
+                "0x4000000"
+            } else {
+                "65535"
+            },
+        );
         ensure!((1..=8).contains(&self.workers), "Workers must be 1 to 8");
         ensure!(
             self.workers == 1 || e.functions["run"].result == Int,
             "parallel run must return an integer"
         );
         let runtime = include_str!("pointer_runtime.rs.in")
+            .replace("/* shared */", &self.shared.is_some().to_string())
             .replace("/* workers */", &self.workers.to_string())
             .replace("/* data */", &format!("{:?}", self.data))
             .replace("/* capacity */", if e.writes { "16777216" } else { "0" })
@@ -931,6 +967,7 @@ mod tests {
             tests: vec![],
             data: vec![],
             workers: 1,
+            shared: None,
         }
     }
 
@@ -968,6 +1005,7 @@ mod tests {
             tests: vec![],
             data: vec![],
             workers: 1,
+            shared: None,
         }
     }
 
@@ -1030,6 +1068,73 @@ mod tests {
                 .unwrap();
             assert_eq!(out.status.code(), Some(1), "{input}");
             assert!(out.stdout.is_empty());
+        }
+    }
+
+    #[test]
+    fn shared_setup_requires_pointer_factory() {
+        let mut example =
+            source("Cell *make(int n) { return alloc(Cell); } int run() { return 0; }");
+        for name in ["missing", "make", "run"] {
+            example.shared = Some(name.into());
+            assert!(
+                example
+                    .compile()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Shared")
+            );
+        }
+        let mut example = source(SHARED);
+        example.shared = Some("prepare".into());
+        let (asm, _) = example.compile().unwrap();
+        assert!(asm.contains("bl Lfn_prepare"));
+        assert!(asm.contains("b.lo Lreadonly"));
+    }
+
+    const SHARED: &str = r#"
+        Cell *prepare() {
+            if (length == 0) return NULL;
+            Cell *p = alloc(Cell);
+            p->next = alloc(Cell);
+            p->next->value = input[0];
+            return p;
+        }
+        int change(Cell *p) { p->value = 99; return 0; }
+        int run() {
+            Cell *p = alloc(Cell);
+            p->value = worker;
+            p->next = prepare()->next;
+            if (length > 1 && worker == 1) return change(p->next);
+            byte(p->next->value);
+            return p->value + p->next->value;
+        }
+    "#;
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn shared_arena_is_frozen_and_rebuilt_per_invocation() {
+        use crate::native;
+        use std::{fs, process::Command};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut example = source(SHARED);
+        example.shared = Some("prepare".into());
+        example.workers = 3;
+        let (asm, runtime) = example.compile().unwrap();
+        fs::write(dir.join("run.s"), asm).unwrap();
+        native::assemble(dir, "run").unwrap();
+        native::link_program(dir, &[], &[], &runtime, true).unwrap();
+        native::check(dir, "run [5] [18]\nrun [9] [30]\n").unwrap();
+        for (input, reason) in [("[]", "returned null"), ("[1,2]", "write to shared record")] {
+            let out = Command::new(dir.join("candidate"))
+                .current_dir(dir)
+                .args(["--out", "invalid", input])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
+            assert!(!dir.join("invalid").exists());
         }
     }
 

@@ -51,10 +51,9 @@ open compiler/examples/solstice/build
 ```
 
 [Solstice](examples/solstice/Project.md) extends the lagoon renderer. Each
-worker builds a 3D bounding volume hierarchy (BVH) once and renders a band
-of scanlines. The builder scores candidate splits along all three axes
+worker renders a band of scanlines using the same 3D bounding volume hierarchy (BVH). The builder scores candidate splits along all three axes
 using the surface area heuristic (SAH). Primary rays, lake reflections and
-shadow rays all traverse the same tree within a worker.
+shadow rays all traverse the same tree across all workers.
 
 The Data table has one triangle per row. The first nine numbers specify
 three vertices. The remaining columns hold RGB, a unit normal and an
@@ -76,6 +75,43 @@ cd compiler/examples/solstice/build
 HUSHC_SERIAL=1 ./program --out serial.ppm '[]'
 cmp crystal.ppm serial.ppm
 ```
+
+## Render Tidepool
+
+![Glass, copper and gold spheres on sunlit clay](examples/tidepool/preview.png)
+
+[Tidepool](examples/tidepool/Project.md) traces 640 × 360 pixels with a
+thin-lens camera, jittered samples, diffuse bounce lighting and up to
+12 bounces. The eight workers read one shared tree of 44 spheres. For a
+quick preview followed by the full 96-sample render, run from the repo root
+
+```sh
+hushc build compiler/examples/tidepool
+cd compiler/examples/tidepool/build
+./program --out quick.ppm '[1]'
+./program --out tidepool.ppm '[]'
+```
+
+Any nonempty input selects one sample per pixel. The full render also
+works directly with `hushc export compiler/examples/tidepool tidepool.ppm`
+from the repository root. Pick new filenames for repeat renders.
+
+| Material column | RGB in linear space | Parameter |
+| --- | --- | --- |
+| 0 · diffuse clay | Lambertian albedo | Unused |
+| 1 · metal | Normal-incidence reflectance | GGX roughness, e.g. 0.16 |
+| 2 · glass | Tint per crossing | Index of refraction, e.g. 1.51 |
+
+The glass uses Snell refraction, Schlick reflectance and total internal
+reflection. Diffuse surfaces sample a broad directional light. Shadow
+rays treat blockers as opaque, including glass. This approximation misses
+transmitted sunlight and focused caustics. The scene uses separate,
+non-overlapping dielectric spheres in air.
+
+The checked-in Tidepool lock contains reviewed definitions written for this
+example alongside the reused SAH helpers. Native CI checks the locked render
+against a brute-force reference. Solstice is the fresh Qwen translation
+test for the shared tree. A new translation of Tidepool can vary by model.
 
 ## Compile the prose with a model
 
@@ -157,18 +193,37 @@ default is one. Each worker runs the same entry function with a zero-based
 For example, the first row is the integer quotient of `worker * height`
 and `lanes`. Stop before the first row belonging to the next worker.
 
+### Share an allocation graph
+
+For a shared tree, add a metadata section like the following and describe
+the function `tree` under a separate heading such as `## Build the tree`.
+
+```markdown
+## Shared
+
+tree
+```
+
+Name a zero-argument function returning a record pointer. hushc calls it
+once before launching workers. It can allocate and link records, including
+cycles. It must return a non-null root and cannot emit bytes. During worker
+execution every call to that function reads the same root. Any attempt to
+write a shared field fails, including through an alias. Allocate separate
+scratch records for mutable traversal state. The graph lives through
+the last join and is rebuilt for each new invocation.
+
 Workers share immutable input and table data. Each gets its own zeroed
 16,384-record arena, execution budget and equal share of the 16 MiB
 output limit. The runtime adds integer return values with overflow checks
 and joins byte streams in worker order. Emit a file header only on worker
 zero. A worker failure prevents file creation. With `HUSHC_TRACE=1`, the
 runtime reports thread IDs and function counts for every worker and dumps
-records from worker zero.
+the setup records for shared projects or worker zero’s records otherwise.
 
 Solstice is a small-scene example. The exhaustive SAH search allocates
 temporary boxes for each split candidate. Larger meshes can exhaust the
-arena. Adding workers duplicates tree construction and does not raise
-the per-tree capacity.
+arena. Adding workers does not raise the per-tree capacity. Shared projects
+with byte output allow 2,147,483,648 loop checks and calls per worker.
 
 ## More examples
 

@@ -35,6 +35,21 @@ jobs:
       - run: cargo test --locked --manifest-path compiler/Cargo.toml
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
+      - name: Check the shared sphere hierarchy and locked path tracer
+        if: matrix.scene == 'solstice'
+        run: |
+          compiler/target/debug/hushc build compiler/examples/tidepool
+          node tools/tests/hushc_live_tidepool.mjs
+      - uses: actions/upload-artifact@v4
+        if: matrix.scene == 'solstice' && always()
+        with:
+          name: tidepool-arm64
+          path: |
+            compiler/examples/tidepool/build/*.ppm
+            compiler/examples/tidepool/build/program
+            compiler/examples/tidepool/.hush/run.s
+          include-hidden-files: true
+          if-no-files-found: warn
       - name: Install the gateway database
         env:
           npm_config_cache: ${{ runner.temp }}/hushc-npm

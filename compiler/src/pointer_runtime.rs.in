@@ -15,6 +15,8 @@ struct Output {
     capacity: usize,
     worker: usize,
     workers: usize,
+    root: usize,
+    base: usize,
 }
 
 fn export(input: &[i64], path: &str) -> Result<(), String> {
@@ -33,10 +35,39 @@ fn export(input: &[i64], path: &str) -> Result<(), String> {
     Ok(())
 }
 
+// The owner lives until all scoped workers have joined. The assembly
+// checks the destination of every record store against its private arena.
+struct Frozen {
+    root: usize,
+    _arena: Vec<i64>,
+}
+
+const WORKERS: usize = /* workers */;
+const SHARED: bool = /* shared */;
+const WIDTH: usize = /* stride */;
+
+fn arena() -> Result<Vec<i64>, String> {
+    let mut words = Vec::new();
+    words.try_reserve_exact(WIDTH * 16384).map_err(|_| "arena allocation failed")?;
+    words.resize(WIDTH * 16384, 0);
+    Ok(words)
+}
+
 fn execute(input: &[i64]) -> Result<(i64, Vec<u8>), String> {
-    const WORKERS: usize = /* workers */;
+    let frozen = if SHARED {
+        let mut storage = arena()?;
+        let (root, _) = invoke(input, 0, 0, &mut storage)?;
+        if root == 0 { return Err("shared initializer returned null".into()); }
+        Some(Frozen { root: root as usize, _arena: storage })
+    } else {
+        None
+    };
+    let partition = |worker| {
+        let root = frozen.as_ref().map_or(0, |f| f.root);
+        invoke(input, worker, root, &mut arena()?)
+    };
     if WORKERS == 1 {
-        return partition(input, 0, 1);
+        return partition(0);
     }
     // Logical partitions stay fixed so serial replay uses the same ranges.
     std::thread::scope(|scope| {
@@ -45,7 +76,7 @@ fn execute(input: &[i64]) -> Result<(i64, Vec<u8>), String> {
         if !serial {
             for worker in 0..WORKERS {
                 let job = std::thread::Builder::new()
-                    .spawn_scoped(scope, move || partition(input, worker, WORKERS))
+                    .spawn_scoped(scope, move || partition(worker))
                     .map_err(|e| format!("worker creation failed: {e}"))?;
                 jobs.push(job);
             }
@@ -56,7 +87,7 @@ fn execute(input: &[i64]) -> Result<(i64, Vec<u8>), String> {
         for worker in 0..WORKERS {
             let (value, part) = match jobs.next() {
                 Some(job) => job.join().map_err(|_| "worker failed")??,
-                None => partition(input, worker, WORKERS)?,
+                None => partition(worker)?,
             };
             total = total.checked_add(value).ok_or("worker result overflow")?;
             bytes.extend_from_slice(&part);
@@ -65,10 +96,12 @@ fn execute(input: &[i64]) -> Result<(i64, Vec<u8>), String> {
     })
 }
 
-fn partition(input: &[i64], worker: usize, workers: usize) -> Result<(i64, Vec<u8>), String> {
+fn invoke(input: &[i64], worker: usize, root: usize, arena: &mut [i64]) -> Result<(i64, Vec<u8>), String> {
     static DATA: &[f64] = &/* data */;
     let mut bytes = Vec::<u8>::new();
-    let capacity = /* capacity */ / workers;
+    let workers = WORKERS;
+    let preparing = SHARED && root == 0;
+    let capacity = if preparing { 0 } else { /* capacity */ / workers };
     bytes
         .try_reserve_exact(capacity)
         .map_err(|_| "output allocation failed")?;
@@ -79,6 +112,8 @@ fn partition(input: &[i64], worker: usize, workers: usize) -> Result<(i64, Vec<u
         capacity,
         worker,
         workers,
+        root,
+        base: arena.as_ptr() as usize,
     };
     unsafe extern "C" {
         fn hush_run(
@@ -93,13 +128,7 @@ fn partition(input: &[i64], worker: usize, workers: usize) -> Result<(i64, Vec<u
     }
     const LAYOUTS: &[(&str, &[(&str, u8)])] = &/* layout */;
     const FUNCTIONS: &[&str] = &/* functions */;
-    let width = /* stride */;
-    let words = width * 16384;
-    let mut arena = Vec::<i64>::new();
-    arena
-        .try_reserve_exact(words)
-        .map_err(|_| "arena allocation failed")?;
-    arena.resize(words, 0);
+    let width = WIDTH;
     let mut counters = vec![0usize; 33 + 16384];
     let range = arena.as_mut_ptr_range();
     let result = check(unsafe {
@@ -114,14 +143,16 @@ fn partition(input: &[i64], worker: usize, workers: usize) -> Result<(i64, Vec<u
         )
     })?;
     if std::env::var_os("HUSHC_TRACE").is_some() {
-        if workers > 1 {
+        if preparing {
+            eprintln!("shared records {}", counters[0]);
+        } else if workers > 1 {
             eprintln!("worker {worker} of {workers} {:?} bytes {}", std::thread::current().id(), output.length);
         }
         for (i, name) in FUNCTIONS.iter().enumerate() {
             eprintln!("calls {name} {}", counters[i + 1]);
         }
-        // Record IDs refer to a single arena. Dump the first partition only.
-        let records = if worker == 0 { counters[0] } else { 0 };
+        // Keep trace IDs local to the shared arena or first private arena.
+        let records = if preparing || (!SHARED && worker == 0) { counters[0] } else { 0 };
         for (index, row) in arena.chunks_exact(width).take(records).enumerate() {
             let (name, fields) = LAYOUTS[counters[33 + index]];
             let mut values = Vec::new();

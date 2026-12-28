@@ -19,8 +19,12 @@ _hush_run:
     mov x24, #128
     mov x25, sp
     mov x26, x4
-    bl Lfn_run
+    // ENTRY
+Lsuccess:
     mov x1, #0
+    b Lfinish
+Lreadonly:
+    mov x1, #10
     b Lfinish
 Lbyte:
     mov x1, #9
