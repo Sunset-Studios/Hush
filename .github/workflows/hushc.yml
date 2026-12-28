@@ -38,3 +38,16 @@ jobs:
           npm rebuild @embedded-postgres/darwin-arm64
       - name: Compile prose with local Qwen through Hush and run native checks
         run: bash tools/tests/hushc_live.sh
+      - name: Render the locked example offline
+        run: |
+          compiler/target/debug/hushc export compiler/examples/lagoon sunset.ppm
+          shasum -a 256 compiler/examples/lagoon/build/sunset.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lagoon-arm64
+          path: |
+            compiler/examples/lagoon/build/sunset.ppm
+            compiler/examples/lagoon/build/program
+            compiler/examples/lagoon/.hush/run.s
+          include-hidden-files: true
+          if-no-files-found: error

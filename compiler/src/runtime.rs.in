@@ -109,6 +109,7 @@ fn check(outcome: Outcome) -> Result<i64, String> {
         0 => Ok(outcome.value),
         1 => Err("division by zero".into()),
         2 => Err("integer overflow".into()),
+        9 => Err("invalid byte or output exceeds 16 MiB".into()),
         8 => Err("non-finite floating-point result".into()),
         6 => Err("null pointer dereference".into()),
         7 => Err("function did not return".into()),
@@ -166,6 +167,7 @@ fn run() -> Result<(), String> {
                 verify(&row.map_err(|e| e.to_string())?)?;
             }
         }
+        [flag, path, input] if flag == "--out" => export(&parse_array(input, REAL_INPUT)?, path)?,
         [name, input] => {
             let values = transform(name, parse_array(input, REAL_INPUT)?)?;
             if REAL_OUTPUT {

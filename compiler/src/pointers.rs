@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub definitions: Documents,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<f64>,
     pub tests: Vec<(Vec<Number>, Vec<Number>)>,
 }
 
@@ -53,7 +55,11 @@ impl crate::Compiler {
         }
         Ok(crate::Program {
             name: "program".into(),
-            pointer: Some(Source { definitions, tests }),
+            pointer: Some(Source {
+                definitions,
+                tests,
+                data: vec![],
+            }),
             ..Default::default()
         })
     }
@@ -88,6 +94,8 @@ struct Emitter {
     pos: usize,
     layouts: Vec<Layout>,
     real_input: bool,
+    data_len: usize,
+    writes: bool,
     functions: BTreeMap<String, Function>,
     locals: Vec<(String, Ty)>,
     code: String,
@@ -226,12 +234,16 @@ impl Emitter {
     }
     fn signatures(&mut self) -> Result<()> {
         while !self.peek().is_empty() {
-            let result = self.kind()?;
+            let result = if self.tokens.get(self.pos + 1).is_some_and(|s| s == "(") {
+                Int
+            } else {
+                self.kind()?
+            };
             let name = self.id()?;
             ensure!(
                 !matches!(
                     name.as_str(),
-                    "alloc" | "min" | "max" | "sqrt" | "input" | "length" | "NULL"
+                    "alloc" | "min" | "max" | "sqrt" | "byte" | "input" | "length" | "NULL"
                 ) && !self.functions.contains_key(&name)
                     && self.functions.len() < 32,
                 "duplicate, reserved or excess function {name}"
@@ -464,6 +476,17 @@ impl Emitter {
         Ok(())
     }
     fn call(&mut self, name: &str) -> Result<Ty> {
+        if name == "byte" {
+            let ty = self.expr(0)?;
+            self.need(")")?;
+            ensure!(matches!(ty, Int | Real), "byte needs a number");
+            if ty == Real {
+                self.emit("fmov d0, x0\n    fcvtzs x0, d0");
+            }
+            self.writes = true;
+            self.emit("cmp x0, #255\n    b.hi Lbyte\n    ldp x9, x10, [x28]\n    ldr x11, [x28, #16]\n    cmp x10, x11\n    b.hs Lbyte\n    strb w0, [x9, x10]\n    add x10, x10, #1\n    str x10, [x28, #8]\n    mov x0, #0");
+            return Ok(Int);
+        }
         if name == "alloc" {
             let id = if self.peek() == ")" {
                 ensure!(self.layouts.len() == 1, "specify alloc(Type)");
@@ -538,6 +561,24 @@ impl Emitter {
         if self.eat("length") {
             self.emit("mov x0, x20");
             return Ok(Int);
+        }
+        if self.peek() == "count"
+            && self.local("count").is_err()
+            && self.tokens.get(self.pos + 1).is_none_or(|s| s != "(")
+        {
+            self.pos += 1;
+            self.emit(&format!("mov x0, #{}", self.data_len));
+            return Ok(Int);
+        }
+        if self.peek() == "data" && self.tokens.get(self.pos + 1).is_some_and(|s| s == "[") {
+            self.pos += 2;
+            ensure!(self.expr(0)? == Int, "integer data index required");
+            self.need("]")?;
+            self.emit(&format!(
+                "mov x9, #{}\n    cmp x0, x9\n    b.hs Lbounds\n    ldr x0, [x27, x0, lsl #3]",
+                self.data_len
+            ));
+            return Ok(Real);
         }
         if self.eat("input") {
             self.need("[")?;
@@ -743,7 +784,14 @@ impl Source {
         Ok(())
     }
     pub fn compile(&self) -> Result<(String, String)> {
-        let mut e = Emitter::default();
+        ensure!(
+            self.data.len() <= 16384 && self.data.iter().all(|v| v.is_finite()),
+            "invalid data buffer"
+        );
+        let mut e = Emitter {
+            data_len: self.data.len(),
+            ..Emitter::default()
+        };
         let mut bodies = vec![];
         let mut layouts = vec![];
         for (name, text) in &self.definitions {
@@ -811,7 +859,12 @@ impl Source {
             })
             .collect::<Vec<_>>()
             .join(",");
+        e.code = e
+            .code
+            .replace("FUEL_LIMIT", if e.writes { "0x4000000" } else { "65535" });
         let runtime = include_str!("pointer_runtime.rs.in")
+            .replace("/* data */", &format!("{:?}", self.data))
+            .replace("/* capacity */", if e.writes { "16777216" } else { "0" })
             .replace("/* layout */", &format!("[{layouts}]"))
             .replace("/* stride */", &e.stride().to_string())
             .replace("/* real_input */", &e.real_input.to_string())
@@ -837,6 +890,7 @@ mod tests {
                 ("List.md".into(), body.into()),
             ]),
             tests: vec![],
+            data: vec![],
         }
     }
 
@@ -872,6 +926,7 @@ mod tests {
                 ("Main.md".into(), code.into()),
             ]),
             tests: vec![],
+            data: vec![],
         }
     }
 

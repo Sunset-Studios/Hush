@@ -11,25 +11,19 @@ robot icon shows a green check.
 
 ## Experimental hushc compiler
 
-On Apple Silicon with Rust 1.89+ and Xcode Command Line Tools, try the offline
-calculator from this checkout.
+[hushc](compiler/README.md) turns Markdown into native Apple Silicon programs.
+Try the [CPU ray tracer](compiler/examples/lagoon/Project.md) with Rust 1.89+
+and Xcode Command Line Tools. The included model-generated definitions let
+you compile your first image without configuring Hush.
 
 ```sh
-cargo install --locked --path compiler
-hushc build compiler/examples/calculator
-compiler/examples/calculator/build/calculator multiply 12 8
+cargo install --locked --path compiler --force
+hushc export compiler/examples/lagoon sunset.ppm
 ```
 
-For free-form specifications, select a **dedicated Markdown folder** in Hush
-and send `/hushc build` in a project task. This sends eligible Markdown and the
-previous manifest when applicable to your selected model. Try the
-[spatial grid](compiler/README.md#3-build-a-spatial-grid) to compile a point
-record, two ARM64 functions and a dynamically allocated index from three
-Markdown files. The [BVH example](compiler/README.md#4-build-a-bvh-from-prose)
-uses typed pointers and recursive calls to build and query a hierarchy from
-prose. The [3D ray example](compiler/README.md#5-intersect-a-ray-with-a-3d-bvh)
-adds double precision and four record types to construct a sphere hierarchy
-using the surface area heuristic. See [compiler setup and limits](compiler/README.md).
+The image lands in `compiler/examples/lagoon/build/sunset.ppm`.
+[Translate the prose with Hush](compiler/README.md#compile-the-prose-with-a-model)
+or [start a new project](compiler/README.md#start-your-own-project).
 
 ## Run Hush
 

@@ -2,6 +2,7 @@ mod arm64;
 mod arrays;
 mod native;
 mod pointers;
+mod project;
 mod records;
 mod spec;
 
@@ -96,8 +97,7 @@ impl Compiler {
             .into())
     }
 
-    fn analyze(&self, root: &Path) -> Result<Program> {
-        let docs = spec::documents(root)?;
+    fn analyze(&self, docs: spec::Documents) -> Result<Program> {
         let array_project = docs.values().any(|s| {
             s.split(|c: char| !c.is_alphanumeric()).any(|word| {
                 matches!(
@@ -405,7 +405,20 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .truncate(false)
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
-        let program = self.analyze(root)?;
+        let docs = spec::documents(root)?;
+        let (program, lockfile) = if let Some(text) = docs.get("Project.md")
+            && text.lines().any(|line| line.starts_with("## "))
+            && !text.starts_with("# Program ")
+        {
+            ensure!(
+                docs.len() == 1,
+                "use only Project.md in a section-based project"
+            );
+            let (program, bytes) = self.project(root, text)?;
+            (program, Some(bytes))
+        } else {
+            (self.analyze(docs)?, None)
+        };
         let output = directory(&root.join("build"))?;
         let stage = tempfile::tempdir_in(&output)?;
         let dir = stage.path();
@@ -494,7 +507,17 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let history = directory(&self.cache.join("history"))?;
         save(&history.join(format!("{}.json", hash(&program)?)), &json)?;
         save(&self.cache.join("manifest.json"), &json)?;
-        fs::rename(self.cache.join("pending"), self.cache.join("input"))?;
+        if let Some(bytes) = lockfile {
+            if self.bridge {
+                save(&self.cache.join("hushc.lock"), &bytes)?
+            }
+            let key = self.cache.join("input");
+            if key.is_file() {
+                fs::remove_file(key)?
+            }
+        } else {
+            fs::rename(self.cache.join("pending"), self.cache.join("input"))?;
+        }
         if self.native {
             fs::rename(dir.join("candidate"), &path)?;
             Ok(path)
@@ -506,11 +529,30 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "hushc <build|emit|test|run|inspect|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
+    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        println!(
+            "hushc — compile Markdown on Apple Silicon\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc inspect PROJECT        Show the generated definitions\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/lagoon scene.ppm\nTo translate new prose, select a project in Hush and send /hushc build."
+        );
+        return Ok(());
+    }
+    let usage = "hushc <export|build|emit|test|run|inspect|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
     let [action, project, extra @ ..] = args.as_slice() else {
         bail!("{usage}")
     };
-    let root = Path::new(project).canonicalize()?;
+    if action == "init" && extra.is_empty() {
+        let root = Path::new(project);
+        fs::create_dir(root).with_context(|| format!("choose a new folder for {project}"))?;
+        let spec = root.join("Project.md");
+        fs::File::create_new(&spec)?.write_all(b"# My first program\n\n## Entry point\n\nWrite the integer function run with no arguments. Return the total of 19 and 23.\nEmpty input [] gives [42].\n")?;
+        println!(
+            "Created {}. Open {project} as a Hush project and send /hushc run run [].",
+            spec.display()
+        );
+        return Ok(());
+    }
+    let root = Path::new(project)
+        .canonicalize()
+        .with_context(|| format!("open project {project}"))?;
     let cache = directory(&root.join(".hush"))?;
     if action == "inspect" {
         println!("{}", fs::read_to_string(cache.join("manifest.json"))?);
@@ -519,17 +561,36 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             action.as_str(),
-            "build" | "emit" | "test" | "run" | "rebuild"
+            "build" | "emit" | "test" | "run" | "rebuild" | "export"
         ),
         "{usage}"
     );
     let bridge = extra.first().is_some_and(|s| s == "--bridge");
     let rest = &extra[usize::from(bridge)..];
+    let output = if action == "export" {
+        let [name] = rest else {
+            bail!("use hushc export PROJECT FILENAME")
+        };
+        ensure!(
+            name.len() <= 128
+                && name
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+            "use a plain output filename"
+        );
+        Some(root.join("build").join(name))
+    } else {
+        None
+    };
     ensure!(
         if action == "run" {
             matches!(rest.len(), 3 | 4) && rest[0] == "--"
         } else {
-            rest.is_empty()
+            action == "export" || rest.is_empty()
         },
         "{usage}"
     );
@@ -551,7 +612,11 @@ fn main() -> Result<()> {
         if native { "Verified" } else { "Emitted only" },
         path.display()
     ));
-    if action == "run" {
+    if let Some(output) = output {
+        compiler.event(native::command(
+            Command::new(&path).arg("--out").arg(output).arg("[]"),
+        )?);
+    } else if action == "run" {
         let mut cmd = Command::new(path);
         cmd.args(&rest[1..]);
         if bridge {

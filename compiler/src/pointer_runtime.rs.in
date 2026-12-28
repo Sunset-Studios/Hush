@@ -5,10 +5,45 @@ fn indexed(name: &str, input: &[i64]) -> Option<Result<Vec<i64>, String>> {
     if name != "run" {
         return None;
     }
-    Some(execute(input))
+    Some(execute(input).map(|(values, _)| values))
 }
 
-fn execute(input: &[i64]) -> Result<Vec<i64>, String> {
+#[repr(C)]
+struct Output {
+    data: *mut u8,
+    length: usize,
+    capacity: usize,
+}
+
+fn export(input: &[i64], path: &str) -> Result<(), String> {
+    use std::io::Write;
+    let (_, bytes) = execute(input)?;
+    if bytes.is_empty() {
+        return Err("program emitted no bytes".into());
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    file.write_all(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    println!("Wrote {} bytes to {path}", bytes.len());
+    Ok(())
+}
+
+fn execute(input: &[i64]) -> Result<(Vec<i64>, Vec<u8>), String> {
+    static DATA: &[f64] = &/* data */;
+    let mut bytes = Vec::<u8>::new();
+    let capacity = /* capacity */;
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|_| "output allocation failed")?;
+    bytes.resize(capacity, 0);
+    let mut output = Output {
+        data: bytes.as_mut_ptr(),
+        length: 0,
+        capacity,
+    };
     unsafe extern "C" {
         fn hush_run(
             data: *const i64,
@@ -16,6 +51,8 @@ fn execute(input: &[i64]) -> Result<Vec<i64>, String> {
             arena: *mut i64,
             end: *mut i64,
             counters: *mut usize,
+            table: *const f64,
+            output: *mut Output,
         ) -> Outcome;
     }
     const LAYOUTS: &[(&str, &[(&str, u8)])] = &/* layout */;
@@ -36,6 +73,8 @@ fn execute(input: &[i64]) -> Result<Vec<i64>, String> {
             range.start,
             range.end,
             counters.as_mut_ptr(),
+            DATA.as_ptr(),
+            &mut output,
         )
     })?;
     if std::env::var_os("HUSHC_TRACE").is_some() {
@@ -67,5 +106,6 @@ fn execute(input: &[i64]) -> Result<Vec<i64>, String> {
             }
         }
     }
-    Ok(vec![result])
+    bytes.truncate(output.length);
+    Ok((vec![result], bytes))
 }

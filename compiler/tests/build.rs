@@ -157,3 +157,43 @@ fn native_arrays_propagate_helper_errors() {
     assert_eq!(run("[81]").stdout, b"[81]\n");
     assert_eq!(run("[]").stdout, b"[]\n");
 }
+
+#[test]
+fn init_writes_a_new_project_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("starter");
+    assert!(invoke(&folder, "init").status.success());
+    let spec = folder.join("Project.md");
+    assert!(fs::read_to_string(&spec).unwrap().contains("[] gives [42]"));
+    fs::write(&spec, "mine").unwrap();
+    assert!(!invoke(&folder, "init").status.success());
+    assert_eq!(fs::read_to_string(spec).unwrap(), "mine");
+}
+
+#[test]
+fn locked_scene_rebuilds_from_data_and_rejects_stale_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Project.md", "hushc.lock"] {
+        fs::copy(Path::new("examples/lagoon").join(file), root.join(file)).unwrap();
+    }
+    let out = invoke(root, "emit");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let spec = root.join("Project.md");
+    let text = fs::read_to_string(&spec).unwrap();
+    let code = root.join(".hush/main.rs");
+    let first = fs::read(&code).unwrap();
+    fs::write(&spec, format!("{text}\n|1|2|3|4|5|6|7|8|9|10|11|12|\n")).unwrap();
+    assert!(invoke(root, "emit").status.success());
+    assert_ne!(first, fs::read(&code).unwrap());
+    fs::write(&spec, format!("{text}\n|1|2|\n")).unwrap();
+    assert!(!invoke(root, "emit").status.success());
+    fs::write(&spec, text.replace("384", "386")).unwrap();
+    let out = invoke(root, "emit");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no matching hushc.lock"));
+}

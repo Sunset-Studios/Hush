@@ -9,6 +9,9 @@ import { compiler_command } from "../../desktop/gateway_compiler.js";
 test("only explicit compiler commands invoke hushc", () => {
   const command = (content) => compiler_command([{ role: "user", content }]);
   assert.equal(command("discuss /hushc build"), null);
+  assert.deepEqual(command("/hushc export scene.ppm"), ["export", "scene.ppm"]);
+  for (const file of ["../x", "/tmp/x", "--out", ".hush", "a b"])
+    assert.throws(() => command("/hushc export " + file));
   assert.deepEqual(command("/hushc run add 2 -4"), ["run", "add", "2", "-4"]);
   assert.deepEqual(command("/hushc run lows [2, -4, 5]"), ["run", "lows", "[2, -4, 5]"]);
   assert.deepEqual(command("/hushc run lows []"), ["run", "lows", "[]"]);
@@ -317,4 +320,44 @@ test("an array project name alone does not request scratch records", async (t) =
     return reply(body.messages[0].content.includes("manifest") ? manifest : valid);
   };
   await run();
+});
+
+test("single-document projects cache by section and keep the numeric table local", async (t) => {
+  const { gateway, project, input, run } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  const write = async (n, body = "Return the first number.") =>
+    writeFile(
+      path.join(project, "Project.md"),
+      `# Demo\n## Entry\nWrite integer run, call emitval and return zero. [] gives [0].\n## Helper\n${body}\n## Data\n| sample |\n| --- |\n| ${n} |\n`
+    );
+  await write(66);
+  const prompts = [];
+  gateway.request = async (_, body) => {
+    const prompt = body.messages[1].content;
+    prompts.push(prompt);
+    assert.doesNotMatch(prompt, /sample|66|67/);
+    const content = prompt.includes("run")
+      ? "int run(){emitval();return 0;}"
+      : "int emitval(){return byte(data[0]);}";
+    return { choices: [{ message: { content } }] };
+  };
+  await run();
+  assert.equal(prompts.length, 2);
+  await write(67);
+  await run();
+  assert.equal(prompts.length, 2);
+  await write(67, "Emit the first value.");
+  await run();
+  assert.equal(prompts.length, 3);
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    input.messages[0].content = "/hushc export first.bin";
+    await run();
+    const bytes = await readFile(path.join(project, "build/first.bin"));
+    assert.deepEqual([...bytes], [67]);
+    await assert.rejects(run, /exists/i);
+    await write(256, "Emit the first value.");
+    input.messages[0].content = "/hushc export bad.bin";
+    await assert.rejects(run, /invalid byte/);
+    await assert.rejects(readFile(path.join(project, "build/bad.bin")), /ENOENT/);
+  }
 });

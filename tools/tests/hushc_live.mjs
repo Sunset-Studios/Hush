@@ -1,3 +1,4 @@
+import { frame_test } from "./hushc_live_frame.mjs";
 import { sah_test } from "./hushc_live_sah.mjs";
 import { bvh_test } from "./hushc_live_bvh.mjs";
 import { spatial_test } from "./hushc_live_index.mjs";
@@ -39,6 +40,7 @@ try {
       apiBase: endpoint + "/v1",
     });
   }
+  await frame_test(gateway, model, root, native);
   await sah_test(gateway, model, root, native);
   await bvh_test(gateway, model, root, native);
   await spatial_test(gateway, model, root, native);

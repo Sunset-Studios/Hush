@@ -68,7 +68,7 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
     let defaults = if records.contains("const REAL_INPUT:") {
         ""
     } else {
-        "const REAL_INPUT: bool = false;\nconst REAL_OUTPUT: bool = false;\n"
+        "const REAL_INPUT: bool = false;\nconst REAL_OUTPUT: bool = false;\nfn export(_: &[i64],_:&str)->Result<(),String>{Err(\"this project does not emit bytes\".into())}\n"
     };
     include_str!("runtime.rs.in")
         .replace("/* numeric defaults */", defaults)

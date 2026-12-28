@@ -23,6 +23,12 @@ export function compiler_command(messages) {
   const text = last.content.trim();
   if (!/^\/hushc(?:\s|$)/.test(text)) return null;
   const [, action, ...args] = text.split(/\s+/);
+  if (
+    action === "export" &&
+    args.length === 1 &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(args[0])
+  )
+    return [action, ...args];
   if (["build", "test", "emit", "rebuild"].includes(action) && !args.length) return [action];
   if (
     action === "run" &&
@@ -32,7 +38,9 @@ export function compiler_command(messages) {
       valid_array(args.slice(1).join(" ")))
   )
     return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
-  throw new Error("Use /hushc build, emit, test, rebuild or run OP LEFT RIGHT / run OP [1,2,3].");
+  throw new Error(
+    "Use /hushc build, export FILE, emit, test, rebuild or run OP LEFT RIGHT / run OP [1,2,3]."
+  );
 }
 
 export async function run_compiler(command, project, complete, on_event, signal) {
@@ -42,7 +50,8 @@ export async function run_compiler(command, project, complete, on_event, signal)
   if (project === homedir()) throw new Error("Select a dedicated Markdown project first.");
   if (!path.isAbsolute(bin)) throw new Error("HUSHC_BIN must be an absolute path.");
   const argv = [action, project, "--bridge"];
-  if (args.length) argv.push("--", ...args);
+  if (action === "export") argv.push(...args);
+  else if (args.length) argv.push("--", ...args);
   const child = spawn(bin, argv, {
     cwd: homedir(),
     env: {
