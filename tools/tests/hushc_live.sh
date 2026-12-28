@@ -22,21 +22,29 @@ download https://github.com/ggml-org/llama.cpp/releases/download/b9000/llama-b90
 download https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
   model.gguf 724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7
 tar -xzf "$work/server.tar.gz" -C "$work" --strip-components 1
-"$work/llama-server" -m "$work/model.gguf" -a qwen2.5-coder-3b --port 18085 \
-  -c 4096 -b 256 -ub 128 -np 1 -ngl 0 --temp 0 --seed 42 -t 2 -tb 2 --no-repack >"$work/server.log" 2>&1 &
-server_pid=$!
-for attempt in {1..90}; do
-  if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
-  if curl -fs http://127.0.0.1:18085/health >/dev/null; then
-    export HUSH_CONTEXT_TOKENS=4096 HUSHC_BIN="$PWD/compiler/target/debug/hushc"
-    echo "Direct Hush gateway"
-    node tools/tests/hushc_live.mjs --direct
-    echo "Hush with LiteLLM"
-    node tools/tests/hushc_live.mjs
-    grep 'POST /v1/chat/completions' "$work/server.log"
-    exit 0
-  fi
-  sleep 1
-done
-tail -50 "$work/server.log"
-exit 1
+
+# Start each route with the same empty model context and seed.
+run_route() {
+  "$work/llama-server" -m "$work/model.gguf" -a qwen2.5-coder-3b --port 18085 \
+    -c 4096 -b 256 -ub 128 -np 1 -ngl 0 --temp 0 --seed 42 -t 2 -tb 2 --no-repack >"$work/server.log" 2>&1 &
+  server_pid=$!
+  for attempt in {1..90}; do
+    if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
+    if curl -fs http://127.0.0.1:18085/health >/dev/null; then
+      export HUSH_CONTEXT_TOKENS=4096 HUSHC_BIN="$PWD/compiler/target/debug/hushc"
+      node tools/tests/hushc_live.mjs "$@"
+      grep 'POST /v1/chat/completions' "$work/server.log"
+      kill "$server_pid"
+      wait "$server_pid" || true
+      server_pid=
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+echo "Direct Hush gateway"
+run_route --direct
+echo "Hush with LiteLLM"
+run_route

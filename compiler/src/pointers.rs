@@ -249,12 +249,29 @@ impl Emitter {
                 "duplicate, reserved or excess function {name}"
             );
             self.need("(")?;
-            let mut params = vec![];
+            let mut params: Vec<(String, Ty)> = vec![];
             self.eat("void");
             if !self.eat(")") {
                 loop {
                     ensure!(params.len() < 8, "too many arguments");
-                    let ty = self.kind()?;
+                    // Allow grouped scalar parameters such as (double x, y).
+                    // A pointer parameter always needs its own explicit type.
+                    let grouped = self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(|s| matches!(s.as_str(), "," | ")"));
+                    let ty = if grouped {
+                        params
+                            .last()
+                            .map(|p| p.1)
+                            .filter(|t| matches!(t, Int | Real))
+                            .with_context(|| {
+                                format!("missing type for {} in {name}", self.peek())
+                            })?
+                    } else {
+                        self.kind()
+                            .with_context(|| format!("parameter {} of {name}", params.len() + 1))?
+                    };
                     params.push((self.id()?, ty));
                     if !self.eat(",") {
                         break;
@@ -989,6 +1006,26 @@ mod tests {
                 .unwrap();
             assert_eq!(out.status.code(), Some(1), "{input}");
             assert!(out.stdout.is_empty());
+        }
+    }
+
+    #[test]
+    fn grouped_scalar_parameters() {
+        let code = "double f(double x, y, int a, b) { return x*y+a+b; } double run() { return f(1,2,3,4); }";
+        let expanded = code.replace("x, y, int a, b", "x, double y, int a, int b");
+        assert_eq!(
+            pair(code).compile().unwrap(),
+            pair(&expanded).compile().unwrap()
+        );
+        for params in ["x, y", "A *x, y"] {
+            let bad = format!("int run({params}) {{ return 0; }}");
+            assert!(
+                pair(&bad)
+                    .compile()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("missing type")
+            );
         }
     }
 
