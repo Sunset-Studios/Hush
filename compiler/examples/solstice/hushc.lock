@@ -35,6 +35,10 @@
     "fingerprint": "1f861e81ba0bc5a4a52755af6272e864ef9ab98f2e0204cccf895b11aac5120b",
     "code": "```c\ndouble diffuse(int i) {\n    double x = data[i + 12];\n    double y = data[i + 13];\n    double z = data[i + 14];\n    return max(0.0, -0.48 * x + 0.64 * y - 0.60 * z);\n}\n```"
   },
+  "Extent": {
+    "fingerprint": "c2f6e1ab5dc4845b277294817661b5798e4fa24c2f5ca09a23ff5f731de0f4c1",
+    "code": "```c\nint extent() {\n    return count;\n}\n```"
+  },
   "Frame": {
     "fingerprint": "902b03bd2572819f5785f717322418b3cee11e9fb3f3d2682cbb40c8513e1da4",
     "code": "```c\nint frame(Node *root, int row, int end) {\n    Ray *r = camera();\n    int pixels = 0;\n    while (row < end) {\n        int col = 0;\n        while (col < 384) {\n            double x = (col - 191.5) / 240.0;\n            double y = (119.5 - row) / 240.0;\n            paint(root, r, x, y, row);\n            col++;\n            pixels++;\n        }\n        row++;\n    }\n    return pixels;\n}\n```"
@@ -104,8 +108,8 @@
     "code": "```c\nint trace(Node *p, Ray *r) {\n    if (p == NULL) return 0;\n    if (slabs(p->box, r) == 0) return 0;\n    if (p->left == NULL) {\n        double t = hit(p->offset, r);\n        if (t > 0.00001 && t < r->limit) {\n            r->limit = t;\n            r->index = p->offset;\n        }\n        return 0;\n    }\n    return trace(p->left, r) + trace(p->right, r);\n}\n```"
   },
   "Tree": {
-    "fingerprint": "4eaabdbebdbbc3d2da7dc9f6f01df7ad0bcf79191515b130e61c88beb1e39793",
-    "code": "Node *tree() {\n    Node *head = NULL;\n    int i = 0;\n    while (i < count) {\n        Node *p = leaf(i);\n        p->next = head;\n        head = p;\n        i += 16;\n    }\n    return build(head);\n}"
+    "fingerprint": "101b01d629840d6b43827b99df212a05fea900ef579fe61c25c6d729c2dddfec",
+    "code": "Node *tree() {\n    int n = extent();\n    Node *head = NULL;\n    int i = 0;\n    while (i < n) {\n        Node *p = leaf(i);\n        p->next = head;\n        head = p;\n        i += 16;\n    }\n    return build(head);\n}"
   },
   "Union": {
     "fingerprint": "2c9f93c38b1e700b2b663a008468093b1eb97f9cd7a8b4896685eb10365cbb49",

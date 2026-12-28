@@ -118,12 +118,16 @@ recursive builds of s's low and high lists respectively. Set p's box to
 the result of merge on its left child's box and right child's box.
 Return p.
 
+## Extent
+
+Define only the integer function extent with no parameters. Return the global integer count, which is the number of values in data.
+
 ## Tree
 
 Write only the function tree returning a Node pointer with no parameters.
-The global integer count is the size of a static table of triangles.
+Set integer n to the result of calling the existing function named extent with no arguments.
 Start Node pointer head at NULL. Start integer i at zero.
-While i is less than count, set Node pointer p to the result of calling
+While i is less than n, set Node pointer p to the result of calling
 leaf with i, set p's next to head, set head to p and add sixteen to i.
 Finally return the result of calling build with head.
 
@@ -276,10 +280,8 @@ The combined result for empty input [] gives [92160].
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | -18 | 6 | 19 | -1 | 0.4 | 19 | -1 | -1 | 19 | 187 | 103 | 115 | -0.0 | 0.0 | -1.0 | 1 |
 | -18 | 6 | 19 | -1 | -1 | 19 | -18 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
-| -1 | 0.4 | 19 | 7 | 1.3 | 19 | 7 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
-| -1 | 0.4 | 19 | 7 | -1 | 19 | -1 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
-| 7 | 1.3 | 19 | 17 | 6 | 19 | 17 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
-| 7 | 1.3 | 19 | 17 | -1 | 19 | 7 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
+| -1 | 0.4 | 19 | 17 | 6 | 19 | 17 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
+| -1 | 0.4 | 19 | 17 | -1 | 19 | -1 | -1 | 19 | 187 | 103 | 115 | 0.0 | 0.0 | -1.0 | 1 |
 | -12 | 4.8 | 13 | -1 | -0.6 | 13 | -1 | -1 | 13 | 86 | 66 | 115 | 0.0 | 0.0 | -1.0 | 1 |
 | -12 | 4.8 | 13 | -1 | -1 | 13 | -12 | -1 | 13 | 86 | 66 | 115 | 0.0 | 0.0 | -1.0 | 1 |
 | -1 | -0.6 | 13 | 3 | 0.56 | 13 | 3 | -1 | 13 | 86 | 66 | 115 | 0.0 | 0.0 | -1.0 | 1 |
