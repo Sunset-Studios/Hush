@@ -30,13 +30,28 @@ export async function tidepool_test(gateway, model, root, native, direct) {
   // Inspect the actual completion boundary. Match every section's text to
   // one model response, then require the published definitions to match.
   const responses = new Map();
+  let retries = 0;
   const request = gateway.request.bind(gateway);
-  gateway.request = async (url, body, ...rest) => {
-    if (url !== "/v1/chat/completions") return request(url, body, ...rest);
+  gateway.request = async (url, body, key, timeout, signal, method, onRetry, onAttempt) => {
+    if (url !== "/v1/chat/completions")
+      return request(url, body, key, timeout, signal, method, onRetry, onAttempt);
     const input = body.messages.at(-1).content;
     const section = [...sections].find(([, value]) => value === input)?.[0];
     assert.ok(section && !responses.has(section), "unexpected or duplicate model input");
-    const reply = await request(url, body, ...rest);
+    // Slow CPU inference can trigger transport retries within one completion.
+    const reply = await request(
+      url,
+      body,
+      key,
+      timeout,
+      signal,
+      method,
+      (label) => {
+        retries++;
+        onRetry?.(label);
+      },
+      onAttempt
+    );
     const answer = reply.choices[0].message.content.trim();
     assert.ok(answer);
     responses.set(section, answer);
@@ -56,7 +71,8 @@ export async function tidepool_test(gateway, model, root, native, direct) {
       project
     );
     console.log("Tidepool generation", route, model, result.turn_usage);
-    assert.equal(result.turn_usage.requests, sections.size);
+    console.log("Transport retries", retries);
+    assert.equal(result.turn_usage.requests, sections.size + retries);
     assert.ok(result.turn_usage.output > 0);
     assert.equal(responses.size, sections.size);
     const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
