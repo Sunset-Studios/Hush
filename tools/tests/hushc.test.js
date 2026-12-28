@@ -494,3 +494,18 @@ test(
     assert.equal(requests.length, 4);
   }
 );
+
+test("Grid.md in a multi-file project still uses document analysis", async (t) => {
+  const { project, gateway, run } = await setup(t);
+  await writeFile(path.join(project, "Grid.md"), "## Examples\nReturn the larger of two integers.");
+  const answers = [manifest, valid];
+  gateway.request = async (_, body) => {
+    if (answers.length === 2) {
+      const docs = JSON.parse(body.messages.at(-1).content).documents;
+      assert.deepEqual(Object.keys(docs).sort(), ["Grid.md", "Math.md"]);
+    }
+    return reply(answers.shift());
+  };
+  await run();
+  assert.equal(answers.length, 0);
+});

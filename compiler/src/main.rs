@@ -407,8 +407,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
         let docs = spec::documents(root)?;
-        if let Some(task) = docs.get("Grid.md") {
-            ensure!(docs.len() == 1, "use Grid.md alone");
+        if docs.len() == 1
+            && let Some(task) = docs.get("Grid.md")
+            && task.lines().any(|s| s == "## Examples")
+        {
             return self.grid(root, task);
         }
         let (program, lockfile) = if docs.contains_key("Brief.md") {
