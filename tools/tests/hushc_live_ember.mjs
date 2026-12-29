@@ -83,7 +83,16 @@ export async function verifyEclipse(project, emulator) {
 
 export async function goal_test(gateway, model, root, native, scene) {
   const project = path.join(root, scene);
-  await cp(`compiler/tests/fixtures/briefs/${scene}/Goal.md`, path.join(project, "Goal.md"));
+  const goal = path.join(project, "Goal.md");
+  if (scene === "readme") {
+    const guide = await readFile("compiler/README.md", "utf8");
+    const example = guide.match(/```md\n(## Discover[\s\S]*?)```/);
+    assert.ok(example, "missing discovery quick start");
+    await mkdir(project);
+    await writeFile(goal, example[1]);
+  } else {
+    await cp(`compiler/tests/fixtures/briefs/${scene}/Goal.md`, goal);
+  }
   assert.deepEqual(await readdir(project), ["Goal.md"]);
   const transcript = [];
   const request = gateway.request.bind(gateway);
@@ -107,7 +116,7 @@ export async function goal_test(gateway, model, root, native, scene) {
         project
       );
     const result = await invoke(native ? "/hushc rebuild" : "/hushc emit");
-    assert.ok(result.turn_usage.requests >= 3);
+    assert.ok(result.turn_usage.requests >= (scene === "readme" ? 2 : 3));
     const build = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
     const graph = new Map(
       build.plan.functions.map((f) => [
@@ -116,10 +125,13 @@ export async function goal_test(gateway, model, root, native, scene) {
       ])
     );
     console.log(scene, "graph", graph, build.repairs);
-    assert.ok(
-      graph.get("run").some((a) => a !== "run" && graph.get(a).some((b) => b !== a && b !== "run")),
-      "expected recursive decomposition"
-    );
+    if (scene !== "readme")
+      assert.ok(
+        graph
+          .get("run")
+          .some((a) => a !== "run" && graph.get(a).some((b) => b !== a && b !== "run")),
+        "expected recursive decomposition"
+      );
     for (const source of [...build.plan.records, ...Object.values(build.bodies)]) {
       const compact = (s) => s.replace(/\/\/[^\n]*/g, "").replace(/\s/g, "");
       assert.ok(
@@ -128,7 +140,7 @@ export async function goal_test(gateway, model, root, native, scene) {
       );
     }
     assert.equal((await invoke("/hushc emit")).turn_usage.requests, 0);
-    if (scene === "eclipse") {
+    if (scene !== "ember") {
       const algorithms = Object.values(build.algorithms).flat();
       assert.ok(algorithms.length > 0);
       for (const idea of algorithms)
@@ -136,7 +148,23 @@ export async function goal_test(gateway, model, root, native, scene) {
           transcript.some((t) => t.answer.trim() === idea),
           "missing algorithm provenance"
         );
-      if (native) await verifyEclipse(project);
+      if (native && scene === "eclipse") await verifyEclipse(project);
+      if (native && scene === "readme") {
+        const binary = path.join(project, "build/program");
+        for (const [input, expected] of [
+          [[5, 2, 4, 6, 8], 4],
+          [[-5, -3, -3, 7, 2], 2],
+          [[9, 8, 7], 1],
+          [[1, 2, 3, 4, -1], 4],
+        ]) {
+          const output = execFileSync(binary, ["run", JSON.stringify(input)], {
+            encoding: "utf8",
+            timeout: 10000,
+          });
+          assert.deepEqual(JSON.parse(output), [expected]);
+        }
+        console.log("Verified discovery quick start");
+      }
     } else if (native) await verifyEmber(project);
   } finally {
     gateway.request = request;

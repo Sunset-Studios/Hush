@@ -44,6 +44,7 @@ async function run() {
   }
   if (process.env.HUSHC_SCENE === "ember") {
     await goal_test(gateway, model, root, native, "eclipse");
+    await goal_test(gateway, model, root, native, "readme");
     return goal_test(gateway, model, root, native, "ember");
   }
   if (process.env.HUSHC_SCENE === "moon") return grid_test(gateway, model, root, native);

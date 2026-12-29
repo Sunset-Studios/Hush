@@ -652,6 +652,11 @@ impl Emitter {
             return Ok(Real);
         }
         if self.eat("input") {
+            if self.eat(".") {
+                self.need("length")?;
+                self.emit("mov x0, x20");
+                return Ok(Int);
+            }
             self.need("[")?;
             ensure!(self.expr(0)? == Int, "integer index required");
             self.need("]")?;
@@ -1111,6 +1116,28 @@ mod tests {
                 .unwrap();
             assert_eq!(out.status.code(), Some(1), "{input}");
             assert!(out.stdout.is_empty());
+        }
+    }
+
+    #[test]
+    fn input_length_is_an_alias_for_the_read_only_length() {
+        let asm = |expr: &str| {
+            source(&format!("int run() {{ return {expr}; }}"))
+                .compile()
+                .unwrap()
+                .0
+        };
+        assert_eq!(asm("input.length"), asm("length"));
+        for invalid in [
+            "input.length = 0;",
+            "return input.size;",
+            "return input.length();",
+        ] {
+            assert!(
+                source(&format!("int run() {{ {invalid} }}"))
+                    .compile()
+                    .is_err()
+            );
         }
     }
 
