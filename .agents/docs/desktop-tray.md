@@ -28,8 +28,9 @@ with `?tray=1` to fill the popup. Width and height in `desktop/config.js` are
 device-independent pixels. Set `icon` to an app-relative image path (if you
 change the path, include the new file in `build.files` in `package.json`).
 `open_label` and `quit_label` set the text of the native tray menu.
-macOS uses the monochrome `robotTemplate.png` for menu bar contrast. The
-header uses `desktop/icons/robot.svg` directly; other trays use its `hush.png` export.
+macOS uses the monochrome `robotTemplate.png` for menu bar contrast. Other trays
+use `hush.png`. The dropdown header starts with the project and branch selectors;
+the full-session header uses `desktop/icons/robot.svg`.
 The panel sends `hush:session-status` through the preload for both chat and
 project runs. `running` and `ready` show an amber clock and a green checkmark
 at the upper right. macOS selects `Light` and `Dark` variants via `nativeTheme`
