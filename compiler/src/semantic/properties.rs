@@ -58,6 +58,27 @@ pub fn extract_properties(docs: &mut spec::Documents) -> Result<Requests> {
 
 const PROMPT: &str = r#"Translate this single requirement completely into an array of executable properties. Only ["commutative","idempotent",{"min":0},{"max":12},"length","sorted","permutation"] are allowed. Use only relevant items and actual integer bounds. Min/max are inclusive bounds on each successful result element. For binary integers commutative means swapping inputs preserves result and error; idempotent means f(x,x)=x. For arrays length preserves the input length, sorted means nondecreasing and permutation preserves the input multiset. If not fully expressible return []. No other text."#;
 
+// Some models return one tagged bound as a pair instead of a list of
+// externally tagged rules. Accept only these exact integer pairs.
+fn decode_rules(reply: &str) -> Result<Vec<Rule>> {
+    let value: serde_json::Value = crate::structured::decode(reply)?;
+    if let Some([tag, n]) = value.as_array().map(Vec::as_slice)
+        && let Some(bound) = n.as_i64()
+    {
+        match tag.as_str() {
+            Some("min") => return Ok(vec![Rule::Min(bound)]),
+            Some("max") => return Ok(vec![Rule::Max(bound)]),
+            _ => {}
+        }
+    }
+    let rules: Vec<Rule> = serde_json::from_value(value)?;
+    ensure!(
+        (1..=8).contains(&rules.len()),
+        "expected one to eight executable properties"
+    );
+    Ok(rules)
+}
+
 fn translate(c: &Compiler, kind: &str, text: &str) -> Result<Vec<Rule>> {
     use Rule::*;
     let s = text.trim_end_matches('.').to_ascii_lowercase();
@@ -80,13 +101,10 @@ fn translate(c: &Compiler, kind: &str, text: &str) -> Result<Vec<Rule>> {
                 c.bridge && !c.offline,
                 "unsupported property '{text}', use a supported form or provide a model"
             );
-            let rules: Vec<Rule> = crate::structured::decode(
+            let rules = decode_rules(
                 &c.request(PROMPT, serde_json::json!({"kind":kind,"requirement":text}))?,
-            )?;
-            ensure!(
-                (1..=8).contains(&rules.len()),
-                "unsupported property '{text}'"
-            );
+            )
+            .with_context(|| format!("unsupported property '{text}'"))?;
             c.event(format!("Property '{text}' interpreted as {rules:?}"));
             return Ok(rules);
         }
@@ -212,5 +230,28 @@ impl Graph {
             }
         }
         Ok(cases)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accept_exact_bound_pairs_without_guessing() {
+        assert_eq!(decode_rules(r#"["min",0]"#).unwrap(), vec![Rule::Min(0)]);
+        assert_eq!(decode_rules(r#"["max",-2]"#).unwrap(), vec![Rule::Max(-2)]);
+        assert_eq!(
+            decode_rules(r#"[{"min":1},{"max":8}]"#).unwrap(),
+            vec![Rule::Min(1), Rule::Max(8)]
+        );
+        for invalid in [
+            r#"["min","0"]"#,
+            r#"["max",1.5]"#,
+            r#"["min",1,2]"#,
+            r#"["unknown",0]"#,
+            "[]",
+        ] {
+            assert!(decode_rules(invalid).is_err(), "{invalid}");
+        }
     }
 }

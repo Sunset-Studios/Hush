@@ -237,14 +237,17 @@ async function switchback() {
     gain +
     "\n\n" +
     extra +
-    "\n\n## Entry\nWrite only the integer function run with no parameters. " +
+    "\n\n## Entry\nWrite only the integer function run with no parameters. The integer functions it calls already exist in separate files. Never define them here. " +
     entry +
     "\n" +
     examples +
     "\n";
   await build(
     "ascent",
-    brief("Return the result of calling climb with no arguments.", "[0,4,9,2,10] gives [13].")
+    brief(
+      "The only statement in run returns the value from calling the existing function climb without arguments.",
+      "[0,4,9,2,10] gives [13]."
+    )
   );
   routes(0);
   const second =
@@ -255,7 +258,7 @@ async function switchback() {
   ]);
   routes(1);
   const third = brief(
-    "If the first input equals two return the sum of climb and drop, both called with no arguments. " +
+    "If input at index zero equals two return the sum of climb and drop, both called with no arguments. " +
       second,
     "[2,4,9,2,10] gives [20].",
     descent
@@ -293,8 +296,8 @@ async function switchback() {
     "negative",
     third
       .replace(
-        "If the first input equals two",
-        "If the first input equals three return negative one. If the first input equals two"
+        "If input at index zero equals two",
+        "If input at index zero equals three return negative one. If input at index zero equals two"
       )
       .replace("[2,4,9,2,10] gives [20].", "[3,5,8] gives [-1]."),
     /violates .*bounds.*\[3,5,8\]/
