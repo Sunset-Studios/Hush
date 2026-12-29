@@ -31,9 +31,13 @@ impl Target {
         }
         Ok(arch)
     }
+    #[cfg(test)]
     pub fn lower(self, code: &[crate::ir::Inst]) -> Result<String> {
+        self.emit(code, true)
+    }
+    pub fn emit(self, code: &[crate::ir::Inst], optimize: bool) -> Result<String> {
         match self {
-            Self::X86_64 => x86::lower(code, cfg!(target_os = "macos")),
+            Self::X86_64 => x86::lower(code, cfg!(target_os = "macos"), optimize),
             Self::Arm64 => arm64::lower(
                 code,
                 !cfg!(all(target_os = "linux", target_arch = "aarch64")),

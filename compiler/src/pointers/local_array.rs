@@ -140,15 +140,22 @@ mod tests {
         let code = "int f(int i){int a[3]={4,5};a[2]=1;if(i>0)a[2]+=f(i-1);return a[2];}
         int run(){int a[3]={3,2}; int i=input[0]; a[i]+=f(3);return a[i]+a.length;}";
         let (asm, runtime) = program(code).compile().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        std::fs::write(dir.join("run.s"), target.lower(&asm).unwrap()).unwrap();
-        target.assemble(dir, "run").unwrap();
-        native::link_program(dir, &[], &[], &runtime, true).unwrap();
-        native::check(dir, "run [0] [10]\nrun [1] [9]\nrun [2] [7]\n").unwrap();
-        for i in [-1, 3] {
-            let e = native::check(dir, &format!("run [{i}] [0]\n")).unwrap_err();
-            assert!(e.to_string().contains("bounds"), "{e}");
+        for enabled in [false, true] {
+            let ir = if enabled {
+                crate::optimize::optimize(&asm)
+            } else {
+                asm.clone()
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            std::fs::write(dir.join("run.s"), target.emit(&ir, enabled).unwrap()).unwrap();
+            target.assemble(dir, "run").unwrap();
+            native::link_program(dir, &[], &[], &runtime, true).unwrap();
+            native::check(dir, "run [0] [10]\nrun [1] [9]\nrun [2] [7]\n").unwrap();
+            for i in [-1, 3] {
+                let e = native::check(dir, &format!("run [{i}] [0]\n")).unwrap_err();
+                assert!(e.to_string().contains("bounds"), "{e}");
+            }
         }
     }
 }

@@ -120,10 +120,29 @@ build or emit. This diagnostic format can change between compiler versions.
 
 The [ARM64](src/target/arm64.rs) and [x86-64](src/target/x86.rs) backends
 each translate IR directly to native assembly. Each owns its calling convention,
-frame layout and instruction selection. x86-64 still uses stack slots for
-virtual registers. To add an ISA, implement the IR operations in a new backend
-and register it in [Target](src/target.rs). The [runtime and linker](src/native.rs)
-are shared.
+frame layout and instruction selection. To add an ISA, implement the IR
+operations in a new backend and register it in [Target](src/target.rs).
+The [runtime and linker](src/native.rs) are shared.
+
+## Compare optimized builds
+
+Optimization is on by default. The shared pass folds integer constants,
+removes overwritten values and replaces short stack round trips with copies
+when safe. The x86-64 backend assigns frequently used integer slots to CPU
+registers, spills the rest to the stack and tracks when comparisons need
+saving across branches. ARM64 keeps its existing register mapping.
+
+Use `--no-opt` with `build`, `test`, `run` or `emit` to disable these passes.
+Both paths run the same checks during native builds. Inspect each result
+before the next build replaces it.
+
+```sh
+hushc emit Math.md --target x86_64 --no-opt
+hushc inspect Math.md --ir > before.ir
+hushc emit Math.md --target x86_64
+hushc inspect Math.md --ir > after.ir
+diff -u before.ir after.ir
+```
 
 ## Render Tidepool
 

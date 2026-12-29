@@ -13,7 +13,8 @@ robot icon shows a green check.
 
 [hushc](compiler/README.md) is an experimental general-purpose agentic compiler.
 Describe behavior and tests in Markdown. A model plans the program, and hushc
-checks it and lowers a shared intermediate representation (IR) to native assembly.
+checks the program, optimizes its intermediate representation (IR) and
+generates native assembly.
 The resulting executable runs without a model. It supports numeric work,
 recursive data structures and parallel computation.
 

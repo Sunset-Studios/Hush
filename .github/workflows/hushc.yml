@@ -39,7 +39,15 @@ jobs:
       - run: cargo test --locked --manifest-path compiler/Cargo.toml
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
-      - run: compiler/target/debug/hushc build compiler/examples/tidepool/Project.md
+      - name: Compare native Tidepool renders with and without optimization
+        run: |
+          project=compiler/examples/tidepool/Project.md
+          program=compiler/examples/tidepool/.Project.md.hushc/build/program
+          compiler/target/debug/hushc build "$project" --no-opt
+          "$program" --out "$RUNNER_TEMP/baseline.ppm" '[1]'
+          compiler/target/debug/hushc build "$project"
+          "$program" --out "$RUNNER_TEMP/optimized.ppm" '[1]'
+          cmp "$RUNNER_TEMP/baseline.ppm" "$RUNNER_TEMP/optimized.ppm"
 
   native:
     # Give the model trials the first two Mac slots. Run the regression suite

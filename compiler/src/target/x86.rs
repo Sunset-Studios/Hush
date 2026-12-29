@@ -4,17 +4,13 @@ use crate::ir::{Inst::*, Offset::*, Value::*, *};
 use anyhow::Result;
 use std::fmt::Write;
 
-fn reg(r: Slot) -> String {
+mod allocation;
+use allocation::Allocation;
+fn spill(r: Slot) -> String {
     if r == ZERO {
         "0".into()
     } else {
         format!("QWORD PTR [rbp-{}]", 8 * (r + 1))
-    }
-}
-fn arg(v: Value) -> String {
-    match v {
-        Reg(r) => reg(r),
-        Imm(n) => (n as i64).to_string(),
     }
 }
 fn cc(c: Cond) -> &'static str {
@@ -41,11 +37,43 @@ const SAVE: &str = "pushfq\npop QWORD PTR [rbp-224]";
 const RESTORE: &str = "push QWORD PTR [rbp-224]\npopfq";
 const ENTRY: &str = "push rbp\nmov rbp,rsp\nsub rsp,224";
 
-pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
+pub(super) fn lower(code: &[Inst], macho: bool, optimize: bool) -> Result<String> {
     let mut out = String::from(".intel_syntax noprefix\n.text\n");
     let prefix = if macho { "_" } else { "" };
     macro_rules! emit { ($($arg:tt)*) => {writeln!(out,$($arg)*)?} }
-    for op in code {
+    let plan = if optimize {
+        Allocation::plan(code)
+    } else {
+        Allocation::default()
+    };
+    let reg = |s: Slot| {
+        plan.regs
+            .get(s)
+            .copied()
+            .flatten()
+            .map_or_else(|| spill(s), String::from)
+    };
+    let arg = |v: Value| match v {
+        Reg(s) => reg(s),
+        Imm(n) => (n as i64).to_string(),
+    };
+    let saves = if optimize {
+        allocation::flag_saves(code)
+    } else {
+        vec![true; code.len()]
+    };
+    let prologue = format!("{ENTRY}\n{}", plan.save);
+    let epilogue = format!("{}leave\nret", plan.restore);
+    for (i, op) in code.iter().enumerate() {
+        let save = if saves[i] { SAVE } else { "" };
+        let restore = if optimize
+            && i > 0
+            && crate::optimize::effects(&code[i - 1]).1 & crate::optimize::FLAGS != 0
+        {
+            ""
+        } else {
+            RESTORE
+        };
         match *op {
             Scalar(ref name) | Array(ref name) => {
                 emit!(".globl {prefix}hush_{name}\n{prefix}hush_{name}:");
@@ -55,7 +83,7 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                     );
                 }
                 emit!(
-                    "{ENTRY}\nmov {},rdi\nmov {},rsi\nmov {},rdx\nmov {},r8",
+                    "{prologue}mov {},rdi\nmov {},rsi\nmov {},rdx\nmov {},r8",
                     reg(0),
                     reg(1),
                     reg(2),
@@ -63,7 +91,7 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                 );
             }
             Run(fuel) => {
-                emit!(".globl {prefix}hush_run\n{prefix}hush_run:\n{ENTRY}");
+                emit!(".globl {prefix}hush_run\n{prefix}hush_run:\n{prologue}");
                 for (slot, src) in [
                     (INPUT, "rdi"),
                     (LENGTH, "rsi"),
@@ -82,9 +110,9 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                     reg(FRAME)
                 );
             }
-            Finish => emit!("mov rax,{}\nmov rdx,{}\nleave\nret", reg(0), reg(1)),
+            Finish => emit!("mov rax,{}\nmov rdx,{}\n{epilogue}", reg(0), reg(1)),
             Return => emit!(
-                "mov rax,{}\nmov rdx,{}\nmov r8,{}\nleave\nret",
+                "mov rax,{}\nmov rdx,{}\nmov r8,{}\n{epilogue}",
                 reg(0),
                 reg(1),
                 reg(4)
@@ -110,7 +138,7 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
             ),
             Label(ref l) => emit!("{l}:"),
             Jump(ref l) => emit!("jmp {l}"),
-            Branch(c, ref l) => emit!("{RESTORE}\nj{} {l}", cc(c)),
+            Branch(c, ref l) => emit!("{restore}\nj{} {l}", cc(c)),
             IfZero(a, ref l) | IfNonzero(a, ref l) => {
                 let j = if matches!(op, IfZero(..)) {
                     "jz"
@@ -160,13 +188,19 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                 reg(b),
                 reg(i)
             ),
+            Copy(a, v)
+                if plan.regs[a].is_some()
+                    || matches!(v,Reg(s) if s<ZERO && plan.regs[s].is_some()) =>
+            {
+                emit!("mov {},{}", reg(a), arg(v))
+            }
             Copy(a, v) => emit!("mov rax,{}\nmov {},rax", arg(v), reg(a)),
-            ReplaceLow16(a, n) => emit!("mov WORD PTR [rbp-{}],{n}", 8 * (a + 1)),
+            ReplaceLow16(a, n) => emit!("mov rax,{}\nmov ax,{n}\nmov {},rax", reg(a), reg(a)),
             Unary(u, a, b) => {
                 emit!("mov rax,{}", reg(b));
                 match u {
                     UnaryOp::Neg => emit!("neg rax"),
-                    UnaryOp::NegFlags => emit!("neg rax\n{SAVE}"),
+                    UnaryOp::NegFlags => emit!("neg rax\n{save}"),
                     UnaryOp::Not => emit!("not rax"),
                     UnaryOp::LeadingZeros => {
                         emit!("bsr rcx,rax\nmov rax,-1\ncmovz rcx,rax\nmov rax,63\nsub rax,rcx")
@@ -183,8 +217,8 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                 match i {
                     Add => emit!("add rax,rcx"),
                     Sub => emit!("sub rax,rcx"),
-                    AddFlags => emit!("add rax,rcx\ncmc\n{SAVE}"),
-                    SubFlags => emit!("sub rax,rcx\n{SAVE}"),
+                    AddFlags => emit!("add rax,rcx\ncmc\n{save}"),
+                    SubFlags => emit!("sub rax,rcx\n{save}"),
                     And => emit!("and rax,rcx"),
                     Or => emit!("or rax,rcx"),
                     Xor => emit!("xor rax,rcx"),
@@ -226,7 +260,7 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                     CompareSum(..) => emit!("add rax,rcx\ncmc"),
                     _ => emit!("test rax,rcx\ncmc"),
                 }
-                emit!("{SAVE}");
+                emit!("{save}");
             }
             CheckProduct(hi, lo) => emit!(
                 "mov rax,{}\nsar rax,63\ncmp rax,{}\njne Loverflow",
@@ -239,13 +273,13 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                 reg(a)
             ),
             Select(a, b, c, k) => emit!(
-                "mov rax,{}\nmov rcx,{}\n{RESTORE}\ncmov{} rax,rcx\nmov {},rax",
+                "mov rax,{}\nmov rcx,{}\n{restore}\ncmov{} rax,rcx\nmov {},rax",
                 reg(c),
                 reg(b),
                 cc(k),
                 reg(a)
             ),
-            Bool(a, k) => emit!("mov eax,0\n{RESTORE}\nset{} al\nmov {},rax", cc(k), reg(a)),
+            Bool(a, k) => emit!("mov eax,0\n{restore}\nset{} al\nmov {},rax", cc(k), reg(a)),
             ToFloat(a, b) => emit!("cvtsi2sd xmm{a},{}", reg(b)),
             ToInt(a, b) => emit!("cvttsd2si rax,xmm{b}\nmov {},rax", reg(a)),
             FromBits(a, b) => emit!("movq xmm{a},{}", reg(b)),
@@ -259,7 +293,11 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                     FloatOp::Min => "minsd",
                     FloatOp::Max => "maxsd",
                 };
-                emit!("movapd xmm15,xmm{b}\n{inst} xmm15,xmm{c}\nmovapd xmm{a},xmm15");
+                if optimize && a == b {
+                    emit!("{inst} xmm{a},xmm{c}");
+                } else {
+                    emit!("movapd xmm15,xmm{b}\n{inst} xmm15,xmm{c}\nmovapd xmm{a},xmm15");
+                }
             }
             Sqrt(a, b) => emit!("sqrtsd xmm{a},xmm{b}"),
             CompareFloat(a, v) => {
@@ -269,7 +307,7 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
                     emit!("pxor xmm15,xmm15");
                     15
                 };
-                emit!("ucomisd xmm{a},xmm{b}\nseta al\nsetb cl\ncmp al,cl\n{SAVE}");
+                emit!("ucomisd xmm{a},xmm{b}\nseta al\nsetb cl\ncmp al,cl\n{save}");
             }
             CheckFinite(r, ref l) => emit!(
                 "mov rax,{}\nshr rax,52\nand eax,2047\ncmp eax,2047\nje {l}",

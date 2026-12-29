@@ -4,6 +4,7 @@ mod ir;
 mod model;
 mod native;
 mod operations;
+mod optimize;
 mod pointers;
 mod project;
 mod records;
@@ -36,6 +37,7 @@ struct Assembly {
 
 struct Compiler {
     target: target::Target,
+    optimize: bool,
     model: Option<String>,
     offline: bool,
     file: Option<PathBuf>,
@@ -288,7 +290,14 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
     // Stage both representations together. Only publish after verification.
     fn lower(&self, dir: &Path, id: &str, code: &[ir::Inst]) -> Result<()> {
         use std::io::BufWriter;
-        let asm = self.target.lower(code)?;
+        let optimized;
+        let code = if self.optimize {
+            optimized = optimize::optimize(code);
+            &optimized[..]
+        } else {
+            code
+        };
+        let asm = self.target.emit(code, self.optimize)?;
         let mut dump = BufWriter::new(fs::File::create(dir.join(format!("{id}.ir")))?);
         for inst in code {
             writeln!(dump, "{inst:?}")?;
@@ -678,6 +687,7 @@ fn main() -> Result<()> {
     let mut raw = env::args().skip(1);
     let mut model = None;
     let mut arch = None;
+    let mut optimize = true;
     while let Some(arg) = raw.next() {
         match arg.as_str() {
             "--" => {
@@ -686,13 +696,14 @@ fn main() -> Result<()> {
                 break;
             }
             "--model" => model = Some(raw.next().context("missing model name")?),
+            "--no-opt" => optimize = false,
             "--target" => arch = Some(raw.next().context("missing architecture")?),
             _ => args.push(arg),
         }
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!(
-            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly|--ir] Show definitions, IR or assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
+            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64 --no-opt\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly|--ir] Show definitions, IR or assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
         );
         return Ok(());
     }
@@ -808,6 +819,7 @@ fn main() -> Result<()> {
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
     let compiler = Compiler {
         target,
+        optimize,
         file,
         offline,
         bridge: bridge || model.is_some() || offline,
