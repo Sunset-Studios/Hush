@@ -30,7 +30,7 @@ pid=$!
 for attempt in {1..120}; do
   kill -0 "$pid" || exit 1
   if curl -fs http://127.0.0.1:18085/health >/dev/null; then
-    export HUSHC_BIN="$PWD/compiler/target/debug/hushc" HUSH_CONTEXT_TOKENS=12288
+    export HUSHC_BIN="$PWD/compiler/target/debug/hushc" HUSH_CONTEXT_TOKENS=12288 HUSHC_STREAM=1
     node tools/tests/hushc_live_transport.mjs "$2" "$1" --compare
     exit 0
   fi

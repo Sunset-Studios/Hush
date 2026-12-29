@@ -757,3 +757,36 @@ test("a repeated kernel error requests an independent algorithm before retrying"
   await run();
   assert.equal(messages.length, 5);
 });
+
+test("compiler collects streamed text and usage across split UTF-8 chunks", async (t) => {
+  const { gateway } = await setup(t);
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(
+    [
+      ": keepalive",
+      'data: {"choices":[{"delta":{"role":"assistant"}}]}',
+      'data: {"choices":[{"delta":{"content":"α"}}]}',
+      'data: {"choices":[{"delta":{"content":"β"}}]}',
+      'data: {"choices":[],"usage":{"prompt_tokens":12}}',
+      "data: [DONE]",
+      "",
+    ].join("\r\n\r\n")
+  );
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+            controller.close();
+          },
+        }),
+        { headers: { "Content-Type": "text/event-stream; charset=utf-8" } }
+      )
+  );
+  const result = await gateway.request("/v1/chat/completions", { stream: true });
+  assert.equal(result.choices[0].message.content, "αβ");
+  assert.equal(result.usage.prompt_tokens, 12);
+});

@@ -20,6 +20,31 @@ import { bound_context, cache_messages, context_limits, record_usage } from "./g
 import { TaskBudget, TaskBudgetError } from "./gateway_tasks.js";
 import { Agent } from "./gateway_agent.js";
 
+// Local compiler responses can take longer than fetch's header timeout.
+// Collect OpenAI text deltas under the same abort signal and request budget.
+async function compiler_completion(response) {
+  let buffer = "";
+  let content = "";
+  let usage;
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (data === "[DONE]")
+        return { choices: [{ message: { role: "assistant", content } }], usage };
+      if (!data) continue;
+      const event = JSON.parse(data);
+      if (event.error) throw new Error(event.error.message || "Compiler stream failed");
+      content += event.choices?.[0]?.delta?.content ?? "";
+      if (event.usage) usage = event.usage;
+    }
+  }
+  throw new TypeError("Incomplete compiler response stream");
+}
+
 const run = promisify(execFile);
 const host = "127.0.0.1";
 const completion_retry_limit = 3;
@@ -312,7 +337,10 @@ export class Gateway {
         });
         headers_ms = elapsed();
         if (response.ok) {
-          const result = await response.json();
+          const result =
+            body?.stream && response.headers.get("content-type")?.includes("text/event-stream")
+              ? await compiler_completion(response)
+              : await response.json();
           input_tokens = result?.usage?.prompt_tokens ?? result?.usage?.input_tokens;
           success = true;
           return result;
@@ -711,13 +739,15 @@ export class Gateway {
               }
               if (budget) budget.begin(model);
               else stats.requests++;
+              const stream = Boolean(compiler && process.env.HUSHC_STREAM === "1");
               const response = await this.request(
                 "/v1/chat/completions",
                 {
                   model,
                   messages: payload,
                   tools,
-                  stream: false,
+                  stream,
+                  stream_options: stream ? { include_usage: true } : undefined,
                   max_tokens: output,
                 },
                 this.router_key,
