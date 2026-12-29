@@ -647,3 +647,45 @@ test("recursive planning asks the model to repair writes to read-only tables", a
   assert.equal(lock.bodies.run, "int run(){byte(0);return 1;}");
   assert.match(lock.repairs[0], /data is read-only/);
 });
+
+for (const native of [false, true]) {
+  test(
+    `discovery ${native ? "revises a failing native algorithm" : "keeps the strategy and reuses the lock"}`,
+    { skip: native && (process.platform !== "darwin" || process.arch !== "arm64") },
+    async (t) => {
+      const { project, gateway, run, input } = await setup(t);
+      await rm(path.join(project, "Math.md"));
+      const prompt =
+        "## Discover\n\nWrite one byte for the magnitude of the first input. Return the byte count.";
+      await writeFile(
+        path.join(project, "Goal.md"),
+        prompt + "\n\n## Examples\n[-13] gives [1]\n\n## Probes\n[-13] at 0 gives 13\n"
+      );
+      if (native) input.messages[0].content = "/hushc build";
+      const good = "Use the opposite sign for negative readings, otherwise leave them alone.";
+      const wrong = "Clamp negatives to zero.";
+      const answers = [
+        ...(native ? [wrong, "int run(){byte(max(0,input[0]));return 1;}"] : []),
+        good,
+        "int run(){byte(max(input[0],-input[0]));return 1;}",
+      ];
+      const prompts = [];
+      gateway.request = async (_, body) => {
+        const q = body.messages[1].content;
+        if (prompts.length < 2) assert.doesNotMatch(q, /13/);
+        prompts.push(q);
+        assert.ok(answers.length, q);
+        return { choices: [{ message: { content: answers.shift() } }] };
+      };
+      await run();
+      assert.equal(answers.length, 0);
+      const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+      assert.deepEqual(lock.algorithms.run, native ? [wrong, good] : [good]);
+      if (native)
+        assert.match(prompts[2], /Previous approach: Clamp negatives to zero.[\s\S]*byte mismatch/);
+      assert.ok(prompts.at(-1).includes(good));
+      await run();
+      assert.equal(prompts.length, native ? 4 : 2);
+    }
+  );
+}

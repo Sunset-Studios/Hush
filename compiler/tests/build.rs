@@ -175,7 +175,11 @@ fn locked_scene_rebuilds_from_data_and_rejects_stale_code() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for file in ["Project.md", "hushc.lock"] {
-        fs::copy(Path::new("examples/lagoon").join(file), root.join(file)).unwrap();
+        fs::copy(
+            Path::new("tests/fixtures/scenes/lagoon").join(file),
+            root.join(file),
+        )
+        .unwrap();
     }
     let out = invoke(root, "emit");
     assert!(

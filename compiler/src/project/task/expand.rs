@@ -2,6 +2,7 @@
 //! a failed descendant can invalidate a decision without leaking declarations.
 use super::*;
 
+pub(super) const DISCOVER: &str = include_str!("../../../prompts/discover.md");
 pub(super) const SIZE: &str = include_str!("../../../prompts/granularity.md");
 pub(super) const OUTER: &str = include_str!("../../../prompts/expand.md");
 pub(super) const SUBTASK: &str = include_str!("../../../prompts/subtask.md");
@@ -102,6 +103,7 @@ struct Search<'a> {
     compiler: &'a Compiler,
     details: Option<&'a str>,
     overview: &'a str,
+    discover: bool,
     remaining: usize,
     repairs: Vec<String>,
 }
@@ -137,6 +139,29 @@ impl Search<'_> {
         }
         if children.is_empty() {
             prompt += "\nUse byte(value) once per output byte. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No arrays or extra functions.";
+        }
+        if self.discover && children.is_empty() {
+            self.compiler
+                .event(format!("Discovering algorithm for {name}"));
+            let mut goal = format!(
+                "{}\nOperation: {}. {}",
+                self.details.unwrap_or(self.overview),
+                f.signature,
+                f.purpose
+            );
+            if let Some(previous) = build.algorithms.get(&name).and_then(|v| v.last()) {
+                goal += &format!(
+                    "\nPrevious approach: {previous}\nObserved failure: {}",
+                    build.repairs.last().context("missing failure")?
+                );
+            }
+            let idea = self.request(DISCOVER, goal)?;
+            ensure!(
+                !idea.is_empty() && idea.len() <= 4096,
+                "invalid algorithm proposal"
+            );
+            prompt += &format!("\nUse this algorithm: {idea}");
+            build.algorithms.entry(name.clone()).or_default().push(idea);
         }
         let mut query = prompt.clone();
         let mut system = BODY;
@@ -221,21 +246,43 @@ impl Search<'_> {
     }
 }
 
-pub(super) fn plan(compiler: &Compiler, brief: &str, fingerprint: String) -> Result<Build> {
-    let (overview, details) = brief
-        .split_once("\n\n## Details\n")
-        .map_or((brief, None), |(outer, inner)| (outer, Some(inner.trim())));
+fn start<'a>(compiler: &'a Compiler, brief: &'a str) -> Result<Search<'a>> {
+    let discover = brief.lines().any(|s| s == "## Discover");
+    let (overview, details) = if discover {
+        ensure!(
+            !brief.lines().any(|s| s == "## Details")
+                && brief.lines().filter(|s| *s == "## Discover").count() == 1,
+            "use exactly one Discover section instead of Details"
+        );
+        let (outer, inner) = if let Some(objective) = brief.strip_prefix("## Discover\n") {
+            ("", objective)
+        } else {
+            brief
+                .split_once("\n## Discover\n")
+                .context("missing discovery objective")?
+        };
+        (outer.trim(), Some(inner.trim()))
+    } else {
+        brief
+            .split_once("\n\n## Details\n")
+            .map_or((brief, None), |(outer, inner)| (outer, Some(inner.trim())))
+    };
     ensure!(
-        !overview.is_empty() && details != Some(""),
+        details != Some("") && (discover || !overview.is_empty()),
         "empty goal or details"
     );
-    let mut search = Search {
+    Ok(Search {
         compiler,
         details,
         overview,
+        discover,
         remaining: 48,
         repairs: vec![],
-    };
+    })
+}
+
+pub(super) fn plan(compiler: &Compiler, brief: &str, fingerprint: String) -> Result<Build> {
+    let mut search = start(compiler, brief)?;
     let initial = Build {
         fingerprint,
         plan: Plan {
@@ -248,8 +295,38 @@ pub(super) fn plan(compiler: &Compiler, brief: &str, fingerprint: String) -> Res
         },
         bodies: Documents::new(),
         repairs: vec![],
+        algorithms: BTreeMap::new(),
     };
-    let mut build = search.solve(&initial, 0, 0)?;
+    let mut build = if search.overview.is_empty() {
+        let mut leaf = initial;
+        search.implement(&mut leaf, 0, &[])?;
+        leaf
+    } else {
+        search.solve(&initial, 0, 0)?
+    };
     build.repairs = search.repairs;
     Ok(build)
+}
+
+pub(super) fn retry(compiler: &Compiler, brief: &str, build: &mut Build, name: &str) -> Result<()> {
+    ensure!(
+        build.algorithms[name].len() < 3,
+        "algorithm search exhausted for {name}: {}",
+        build.repairs.last().context("missing error")?
+    );
+    let index = build
+        .plan
+        .functions
+        .iter()
+        .position(|f| f.name().as_deref().ok() == Some(name))
+        .context("unknown discovery target")?;
+    ensure!(
+        build.plan.functions[index].calls.is_empty(),
+        "expected a leaf"
+    );
+    let mut search = start(compiler, brief)?;
+    search.remaining = 4;
+    search.implement(build, index, &[])?;
+    build.repairs.extend(search.repairs);
+    Ok(())
 }

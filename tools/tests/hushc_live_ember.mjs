@@ -39,9 +39,51 @@ export async function verifyEmber(project, emulator) {
       );
   }
 }
-export async function ember_test(gateway, model, root, native) {
-  const project = path.join(root, "ember");
-  await cp("compiler/briefs/ember/Goal.md", path.join(project, "Goal.md"));
+export async function verifyEclipse(project, emulator) {
+  const binary = path.join(project, "build/program");
+  if (!emulator)
+    assert.match(
+      execFileSync("file", [binary], { encoding: "utf8" }),
+      /Mach-O 64-bit executable arm64/
+    );
+  // All these inputs are withheld from the compiler, including the repairs.
+  const cases = [
+    [72, 32, 21],
+    [0, 0, 19],
+    [159, 99, 0],
+    [40, 81, 1],
+    [-45, 25, 20],
+    [100, 24, 200],
+  ];
+  for (const [cx, cy, r] of cases) {
+    const file = path.join(project, "build", cx + ".rgb");
+    const args = ["--out", file, JSON.stringify([cx, cy, r])];
+    execFileSync(emulator || binary, emulator ? [binary, ...args] : args, {
+      env: {},
+      timeout: 10000,
+    });
+    const pixels = await readFile(file);
+    assert.equal(pixels.length, 48000);
+    for (let y = 0; y < 100; y++) {
+      // Scan the span between the projected limb intersections on this line.
+      const half = Math.sqrt(r * r - (y - cy) ** 2);
+      for (let x = 0; x < 160; x++) {
+        const expected = x >= cx - half && x <= cx + half ? 255 : 0;
+        for (let c = 0; c < 3; c++)
+          assert.equal(
+            pixels[(y * 160 + x) * 3 + c],
+            expected,
+            `Eclipse (${cx},${cy},${r}) at ${x},${y} channel ${c}`
+          );
+      }
+    }
+  }
+  console.log("Verified", cases.length * 16000, "held-out Eclipse pixels");
+}
+
+export async function goal_test(gateway, model, root, native, scene) {
+  const project = path.join(root, scene);
+  await cp(`compiler/tests/fixtures/briefs/${scene}/Goal.md`, path.join(project, "Goal.md"));
   assert.deepEqual(await readdir(project), ["Goal.md"]);
   const transcript = [];
   const request = gateway.request.bind(gateway);
@@ -50,7 +92,7 @@ export async function ember_test(gateway, model, root, native) {
     if (url === "/v1/chat/completions") {
       const answer = result.choices[0].message.content;
       transcript.push({ model: body.model, messages: body.messages, answer });
-      console.log("Ember response", answer);
+      console.log(scene, "response", answer);
     }
     return result;
   };
@@ -73,7 +115,7 @@ export async function ember_test(gateway, model, root, native) {
         f.calls,
       ])
     );
-    console.log("Ember graph", graph, build.repairs);
+    console.log(scene, "graph", graph, build.repairs);
     assert.ok(
       graph.get("run").some((a) => a !== "run" && graph.get(a).some((b) => b !== a && b !== "run")),
       "expected recursive decomposition"
@@ -86,12 +128,22 @@ export async function ember_test(gateway, model, root, native) {
       );
     }
     assert.equal((await invoke("/hushc emit")).turn_usage.requests, 0);
-    if (native) await verifyEmber(project);
+    if (scene === "eclipse") {
+      const algorithms = Object.values(build.algorithms).flat();
+      assert.ok(algorithms.length > 0);
+      for (const idea of algorithms)
+        assert.ok(
+          transcript.some((t) => t.answer.trim() === idea),
+          "missing algorithm provenance"
+        );
+      if (native) await verifyEclipse(project);
+    } else if (native) await verifyEmber(project);
   } finally {
     gateway.request = request;
     if (process.env.HUSHC_EVIDENCE) {
       const dest = path.join(
         process.env.HUSHC_EVIDENCE,
+        scene,
         process.argv.includes("--direct") ? "direct" : "litellm"
       );
       await mkdir(dest, { recursive: true });

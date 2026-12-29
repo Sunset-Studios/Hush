@@ -34,6 +34,8 @@ struct Build {
     plan: Plan,
     bodies: Documents,
     repairs: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    algorithms: BTreeMap<String, Vec<String>>,
 }
 
 impl Contract {
@@ -201,7 +203,18 @@ impl Compiler {
                 .context("missing table header")?;
             brief += &format!("\n\nTable columns: {}", header.trim());
         }
-        let fingerprint = if recursive {
+        let discovery = recursive && brief.lines().any(|s| s == "## Discover");
+        let fingerprint = if discovery {
+            hash((
+                expand::DISCOVER,
+                expand::OUTER,
+                expand::INNER,
+                expand::SIZE,
+                expand::SUBTASK,
+                BODY,
+                &brief,
+            ))?
+        } else if recursive {
             hash((
                 "recursive-v1",
                 expand::OUTER,
@@ -248,6 +261,7 @@ impl Compiler {
                             fingerprint,
                             bodies: Documents::new(),
                             repairs: vec![],
+                            algorithms: BTreeMap::new(),
                         };
                     }
                     Err(err) if tries < 2 => {
@@ -261,8 +275,8 @@ impl Compiler {
             }
         };
         let order = build.plan.order()?;
-        let functions: BTreeMap<_, _> = build
-            .plan
+        let plan = build.plan.clone();
+        let functions: BTreeMap<_, _> = plan
             .functions
             .iter()
             .map(|f| (f.name().unwrap(), f))
@@ -322,19 +336,26 @@ impl Compiler {
                         {
                             (name.to_string(), err)
                         } else if self.bridge && diagnostic.starts_with("verification failed") {
-                            let query = format!(
-                                "{brief}\n{}\n{diagnostic}\nChoose one faulty function.",
-                                serde_json::to_string(&build.bodies)?
-                            );
-                            let name = self.request(
-                                "Return only the name of the function to repair.",
-                                query.into(),
-                            )?;
-                            ensure!(
-                                functions.contains_key(&name),
-                                "invalid repair target: {name}"
-                            );
-                            (name, err)
+                            if discovery
+                                && build.algorithms.len() == 1
+                                && (functions.len() == 1 || diagnostic.contains("byte mismatch"))
+                            {
+                                (build.algorithms.keys().next().unwrap().clone(), err)
+                            } else {
+                                let query = format!(
+                                    "{brief}\n{}\n{diagnostic}\nChoose one faulty function.",
+                                    serde_json::to_string(&build.bodies)?
+                                );
+                                let name = self.request(
+                                    "Return only the name of the function to repair.",
+                                    query.into(),
+                                )?;
+                                ensure!(
+                                    functions.contains_key(&name),
+                                    "invalid repair target: {name}"
+                                );
+                                (name, err)
+                            }
                         } else {
                             return Err(err);
                         }
@@ -347,6 +368,10 @@ impl Compiler {
             self.event(format!("Repairing {name}: {error:#}"));
             let old = build.bodies.remove(&name).unwrap();
             build.repairs.push(format!("{name}: {error:#}"));
+            if discovery && build.algorithms.contains_key(&name) {
+                expand::retry(self, &brief, &mut build, &name)?;
+                continue;
+            }
             feedback.insert(
                 name,
                 format!("\nRejected answer: {old}\nCorrect it: {error:#}"),

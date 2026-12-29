@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cp, readFile, readdir, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { prepare_scene } from "../hushc_scene.mjs";
+import { prepare_scene, scene_path } from "../hushc_scene.mjs";
 
 export async function scene_input(scene, project) {
   if (!process.env.HUSHC_BRIEFS) {
     const file = path.join(project, "Project.md");
-    await cp(`compiler/examples/${scene}/Project.md`, file);
+    await cp(`${scene_path(scene)}/Project.md`, file);
     return file;
   }
   await prepare_scene(scene, project);

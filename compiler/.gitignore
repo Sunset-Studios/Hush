@@ -3,3 +3,5 @@ examples/*/.hush/
 examples/*/build/
 briefs/*/.hush/
 briefs/*/build/
+tests/fixtures/**/.hush/
+tests/fixtures/**/build/

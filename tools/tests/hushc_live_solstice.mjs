@@ -137,7 +137,9 @@ export async function solstice_test(gateway, model, root, native) {
   if (mismatches.length) {
     // Consult the offline definitions only after independent generation and execution.
     const live = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
-    const offline = JSON.parse(await readFile("compiler/examples/solstice/hushc.lock", "utf8"));
+    const offline = JSON.parse(
+      await readFile("compiler/tests/fixtures/scenes/solstice/hushc.lock", "utf8")
+    );
     for (const [section, { code }] of Object.entries(live)) {
       if (code !== offline[section]?.code) console.log("Different generation", section, code);
     }

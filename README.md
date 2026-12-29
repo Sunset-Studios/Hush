@@ -9,31 +9,21 @@ robot icon shows a green check.
 
 ![Hush panel with a sample code review prompt, recent sessions, and Quick Actions](screenshots/panel.png)
 
-## Experimental hushc compiler
+## Compile Markdown on Apple Silicon
 
-[hushc](compiler/README.md) turns Markdown into native Apple Silicon programs.
-To let Hush plan a program from a short description, [start with a brief](compiler/README.md#start-with-a-brief).
-For recursive planning from a single file, open [Ember](compiler/briefs/ember/Goal.md)
-in Hush and follow the [Goal.md walkthrough](compiler/README.md#recursive-planning).
-For model-designed records, functions and control flow, try the
-[Prism perspective ray tracer](compiler/README.md#plan-a-program-from-taskmd).
-For a library-free example, [generate a small orthographic ray tracer](compiler/README.md#generate-a-grid-from-scratch).
-Try the [CPU ray tracer](compiler/examples/lagoon/Project.md) with Rust 1.89+
-and Xcode Command Line Tools. The included model-generated definitions let
-you compile your first image without configuring Hush.
+[hushc](compiler/README.md) builds native ARM64 programs from Markdown.
+Start with [Tidepool](compiler/examples/tidepool/Project.md), a CPU path
+tracer with glass, reflective metal and indirect light. Its saved model
+responses let you render offline with Rust 1.89+ and Xcode Command Line Tools.
 
 ```sh
 cargo install --locked --path compiler --force
-hushc export compiler/examples/lagoon sunset.ppm
+hushc export compiler/examples/tidepool tidepool.ppm
+open compiler/examples/tidepool/build/tidepool.ppm
 ```
 
-The image lands in `compiler/examples/lagoon/build/sunset.ppm`.
-Try [Solstice](compiler/README.md#render-solstice-on-four-threads) for triangles
-and hard shadows, or [Tidepool](compiler/README.md#render-tidepool) for a
-shared sphere BVH, glass and rough metal. [Verify Tidepool from Markdown](compiler/README.md#verify-a-fresh-tidepool-build) with a local model, including nested pixel loops and native image checks.
-
-[Translate the prose with Hush](compiler/README.md#compile-the-prose-with-a-model)
-or [start a new project](compiler/README.md#start-your-own-project).
+See the [quick start](compiler/README.md) for a fast preview or
+[ask Hush to discover an algorithm](compiler/README.md#discover-an-algorithm).
 
 ## Run Hush
 

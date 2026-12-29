@@ -560,7 +560,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!(
-            "hushc — compile Markdown on Apple Silicon\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc inspect PROJECT        Show the generated definitions\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/lagoon scene.ppm\nTo translate new prose, select a project in Hush and send /hushc build."
+            "hushc — compile Markdown on Apple Silicon\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc inspect PROJECT        Show the generated definitions\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nTo translate new prose, select a project in Hush and send /hushc build."
         );
         return Ok(());
     }

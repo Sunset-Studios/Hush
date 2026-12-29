@@ -60,7 +60,10 @@ function render(objects, camera) {
 }
 
 const [binary, emulator] = process.argv.slice(2);
-const doc = await readFile(new URL("../../compiler/briefs/prism/Task.md", import.meta.url), "utf8");
+const doc = await readFile(
+  new URL("../../compiler/tests/fixtures/briefs/prism/Task.md", import.meta.url),
+  "utf8"
+);
 const objects = doc
   .split("\n")
   .filter((s) => /^\|\s*-?\d/.test(s))

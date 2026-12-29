@@ -15,7 +15,7 @@ function reference(x, y, [cx, cy, r]) {
 
 export async function grid_test(gateway, model, root, native) {
   const project = path.join(root, "moon");
-  await cp("compiler/briefs/moon/Grid.md", path.join(project, "Grid.md"));
+  await cp("compiler/tests/fixtures/briefs/moon/Grid.md", path.join(project, "Grid.md"));
   assert.deepEqual(await readdir(project), ["Grid.md"]);
   const route = process.argv.includes("--direct") ? "direct" : "litellm";
   const responses = [];

@@ -4,11 +4,17 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+export function scene_path(name) {
+  if (name === "tidepool") return "compiler/examples/tidepool";
+  if (name === "lagoon" || name === "solstice") return "compiler/tests/fixtures/scenes/" + name;
+  throw Error("Unknown scene " + name);
+}
+
 export async function prepare_scene(scene, project) {
   const sources = new Map();
   for (const name of ["lagoon", "solstice", "tidepool"]) {
     const text = await readFile(
-      new URL(`../compiler/examples/${name}/Project.md`, import.meta.url),
+      new URL(`../${scene_path(name)}/Project.md`, import.meta.url),
       "utf8"
     );
     sources.set(
@@ -24,9 +30,12 @@ export async function prepare_scene(scene, project) {
       )
     );
   }
-  if (!sources.has(scene)) throw Error("Choose lagoon, solstice or tidepool");
+  scene_path(scene);
   const brief = await readFile(
-    new URL(`../compiler/briefs/${scene}/Brief.md`, import.meta.url),
+    new URL(
+      `../compiler/${scene === "tidepool" ? "" : "tests/fixtures/"}briefs/${scene}/Brief.md`,
+      import.meta.url
+    ),
     "utf8"
   );
   let library = "";
