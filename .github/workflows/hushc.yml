@@ -209,7 +209,6 @@ jobs:
     timeout-minutes: 75
     env:
       HUSHC_EVOLUTION: ${{ matrix.project }}
-      HUSHC_EVIDENCE: ${{ runner.temp }}/evolution
     steps:
       - uses: actions/checkout@v4
         with:
@@ -229,6 +228,8 @@ jobs:
           mv compiler/tests/fixtures "$RUNNER_TEMP/offline-fixtures"
           cargo build --locked --manifest-path compiler/Cargo.toml
       - name: Compile successive Markdown revisions with Qwen through Hush
+        env:
+          HUSHC_EVIDENCE: ${{ runner.temp }}/evolution
         run: bash tools/tests/hushc_live.sh
       - uses: actions/upload-artifact@v4
         if: always()
