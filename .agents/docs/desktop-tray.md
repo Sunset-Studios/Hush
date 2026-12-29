@@ -91,6 +91,9 @@ listing and file reads. Test a first launch, reconfiguration, a failing build,
 and stopping a server after hiding and reopening the panel.
 
 The main panel contains the editable composer, scrollable Sessions and Quick Actions, in that order.
+Both sections start collapsed. Click either header to toggle it independently.
+`hush:panel-sections` resizes the panel around its original tray anchor. Menus and
+`@` suggestions use the full configured height without changing either toggle.
 `app/quick_actions.js` pages six buttons at a time. The single `?quick-action=1`
 editor uses `app/action_editor.js` and can only read the workspace through the
 bridge. Saving writes `hush.quickActions` in local storage; the panel listens for

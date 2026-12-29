@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { get_tray_panel_bounds } from "../../desktop/tray_bounds.js";
+import { get_panel_height, get_tray_panel_bounds } from "../../desktop/tray_bounds.js";
+
+test("panel grows independently for Sessions and Quick Actions", () => {
+  assert.equal(get_panel_height(false, false), 360);
+  assert.equal(get_panel_height(true, false), 510);
+  assert.equal(get_panel_height(false, true), 482);
+  assert.equal(get_panel_height(true, true), 632);
+});
 
 const work_area = { x: 0, y: 24, width: 1440, height: 836 };
 

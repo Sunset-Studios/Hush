@@ -173,5 +173,5 @@ export function create_file_picker(widgets, project, list_files) {
     return true;
   }
 
-  return { change, close, draw, keydown };
+  return { change, close, active, draw, keydown };
 }

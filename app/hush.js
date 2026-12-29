@@ -1,3 +1,8 @@
+import {
+  get_panel_height,
+  section_header_height,
+  expanded_actions_height,
+} from "../desktop/tray_bounds.js";
 import { task_limits } from "../desktop/task_limits.js";
 import { apply_progress } from "../desktop/gateway_progress.js";
 import { create_build_run } from "./build_run.js";
@@ -36,7 +41,23 @@ export function mount_hush() {
   const api = window.hush;
   let limits = task_limits(JSON.parse(localStorage.getItem("hush.taskLimits") || "{}"));
   const initial = {};
-  const widgets = create_widgets(draw, initial);
+  let sessions_expanded = false;
+  let actions_expanded = false;
+  let last_height = 0;
+
+  function preferred_height() {
+    const full = !!menu || files.active();
+    const sessions = full || sessions_expanded;
+    const actions = full || actions_expanded;
+    const height = get_panel_height(sessions, actions);
+    if (height !== last_height) {
+      api?.panelSections(sessions, actions);
+      last_height = height;
+    }
+    return height;
+  }
+
+  const widgets = create_widgets(draw, initial, preferred_height);
   const {
     box,
     label,
@@ -1015,15 +1036,22 @@ export function mount_hush() {
   }
 
   function draw_sessions(w, top, height) {
-    box(12, top, w - 24, 1, line, null, 0);
-    icon("history", 28, top + 21, 16, muted);
-    label("Sessions", 44, top + 21, 13, muted, 600);
+    widgets.section_header(
+      "Sessions",
+      "history",
+      top,
+      session ? w - 108 : w - 12,
+      sessions_expanded,
+      () => {
+        sessions_expanded = !sessions_expanded;
+      }
+    );
     if (session) {
       button("New chat", w - 108, top + 5, 96, 32, reset);
       icon("add", w - 92, top + 21, 15, mint);
       label("New chat", w - 79, top + 21, 13, mint, 550);
     }
-    if (height < 84) return;
+    if (!sessions_expanded || height < 84) return;
     if (!rows.length) {
       label("No sessions yet", 0, top + (height + 32) / 2, 14, muted, 450, w, false, "center");
       return;
@@ -2374,17 +2402,20 @@ export function mount_hush() {
   function draw(w, h) {
     const show_footer = !choosing_project && (!menu || (spend && !spend.from_settings));
     const footer_top = show_footer ? h - 44 : h;
-    const panel_height = Math.min(232, Math.max(164, footer_top - 248));
-    const actions_height = Math.min(164, Math.max(122, footer_top - panel_height - 84));
+    const sessions_min = sessions_expanded ? 84 : section_header_height;
+    const actions_max = actions_expanded ? expanded_actions_height : section_header_height;
+    const panel_height = Math.min(232, Math.max(164, footer_top - sessions_min - actions_max));
     if (menu) draw_menu(w, footer_top);
     else {
       header(w);
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
       if (!choosing_project && !files.draw(w, panel_height, footer_top - panel_height)) {
-        const actions_top = footer_top - actions_height;
+        const actions_top = Math.max(panel_height + sessions_min, footer_top - actions_max);
         draw_sessions(w, panel_height, actions_top - panel_height);
-        draw_actions(w, actions_top, actions_height);
+        draw_actions(w, actions_top, footer_top - actions_top, actions_expanded, () => {
+          actions_expanded = !actions_expanded;
+        });
       }
     }
     if (show_footer) draw_footer(w, footer_top);
