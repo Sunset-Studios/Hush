@@ -311,7 +311,7 @@ test("custom kernels resize typed scratch storage and check field accesses", asy
   assert.equal(replies.length, 0);
   const asm = await readFile(path.join(project, ".hush", "scratch.s"), "utf8");
   assert.match(asm, /bl _hc_resize|call _?hc_resize/);
-  assert.match(asm, /str x0, \[x4, #8\]|lea r10,\[r10\+8\]/);
+  assert.match(asm, /str x0, \[x4, #8\]|mov \[r10\+8\],rax/);
   if (native) assert.match(result.choices[0].message.content, /\[7, 0, 0\]$/);
 });
 
@@ -917,11 +917,14 @@ test(
     assert.equal((await cli("run", file, "--", "run", "[4.5]")).stdout.trim(), "[9]");
     await cli("test", file);
     assert.equal(requests.length, 3);
+    const ir = (await cli("inspect", file, "--ir")).stdout;
+    assert.match(ir, /Call\("Lfn_twice"\)/);
     for (const [target, pattern] of [
       ["arm64", /bl Lfn_twice/],
       ["x86_64", /call Lfn_twice/],
     ]) {
       await cli("emit", file, "--target", target);
+      assert.equal((await cli("inspect", file, "--ir")).stdout, ir);
       assert.match((await cli("inspect", file, "--assembly")).stdout, pattern);
     }
   }

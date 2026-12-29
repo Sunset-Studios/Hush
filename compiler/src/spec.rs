@@ -394,19 +394,19 @@ pub fn offline(docs: &Documents) -> Result<Program> {
 
 pub fn builtin(id: &str) -> Result<Vec<String>> {
     let body = match id {
-        "add" => "adds x0, x0, x1\nb.vs Loverflow",
-        "subtract" => "subs x0, x0, x1\nb.vs Loverflow",
+        "add" => "adds r0, r0, r1\nb.vs Loverflow",
+        "subtract" => "subs r0, r0, r1\nb.vs Loverflow",
         "multiply" => {
-            "smulh x9, x0, x1\nmul x0, x0, x1\nasr x10, x0, #63\ncmp x9, x10\nb.ne Loverflow"
+            "smulh r9, r0, r1\nmul r0, r0, r1\nasr r10, r0, #63\ncmp r9, r10\nb.ne Loverflow"
         }
         "divide" | "modulus" => {
-            "cbz x1, Lzero\nmov x9, #0x8000000000000000\ncmp x0, x9\nb.ne Lsafe\ncmn x1, #1\nb.eq Loverflow\nLsafe:\nsdiv x9, x0, x1"
+            "cbz r1, Lzero\nmov r9, #0x8000000000000000\ncmp r0, r9\nb.ne Lsafe\ncmn r1, #1\nb.eq Loverflow\nLsafe:\nsdiv r9, r0, r1"
         }
         _ => bail!("unknown operation"),
     };
     let result = match id {
-        "divide" => "mov x0, x9\n",
-        "modulus" => "msub x0, x9, x1, x0\n",
+        "divide" => "mov r0, r9\n",
+        "modulus" => "msub r0, r9, r1, r0\n",
         _ => "",
     };
     Ok(

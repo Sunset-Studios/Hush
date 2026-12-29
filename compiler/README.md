@@ -80,6 +80,7 @@ OpenAI-compatible server, use the model name served by your endpoint.
 hushc build Math.md --model qwen2.5-coder:7b
 hushc test Math.md
 hushc run Math.md -- '[-2.5,1,1.5,1.5]'
+hushc inspect Math.md --ir
 hushc inspect Math.md --assembly
 ```
 
@@ -112,11 +113,17 @@ running checks. Use `arm64` (the emit default) or `host` for other targets.
 Inspect the result with `hushc inspect Math.md --assembly`. Native commands
 require a matching host. Cross-linking and 32-bit x86 are unsupported.
 
-To add an ISA, extend [Target](src/target.rs) with selection, lowering and
-assembler options. The [x86-64 backend](src/target/x86.rs) translates the
-validated A64 instruction subset into System V assembly using stack slots
-for virtual registers. This favors correctness over speed. The [runtime and
-linker](src/native.rs) are shared across targets.
+Both frontends produce the same [intermediate representation](src/ir.rs)
+(IR). It describes virtual registers, operations, branches, memory access
+and function calls. `hushc inspect Math.md --ir` shows the last successful
+build or emit. This diagnostic format can change between compiler versions.
+
+The [ARM64](src/target/arm64.rs) and [x86-64](src/target/x86.rs) backends
+each translate IR directly to native assembly. Each owns its calling convention,
+frame layout and instruction selection. x86-64 still uses stack slots for
+virtual registers. To add an ISA, implement the IR operations in a new backend
+and register it in [Target](src/target.rs). The [runtime and linker](src/native.rs)
+are shared.
 
 ## Render Tidepool
 

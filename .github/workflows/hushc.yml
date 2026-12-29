@@ -1,7 +1,7 @@
 name: hushc native
 on:
   push:
-    branches: [experimental/hushc-phase1]
+    branches: [experimental/hushc-phase1, experimental/hushc-phase2]
     paths:
       - "compiler/**"
       - "desktop/gateway_compiler.js"
@@ -13,8 +13,16 @@ on:
 permissions:
   contents: read
 jobs:
-  linux-x86:
-    runs-on: ubuntu-latest
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cpu: x86_64
+          - os: macos-26
+            cpu: arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +35,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: test "$(uname -m)" = x86_64
+      - run: test "$(uname -m)" = "${{ matrix.cpu }}"
       - run: cargo test --locked --manifest-path compiler/Cargo.toml
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
@@ -37,7 +45,7 @@ jobs:
     # Give the model trials the first two Mac slots. Run the regression suite
     # even if a model rejects or fails the challenge.
     needs: transport
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.ref_name == 'experimental/hushc-phase1' }}
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +155,7 @@ jobs:
           if-no-files-found: error
 
   transport:
+    if: github.ref_name == 'experimental/hushc-phase1'
     runs-on: macos-26
     timeout-minutes: 60
     strategy:

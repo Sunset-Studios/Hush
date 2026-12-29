@@ -25,10 +25,10 @@ pub fn command(cmd: &mut Command) -> Result<String> {
     any(target_os = "macos", target_os = "linux"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub fn assemble(dir: &Path, name: &str) -> Result<()> {
+pub fn assemble(dir: &Path, name: &str, code: &crate::ir::Code) -> Result<()> {
     let target = crate::target::Target::select("host", true)?;
     let file = dir.join(format!("{name}.s"));
-    fs::write(&file, target.lower(&fs::read_to_string(&file)?)?)?;
+    fs::write(&file, target.lower(code)?)?;
     target.assemble(dir, name)
 }
 

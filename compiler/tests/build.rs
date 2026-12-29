@@ -233,3 +233,33 @@ fn inspect_assembly_uses_only_the_current_manifest() {
     assert!(text.contains(".globl"));
     assert!(!text.contains("stale file"));
 }
+
+#[test]
+fn scalar_ir_is_independent_of_selected_backend() {
+    let dir = calculator();
+    let mut previous = None;
+    for target in ["arm64", "x86_64"] {
+        let run = |action: &str, opts: &[&str]| {
+            let result = Command::new(env!("CARGO_BIN_EXE_hushc"))
+                .arg(action)
+                .arg(dir.path())
+                .args(opts)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            String::from_utf8(result.stdout).unwrap()
+        };
+        run("emit", &["--target", target]);
+        let ir = run("inspect", &["--ir"]);
+        assert!(ir.contains("Binary(AddFlags"));
+        let asm = run("inspect", &["--assembly"]);
+        assert_eq!(asm.contains(".intel_syntax"), target == "x86_64");
+        if let Some(old) = previous.replace(ir.clone()) {
+            assert_eq!(old, ir);
+        }
+    }
+}

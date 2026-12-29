@@ -464,13 +464,11 @@ impl Builder<'_> {
             workers: 1,
             shared: None,
         };
-        let (assembly, runtime) = source.compile()?;
+        let (ir, runtime) = source.compile()?;
         if self.compiler.native {
             let stage = tempfile::tempdir_in(&self.compiler.cache)?;
             let dir = stage.path();
-            let assembly = self.compiler.target.lower(&assembly)?;
-            std::fs::write(dir.join("run.s"), &assembly)?;
-            self.compiler.object(dir, "run", &assembly)?;
+            self.compiler.lower(dir, "run", &ir)?;
             crate::native::link_program(dir, &[], &[], &runtime, true)?;
             crate::native::check(dir, &cases)?;
             self.compiler.event(format!(

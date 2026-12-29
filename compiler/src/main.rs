@@ -1,8 +1,9 @@
-mod arm64;
 mod arrays;
 mod grid;
+mod ir;
 mod model;
 mod native;
+mod operations;
 mod pointers;
 mod project;
 mod records;
@@ -82,6 +83,23 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 }
 
 impl Compiler {
+    // Phase 1 keyed responses by the exact model prompt. A compatibility
+    // hit still passes through the parser and normal verification before
+    // being saved under the current key. Never send old prompts to a model.
+    fn cached_instructions(
+        &self,
+        path: &Path,
+        previous: impl FnOnce() -> Result<String>,
+    ) -> Result<Option<Assembly>> {
+        if self.fresh {
+            return Ok(None);
+        }
+        if path.exists() {
+            return read_json(path);
+        }
+        read_json(&self.cache.join(previous()?))
+    }
+
     fn lock_path(&self, root: &Path) -> PathBuf {
         if self.bridge {
             self.cache.join("hushc.lock")
@@ -267,6 +285,22 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         Ok(program)
     }
 
+    // Stage both representations together. Only publish after verification.
+    fn lower(&self, dir: &Path, id: &str, code: &[ir::Inst]) -> Result<()> {
+        use std::io::BufWriter;
+        let asm = self.target.lower(code)?;
+        let mut dump = BufWriter::new(fs::File::create(dir.join(format!("{id}.ir")))?);
+        for inst in code {
+            writeln!(dump, "{inst:?}")?;
+        }
+        dump.flush()?;
+        fs::write(dir.join(format!("{id}.s")), &asm)?;
+        if self.native {
+            self.object(dir, id, &asm)?;
+        }
+        Ok(())
+    }
+
     fn object(&self, dir: &Path, id: &str, text: &str) -> Result<()> {
         let home = PathBuf::from(env::var_os("HOME").context("missing HOME")?);
         let objects = directory(&home.join(".hushc-objects"))?;
@@ -302,19 +336,25 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                     .collect::<Vec<_>>()
             );
         }
-        let generator = if program.indexes.iter().any(|index| {
+        let (generator, previous) = if program.indexes.iter().any(|index| {
             index
                 .keys
                 .iter()
                 .any(|key| key.helper.as_deref() == Some(id))
         }) {
-            include_str!("../prompts/project.md")
+            (
+                include_str!("../prompts/project.md"),
+                include_str!("../prompts/phase1/project.md"),
+            )
         } else {
-            GENERATE
+            (GENERATE, include_str!("../prompts/phase1/generate.md"))
         };
         let key = hash((&contract, generator, self.bridge, env!("CARGO_PKG_VERSION")))?;
         let cache = self.cache.join(format!("{key}.json"));
-        let mut cached: Option<Assembly> = if self.fresh { None } else { read_json(&cache)? };
+        let mut cached = self.cached_instructions(&cache, || {
+            let old = hash((&contract, previous, self.bridge, env!("CARGO_PKG_VERSION")))?;
+            Ok(format!("{old}.json"))
+        })?;
         let mut failure = Value::Null;
         for attempt in 0..=3 {
             let response = if let Some(assembly) = cached.take() {
@@ -328,7 +368,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                     format!("{generator}\n{REPAIR}")
                 };
                 if !allowed.is_empty() {
-                    prompt += "\nUse call NAME for declared dependencies. Pass x0 and x1. x0 receives the result. x1 is cleared and x9 to x15 survive. Errors propagate.";
+                    prompt += "\nUse call NAME for declared dependencies. Pass r0 and r1. r0 receives the result. r1 is cleared and r9 to r15 survive. Errors propagate.";
                 }
                 self.request(
                     &prompt,
@@ -342,11 +382,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             };
             let result = (|| -> Result<()> {
                 let body: Assembly = structured::decode(&response)?;
-                let text = arm64::generate(id, &body.instructions, false, &allowed, &[])?;
-                let text = self.target.lower(&text)?;
-                fs::write(dir.join(format!("{id}.s")), &text)?;
+                let ir = operations::generate(id, &body.instructions, false, &allowed, &[])?;
+                self.lower(dir, id, &ir)?;
                 if self.native {
-                    self.object(dir, id, &text)?;
                     native::link(dir, linked, &[])?;
                     native::check(dir, tests)?;
                 }
@@ -394,8 +432,17 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let key = hash((op, &contracts, &program.invariants, KERNEL, fields))?;
         let cache = self.cache.join(format!("kernel-{key}.json"));
         let custom = op.mode == arrays::Mode::Custom;
-        let mut cached: Option<Assembly> = if custom && !self.fresh {
-            read_json(&cache)?
+        let mut cached = if custom {
+            self.cached_instructions(&cache, || {
+                let old = hash((
+                    op,
+                    &contracts,
+                    &program.invariants,
+                    include_str!("../prompts/phase1/kernel.md"),
+                    fields,
+                ))?;
+                Ok(format!("kernel-{old}.json"))
+            })?
         } else {
             None
         };
@@ -416,11 +463,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             };
             let result = (|| -> Result<()> {
                 let code: Assembly = structured::decode(&body)?;
-                let text = arm64::generate(id, &code.instructions, true, &allowed, fields)?;
-                let text = self.target.lower(&text)?;
-                fs::write(dir.join(format!("{id}.s")), &text)?;
+                let ir = operations::generate(id, &code.instructions, true, &allowed, fields)?;
+                self.lower(dir, id, &ir)?;
                 if self.native {
-                    self.object(dir, id, &text)?;
                     native::link(dir, &helpers, &[id])?;
                     native::check(dir, tests)?;
                 }
@@ -547,12 +592,8 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         }
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
-            let (assembly, runtime) = source.compile()?;
-            let assembly = self.target.lower(&assembly)?;
-            fs::write(dir.join("run.s"), &assembly)?;
-            if self.native {
-                self.object(dir, "run", &assembly)?;
-            }
+            let (ir, runtime) = source.compile()?;
+            self.lower(dir, "run", &ir)?;
             for (input, expected) in &source.tests {
                 cases += &format!(
                     "run {} {}\n",
@@ -600,8 +641,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .chain(kernels)
             .chain(program.pointer.as_ref().map(|_| "run"))
         {
-            let file = format!("{name}.s");
-            fs::rename(dir.join(&file), self.cache.join(file))?;
+            for extension in ["s", "ir"] {
+                let file = format!("{name}.{extension}");
+                fs::rename(dir.join(&file), self.cache.join(file))?;
+            }
         }
         for file in ["main.rs", "cases"] {
             fs::rename(dir.join(file), self.cache.join(file))?;
@@ -649,7 +692,7 @@ fn main() -> Result<()> {
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!(
-            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly] Show definitions or cached assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
+            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly|--ir] Show definitions, IR or assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
         );
         return Ok(());
     }
@@ -687,7 +730,8 @@ fn main() -> Result<()> {
     let cache = directory(&root.join(".hush"))?;
     if action == "inspect" {
         let manifest = fs::read_to_string(cache.join("manifest.json"))?;
-        if extra == ["--assembly"] {
+        if extra == ["--assembly"] || extra == ["--ir"] {
+            let ext = if extra == ["--ir"] { "ir" } else { "s" };
             let program: Program = serde_json::from_str(&manifest)?;
             for name in program
                 .order()?
@@ -698,12 +742,15 @@ fn main() -> Result<()> {
             {
                 ensure!(identifier(name), "invalid cached operation");
                 println!(
-                    "// {name}.s\n{}",
-                    fs::read_to_string(cache.join(format!("{name}.s")))?
+                    "// {name}.{ext}\n{}",
+                    fs::read_to_string(cache.join(format!("{name}.{ext}")))?
                 );
             }
         } else {
-            ensure!(extra.is_empty(), "use hushc inspect PROJECT [--assembly]");
+            ensure!(
+                extra.is_empty(),
+                "use hushc inspect PROJECT [--assembly|--ir]"
+            );
             println!("{manifest}");
         }
         return Ok(());
