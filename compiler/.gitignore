@@ -1,3 +1,5 @@
 /target/
 examples/*/.hush/
 examples/*/build/
+briefs/*/.hush/
+briefs/*/build/

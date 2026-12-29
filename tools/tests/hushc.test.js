@@ -509,3 +509,48 @@ test("Grid.md in a multi-file project still uses document analysis", async (t) =
   await run();
   assert.equal(answers.length, 0);
 });
+
+test("Task plans recursive records, repairs just the failing stage and caches offline", async (t) => {
+  const { project, run, gateway } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  const task = path.join(project, "Task.md");
+  const brief = "Sum a linked list built from the input.\n\n## Examples\n\n[1234] gives [1234]\n";
+  await writeFile(task, brief);
+  const plan = {
+    records: ["struct Link { int value; Link *next; };"],
+    functions: [
+      { signature: "int run()", purpose: "Prepend each reading, then sum.", calls: ["sum"] },
+      { signature: "int sum(Link *p)", purpose: "Sum recursively until null.", calls: ["sum"] },
+    ],
+  };
+  const answers = [
+    JSON.stringify({ ...plan, functions: [{ ...plan.functions[0], calls: ["missing"] }] }),
+    JSON.stringify(plan),
+    "int sum(int p) { return p; }",
+    "int sum(Link *p) { return p->value; }",
+    "int sum(Link *p) { if (p == NULL) return 0; return p->value + sum(p->next); }",
+    "int run() { Link *p = NULL; int i = 0; while (i < length) { Link *q = alloc(Link); q->value = input[i]; q->next = p; p = q; i++; } return sum(p); }",
+  ];
+  const prompts = [];
+  gateway.request = async (_, body) => {
+    const query = body.messages[1].content;
+    prompts.push(query);
+    assert.doesNotMatch(query, /1234/);
+    assert.ok(answers.length, query);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.match(prompts[1], /undefined missing/);
+  assert.match(prompts[3], /expected int sum/);
+  assert.match(prompts[4], /expected calls/);
+  assert.equal(answers.length, 0);
+  const lock = path.join(project, ".hush", "hushc.lock");
+  const saved = await readFile(lock, "utf8");
+  assert.deepEqual(JSON.parse(saved).plan, plan);
+  await run();
+  assert.equal(prompts.length, 6);
+  await writeFile(task, "Change the algorithm. " + brief);
+  gateway.request = async () => reply({ records: [], functions: [] });
+  await assert.rejects(run, /invalid plan size/);
+  assert.equal(await readFile(lock, "utf8"), saved);
+});

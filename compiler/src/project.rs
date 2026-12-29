@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 mod plan;
+mod task;
 
 const PROMPT: &str = include_str!("../prompts/sections.md");
 

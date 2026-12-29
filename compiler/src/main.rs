@@ -407,6 +407,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
         let docs = spec::documents(root)?;
+        if let Some(text) = docs.get("Task.md") {
+            ensure!(docs.len() == 1, "use Task.md alone");
+            return self.task(root, text);
+        }
         if docs.len() == 1
             && let Some(task) = docs.get("Grid.md")
             && task.lines().any(|s| s == "## Examples")
@@ -647,4 +651,23 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn probes(probes: &str) -> Result<String> {
+    let mut checks = String::new();
+    for (i, line) in probes.lines().filter(|s| !s.trim().is_empty()).enumerate() {
+        let (args, pair) = line
+            .split_once(" at ")
+            .context("expected [input] at offset gives byte")?;
+        let args: Vec<serde_json::Number> = serde_json::from_str(args)?;
+        let (offset, value) = pair.split_once(" gives ").context("missing probe result")?;
+        ensure!(i < 32 && args.len() <= 16384, "excess probes");
+        checks += &format!(
+            "probe {} {} {}\n",
+            serde_json::to_string(&args)?,
+            offset.trim().parse::<usize>()?,
+            value.trim().parse::<u8>()?
+        );
+    }
+    Ok(checks)
 }

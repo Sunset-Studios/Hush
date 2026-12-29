@@ -9,6 +9,48 @@ runs your examples before publishing a native Mac executable.
 *Last light on the lagoon* was rendered by the [Markdown CPU ray tracer](examples/lagoon/Project.md).
 It uses 74 triangles, a perspective camera and a second ray for the reflection.
 
+## Plan a program from Task.md
+
+To try the general planner, put [Task.md](briefs/prism/Task.md) alone in an
+empty folder. Select the folder and a model in Hush, then send `/hushc rebuild`
+on Apple Silicon after the installation below. Use `/hushc emit` to stop at
+assembly on other hosts. Inspect `.hush/hushc.lock` for the plan, function
+bodies and repair history. Subsequent builds reuse the lock if the goal,
+table header and prompts are unchanged.
+
+Describe the behavior in prose, followed by `## Examples` with lines like
+`[3, 4] gives [7]`. Optionally add a numeric Markdown table under `## Data`
+or byte checks under `## Probes` such as `[] at 0 gives 42`. Planning sees
+the goal and column names. The compiler supplies table values locally and
+uses examples and probes to check native builds. Failed checks can send
+diagnostics and generated code back to the model.
+
+The model chooses the record fields, signatures, call graph and execution
+order, including loops and recursion. hushc checks the plan before asking
+for individual bodies, checks their signatures and calls, then compiles
+them together. The entry point is numeric `run()`. The existing single-worker
+backend supports integers, doubles and record pointers, up to 32 record
+types and 32 functions with eight parameters each. See the
+[planning prompt](prompts/task_plan.md) for the exact limits.
+
+### Replay Prism on Apple Silicon
+
+From the repository root with Rust and Xcode Command Line Tools installed, run
+
+```sh
+cargo install --locked --path compiler --force
+hushc build compiler/briefs/prism
+PRISM_PREVIEW=prism.ppm node tools/tests/hushc_prism.mjs compiler/briefs/prism/build/program
+```
+
+The CLI uses the checked-in lock captured from an interactive Codex session
+through the Hush gateway bridge. Prism's nine functions implement the camera,
+sphere tests, hard shadows, mirror floor and raw RGB output. The external test
+compares three views with an independent renderer and saves the first as
+`prism.ppm`. It checks this interpretation of the brief, including its chosen
+sky and floor colors. Fresh generations can make different choices.
+The brief's numeric examples by themselves check only the pixel count.
+
 ## Start with a brief
 
 On Apple Silicon install Rust 1.89+, Xcode Command Line Tools and Hush,

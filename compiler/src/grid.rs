@@ -248,21 +248,7 @@ impl Compiler {
             !goal.is_empty() && !tests.is_empty(),
             "missing grid goal or cases"
         );
-        let mut checks = String::new();
-        for (i, line) in probes.lines().filter(|s| !s.trim().is_empty()).enumerate() {
-            let (args, pair) = line
-                .split_once(" at ")
-                .context("expected [input] at offset gives byte")?;
-            let args: Vec<serde_json::Number> = serde_json::from_str(args)?;
-            let (offset, value) = pair.split_once(" gives ").context("missing probe result")?;
-            ensure!(i < 32 && args.len() <= 16384, "excess probes");
-            checks += &format!(
-                "probe {} {} {}\n",
-                serde_json::to_string(&args)?,
-                offset.trim().parse::<usize>()?,
-                value.trim().parse::<u8>()?
-            );
-        }
+        let checks = crate::probes(probes)?;
         let fingerprint = hash((TYPE, STEP, LEAF, goal))?;
         let path = if self.bridge { &self.cache } else { root }.join("hushc.lock");
         let old: Option<Graph> = if self.fresh {
