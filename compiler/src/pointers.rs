@@ -115,6 +115,8 @@ struct Emitter {
     label: usize,
     nesting: usize,
     loops: Vec<(usize, usize)>,
+    kernel: std::ops::Range<usize>,
+    sites: std::collections::BTreeSet<usize>,
 }
 
 pub(crate) fn lex(text: &str) -> Result<Vec<String>> {
@@ -346,7 +348,15 @@ impl Emitter {
     }
     fn emit(&mut self, s: &str) {
         self.code += "    ";
-        self.code += s;
+        // Cold branches carry a local token offset back to the search loop.
+        // Library code keeps its normal diagnostics and never leaks source.
+        if self.kernel.contains(&self.pos) && s.contains("b.eq Lnonfinite") {
+            let offset = self.pos - self.kernel.start;
+            self.sites.insert(offset);
+            self.code += &s.replace("b.eq Lnonfinite", &format!("b.eq Lfault{offset}"));
+        } else {
+            self.code += s;
+        }
         self.code += "\n";
     }
     fn next_label(&mut self) -> usize {
@@ -1042,6 +1052,9 @@ impl Source {
                 });
                 layouts.push(tokens);
             } else {
+                if name == "@kernel" {
+                    e.kernel = bodies.len()..bodies.len() + tokens.len();
+                }
                 bodies.extend(tokens)
             }
         }
@@ -1074,6 +1087,10 @@ impl Source {
         for name in &ordered {
             names[e.functions[name].counter - 1] = name;
             e.function(name).with_context(|| format!("in {name}"))?;
+        }
+        for index in &e.sites {
+            e.code +=
+                &format!("Lfault{index}:\n    mov x0, #{index}\n    mov x1, #11\n    b Lfinish\n");
         }
         let layouts = e
             .layouts

@@ -725,3 +725,32 @@ test("kernel discovery keeps the library private and checks packed vector argume
   assert.equal(lock.failures.length, 1);
   assert.equal(lock.answers.length, 2);
 });
+
+test("a repeated kernel error requests an independent algorithm before retrying", async (t) => {
+  const { gateway, run, project } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(path.join(project, "Goal.md"), "Positive magnitude");
+  await writeFile(path.join(project, "Interface.md"), "float size(float x)");
+  await writeFile(
+    path.join(project, "library.json"),
+    JSON.stringify({ definitions: { host: "float run(){return size(-3.0);}" }, tests: [[[], [3]]] })
+  );
+  const messages = [];
+  const rejected = "float size(float x){return missing(x);}";
+  const answers = [
+    rejected,
+    rejected,
+    "Use the absolute value",
+    "float size(float x){return abs(x);}",
+  ];
+  gateway.request = async (_, body) => {
+    messages.push(body.messages);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.match(messages[2][0].content, /Independently/);
+  assert.match(messages[3][1].content, /absolute value/);
+  assert.doesNotMatch(messages[3][1].content, /return missing/);
+  await run();
+  assert.equal(messages.length, 4);
+});

@@ -180,7 +180,9 @@ export async function benchmark(gateway, model, project, native = true) {
     const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
     assert.ok(transcript.length > 0);
     assert.deepEqual(
-      lock.answers,
+      lock.answers.flatMap((answer, i) =>
+        lock.reviews?.[i] ? [lock.reviews[i], answer] : [answer]
+      ),
       transcript.map((t) => t.answer.trim())
     );
     assert.equal((await invoke("/hushc emit")).turn_usage.requests, 0);

@@ -5,12 +5,15 @@ use crate::pointers::{Source, lex};
 use std::path::PathBuf;
 const SYSTEM: &str = include_str!("../../prompts/kernel_discover.md");
 const LIMIT: usize = 5;
+const REVIEW: &str = "Independently design a different numerical algorithm from the specification. Audit the failed approach for missing behaviors and math errors. Give a concrete alternative for each behavior and numerical guard in under 200 words. No code.";
 
 #[derive(Serialize, Deserialize)]
 struct Search {
     fingerprint: String,
     answers: Vec<String>,
     failures: Vec<String>,
+    #[serde(default)]
+    reviews: BTreeMap<usize, String>,
 }
 
 fn extract(answer: &str) -> Result<&str> {
@@ -31,18 +34,47 @@ fn extract(answer: &str) -> Result<&str> {
     Ok(text)
 }
 
+fn diagnostic(answer: &str, error: String) -> String {
+    let Some((_, tail)) = error.split_once("at kernel token ") else {
+        return error;
+    };
+    let Some(end) = tail
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+    else {
+        return error;
+    };
+    let Ok(tokens) = extract(answer).and_then(lex) else {
+        return error;
+    };
+    let Some(before) = tokens.get(..end) else {
+        return error;
+    };
+    let start = before
+        .iter()
+        .rposition(|s| matches!(s.as_str(), ";" | "{" | "}"))
+        .map_or(0, |i| i + 1);
+    format!(
+        "{} near `{}`. Check domains of sqrt, nonzero vector lengths and divisors.",
+        error.trim(),
+        before[start.max(end.saturating_sub(48))..].join(" ")
+    )
+}
+
 impl Compiler {
     pub(crate) fn kernel_search(&self, root: &Path, brief: &str, api: &str) -> Result<PathBuf> {
         let host: Source =
             read_json(&root.join("library.json"))?.context("missing library.json")?;
         host.validate(&host.definitions)?;
         let query = format!("{}\n\n{}", brief.trim(), api.trim());
-        let fingerprint = hash((SYSTEM, &query, &host))?;
+        let fingerprint = hash((SYSTEM, REVIEW, &query, &host))?;
         let lock = if self.bridge { &self.cache } else { root }.join("hushc.lock");
         let mut search = Search {
             fingerprint,
             answers: vec![],
             failures: vec![],
+            reviews: BTreeMap::new(),
         };
         let mut replay = false;
         if !self.fresh
@@ -58,9 +90,29 @@ impl Compiler {
                 let mut prompt = query.clone();
                 if let (Some(answer), Some(error)) = (search.answers.last(), search.failures.last())
                 {
-                    prompt += &format!(
-                        "\nPrevious attempt:\n{answer}\nRejected: {error}\nReturn the entire corrected function using only the listed operations."
-                    );
+                    let n = search.answers.len();
+                    if search.failures[..n - 1].contains(error)
+                        || search.answers[..n - 1].contains(answer)
+                    {
+                        self.event("Reconsidering repeated kernel failure");
+                        let review = self.request(
+                            REVIEW,
+                            format!("{query}\nFailed attempt:\n{answer}\n{error}").into(),
+                        )?;
+                        ensure!(
+                            !review.is_empty() && review.len() <= 8192,
+                            "invalid kernel review"
+                        );
+                        prompt += &format!(
+                            "\nDiscard previous approaches. Independent review:\n{review}\nAvoid these errors: {}",
+                            search.failures.join("; ")
+                        );
+                        search.reviews.insert(n, review);
+                    } else {
+                        prompt += &format!(
+                            "\nPrevious attempt:\n{answer}\nRejected: {error}\nReturn the entire corrected function using only the listed operations."
+                        );
+                    }
                 }
                 self.event(format!(
                     "Discovering kernel, attempt {}",
@@ -129,11 +181,28 @@ impl Compiler {
                         && search.answers.len() < LIMIT
                         && e.downcast_ref::<std::io::Error>().is_none() =>
                 {
-                    self.event(format!("Rejected kernel: {e:#}"));
-                    search.failures.push(format!("{e:#}"));
+                    let error = diagnostic(search.answers.last().unwrap(), format!("{e:#}"));
+                    self.event(format!("Rejected kernel: {error}"));
+                    search.failures.push(error);
                 }
                 Err(e) => return Err(e),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_numeric_site_shows_only_the_failed_statement() {
+        let body = "int test(){float x=1; float y=sqrt(-x); return 0;}";
+        let end = lex("int test(){float x=1; float y=sqrt(-x)").unwrap().len();
+        let message = diagnostic(
+            body,
+            format!("verification failed: non-finite floating-point result at kernel token {end}"),
+        );
+        assert!(message.contains("float y = sqrt ( - x )"));
+        assert!(!message.contains("float x"));
     }
 }

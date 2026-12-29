@@ -111,6 +111,7 @@ fn check(outcome: Outcome) -> Result<i64, String> {
         2 => Err("integer overflow".into()),
         9 => Err("invalid byte or output exceeds worker capacity".into()),
         10 => Err("write to shared record".into()),
+        11 => Err(format!("non-finite floating-point result at kernel token {}", outcome.value)),
         8 => Err("non-finite floating-point result".into()),
         6 => Err("null pointer dereference".into()),
         7 => Err("function did not return".into()),
