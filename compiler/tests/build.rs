@@ -67,7 +67,10 @@ fn does_not_traverse_symlinks() {
     assert!(!invoke(other.path(), "emit").status.success());
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn native_calculator_and_rollback() {
     let dir = calculator();
@@ -80,7 +83,16 @@ fn native_calculator_and_rollback() {
     );
     let bin = root.join("build/calculator");
     let previous = fs::read(&bin).unwrap();
-    assert_eq!(&previous[..8], &[0xcf, 0xfa, 0xed, 0xfe, 12, 0, 0, 1]);
+    let arm = cfg!(target_arch = "aarch64");
+    if cfg!(target_os = "linux") {
+        assert_eq!(&previous[..4], b"\x7fELF");
+        assert_eq!(previous[18], if arm { 183 } else { 62 });
+    } else {
+        assert_eq!(
+            &previous[..8],
+            &[0xcf, 0xfa, 0xed, 0xfe, if arm { 12 } else { 7 }, 0, 0, 1]
+        );
+    }
     let run = |args: [&str; 3]| Command::new(&bin).args(args).output().unwrap();
     assert_eq!(run(["multiply", "12", "8"]).stdout, b"96\n");
     for args in [
@@ -125,7 +137,10 @@ fn arrays_require_scalar_targets() {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn native_arrays_propagate_helper_errors() {
     let project = tempfile::tempdir().unwrap();

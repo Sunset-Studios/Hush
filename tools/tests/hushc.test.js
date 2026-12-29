@@ -6,6 +6,9 @@ import path from "node:path";
 import { Gateway } from "../../desktop/gateway.js";
 import { compiler_command } from "../../desktop/gateway_compiler.js";
 
+const can_build =
+  ["darwin", "linux"].includes(process.platform) && ["arm64", "x64"].includes(process.arch);
+
 test("only explicit compiler commands invoke hushc", () => {
   const command = (content) => compiler_command([{ role: "user", content }]);
   assert.equal(command("discuss /hushc build"), null);
@@ -102,7 +105,7 @@ test("stopping a compiler turn cancels the pending completion", async (t) => {
 test(
   "native model build repairs a wrong result before publication",
   {
-    skip: process.platform !== "darwin" || process.arch !== "arm64",
+    skip: !can_build,
   },
   async (t) => {
     const { gateway, run, input } = await setup(t);
@@ -124,7 +127,7 @@ test("custom kernels reject unsafe indexes and call a declared scalar", async (t
     path.join(project, "Mirror.md"),
     "Transform a two-element array by placing its maximum in the first slot."
   );
-  const native = process.platform === "darwin" && process.arch === "arm64";
+  const native = can_build;
   input.messages[0].content = native ? "/hushc run front [3,9]" : "/hushc emit";
   const responses = [
     {
@@ -204,7 +207,7 @@ test("forward references link multiple helpers and transitive dependencies", asy
     await readFile(path.join(project, ".hush", "combo.s"), "utf8"),
     /bl _hc_nested_inc[\s\S]*bl _hc_nested_twice/
   );
-  if (process.platform === "darwin" && process.arch === "arm64") {
+  if (can_build) {
     input.messages[0].content = "/hushc run outer 4 0";
     assert.match((await run()).choices[0].message.content, /10$/);
   }
@@ -251,7 +254,7 @@ test("custom kernels resize typed scratch storage and check field accesses", asy
     path.join(project, "Math.md"),
     "Transform an array using temporary pair records."
   );
-  const native = process.platform === "darwin" && process.arch === "arm64";
+  const native = can_build;
   const data = {
     ...manifest,
     structures: [{ id: "pair", fields: ["left", "right"] }],
@@ -307,8 +310,8 @@ test("custom kernels resize typed scratch storage and check field accesses", asy
   const result = await run();
   assert.equal(replies.length, 0);
   const asm = await readFile(path.join(project, ".hush", "scratch.s"), "utf8");
-  assert.match(asm, /bl _hc_resize/);
-  assert.match(asm, /str x0, \[x4, #8\]/);
+  assert.match(asm, /bl _hc_resize|call _?hc_resize/);
+  assert.match(asm, /str x0, \[x4, #8\]|lea r10,\[r10\+8\]/);
   if (native) assert.match(result.choices[0].message.content, /\[7, 0, 0\]$/);
 });
 
@@ -349,7 +352,7 @@ test("single-document projects cache by section and keep the numeric table local
   await write(67, "Emit the first value.");
   await run();
   assert.equal(prompts.length, 3);
-  if (process.platform === "darwin" && process.arch === "arm64") {
+  if (can_build) {
     input.messages[0].content = "/hushc export first.bin";
     await run();
     const bytes = await readFile(path.join(project, "build/first.bin"));
@@ -480,7 +483,7 @@ test("grid rejects cycles and untrusted identifiers", async (t) => {
 });
 test(
   "native byte probe repairs a wrong scalar before publication",
-  { skip: process.platform !== "darwin" || process.arch !== "arm64" },
+  { skip: !can_build },
   async (t) => {
     const { requests, input, run } = await grid_fixture(t, [
       grid_plan,
@@ -651,7 +654,7 @@ test("recursive planning asks the model to repair writes to read-only tables", a
 for (const native of [false, true]) {
   test(
     `discovery ${native ? "revises a failing native algorithm" : "keeps the strategy and reuses the lock"}`,
-    { skip: native && (process.platform !== "darwin" || process.arch !== "arm64") },
+    { skip: native && !can_build },
     async (t) => {
       const { project, gateway, run, input } = await setup(t);
       await rm(path.join(project, "Math.md"));
@@ -704,8 +707,7 @@ test("kernel discovery keeps the library private and checks packed vector argume
     tests: [[[], [100]]],
   };
   await writeFile(path.join(project, "library.json"), JSON.stringify(library));
-  if (process.platform === "darwin" && process.arch === "arm64")
-    input.messages[0].content = "/hushc build";
+  if (can_build) input.messages[0].content = "/hushc build";
   const signature = "vec3 delta(vec3 a,float scale,vec3 b)";
   let calls = 0;
   gateway.request = async (_, body) => {
@@ -798,7 +800,7 @@ test("recursive decomposition tests descendants first, repairs locally and repla
     path.join(project, "Goal.md"),
     "## Decompose\nReturn one when the two values differ by at most three.\n\n## Examples\n[1,4] gives [1]\n[7,3] gives [0]\n"
   );
-  const native = process.platform === "darwin" && process.arch === "arm64";
+  const native = can_build;
   if (native) input.messages[0].content = "/hushc build";
   const leaf = {
     signature: "vec3 delta(float a, float b)",
@@ -853,8 +855,74 @@ test("recursive decomposition tests descendants first, repairs locally and repla
   assert.deepEqual(Object.keys(lock.bodies), ["delta", "near"]);
   assert.equal(lock.trace.length, prompts.length - 1);
   const assembly = await readFile(path.join(directory, "run.s"), "utf8");
-  assert.match(assembly, /bl Lfn_delta/);
-  assert.match(assembly, /bl Lfn_near/);
+  assert.match(assembly, /(bl|call) Lfn_delta/);
+  assert.match(assembly, /(bl|call) Lfn_near/);
   await run();
   if (native) assert.equal(events.filter((e) => e.label?.startsWith("Verified helper")).length, 4);
 });
+
+test(
+  "CLI selects model, isolates one file, composes checked local arrays and replays offline",
+  { skip: !can_build },
+  async (t) => {
+    const { createServer } = await import("node:http");
+    const { promisify } = await import("node:util");
+    const { execFile } = await import("node:child_process");
+    const { project } = await setup(t);
+    const file = path.join(project, "Math.md");
+    await writeFile(path.join(project, "unrelated.md"), "DO_NOT_SEND");
+    await writeFile(
+      file,
+      "## Decompose\nReturn twice the value.\n\n## Examples\n[2] gives [4]\n[-1] gives [-2]\n"
+    );
+    const answers = [
+      'Plan:\n```json\n{"strategy":"double","helpers":[{"signature":"float twice(float x)","purpose":"double x","tests":[["1","2"],[[-1],[-2]],]},]}\n```',
+      "float twice(float x){float a[3]={x,x};int i=1;a[i]+=a[0];return a[i]+a[2];}",
+      "float solve(float n){return twice(n);}",
+    ];
+    const requests = [];
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const part of req) body += part;
+      requests.push([req.url, req.headers.authorization, JSON.parse(body)]);
+      res.end(JSON.stringify({ choices: [{ message: { content: answers.shift() } }] }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const cli = (...args) =>
+      promisify(execFile)(
+        process.env.HUSHC_BIN || path.resolve("compiler/target/debug/hushc"),
+        args,
+        {
+          env: {
+            ...process.env,
+            HUSHC_API_KEY: "fixture",
+            HUSHC_JSON_MODE: "1",
+            HUSHC_BASE_URL: "http://127.0.0.1:" + server.address().port + "/v1",
+          },
+        }
+      );
+    await cli("build", file, "--model", "fixture-model");
+    assert.equal(requests.length, 3);
+    assert.deepEqual(
+      requests.map((r) => r[2].response_format?.type),
+      ["json_object", undefined, undefined]
+    );
+    for (const [url, auth, body] of requests) {
+      assert.equal(url, "/v1/chat/completions");
+      assert.equal(auth, "Bearer fixture");
+      assert.equal(body.model, "fixture-model");
+      assert.doesNotMatch(JSON.stringify(body), /DO_NOT_SEND/);
+    }
+    assert.equal((await cli("run", file, "--", "run", "[4.5]")).stdout.trim(), "[9]");
+    await cli("test", file);
+    assert.equal(requests.length, 3);
+    for (const [target, pattern] of [
+      ["arm64", /bl Lfn_twice/],
+      ["x86_64", /call Lfn_twice/],
+    ]) {
+      await cli("emit", file, "--target", target);
+      assert.match((await cli("inspect", file, "--assembly")).stdout, pattern);
+    }
+  }
+);

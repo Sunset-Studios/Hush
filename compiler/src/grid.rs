@@ -259,7 +259,7 @@ impl Compiler {
         );
         let checks = crate::probes(probes)?;
         let fingerprint = hash((TYPE, STEP, LEAF, goal))?;
-        let path = if self.bridge { &self.cache } else { root }.join("hushc.lock");
+        let path = self.lock_path(root);
         let old: Option<Graph> = if self.fresh {
             None
         } else {
@@ -276,7 +276,7 @@ impl Compiler {
             let layout = self.request(TYPE, goal.into())?;
             Graph {
                 fingerprint,
-                plan: serde_json::from_str(&layout)?,
+                plan: crate::structured::decode(&layout)?,
                 ..Default::default()
             }
         };

@@ -33,24 +33,34 @@ type Example = (Vec<Number>, Vec<Number>);
 fn read_examples<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> std::result::Result<Vec<Example>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Output {
-        Scalar(Number),
-        Lanes(Vec<Number>),
+    use serde_json::Value;
+    fn lanes(value: Value) -> Result<Vec<Number>> {
+        let items = match value {
+            Value::Array(values) => values,
+            scalar => vec![scalar],
+        };
+        items
+            .into_iter()
+            .flat_map(|v| match v {
+                Value::Array(a) => a,
+                v => vec![v],
+            })
+            .map(|v| match v {
+                Value::Number(n) => Ok(n),
+                Value::String(s) => Ok(s.parse::<Number>()?),
+                _ => anyhow::bail!("expected numeric helper example"),
+            })
+            .collect()
     }
-    Ok(Vec::<(Vec<Number>, Output)>::deserialize(de)?
+    Vec::<(Value, Value)>::deserialize(de)?
         .into_iter()
         .map(|(args, out)| {
-            (
-                args,
-                match out {
-                    Output::Scalar(n) => vec![n],
-                    Output::Lanes(values) => values,
-                },
-            )
+            Ok((
+                lanes(args).map_err(serde::de::Error::custom)?,
+                lanes(out).map_err(serde::de::Error::custom)?,
+            ))
         })
-        .collect())
+        .collect()
 }
 
 struct Signature {
@@ -194,8 +204,20 @@ impl Plan {
                 );
                 let sig = h.parse()?;
                 ensure!(
-                    sig.name != "run"
-                        && !api.contains(&format!("{}(", sig.name))
+                    !matches!(
+                        sig.name.as_str(),
+                        "run"
+                            | "dot"
+                            | "normalize"
+                            | "vec3"
+                            | "sqrt"
+                            | "min"
+                            | "max"
+                            | "pow"
+                            | "abs"
+                            | "byte"
+                            | "alloc"
+                    ) && !api.contains(&format!("{}(", sig.name))
                         && names.insert(sig.name.clone()),
                     "duplicate or reserved helper {}",
                     sig.name
@@ -225,9 +247,8 @@ pub(super) fn plan(
         );
         trace.push(answer.clone());
         let result = (|| -> Result<_> {
-            let p = if answer.starts_with('{') || answer.starts_with('`') || answer.starts_with('[')
-            {
-                serde_json::from_str::<Plan>(extract(&answer)?)?
+            let p = if answer.contains('{') || answer.starts_with('`') || answer.starts_with('[') {
+                crate::structured::decode::<Plan>(&answer)?
             } else {
                 // Keep the original single-function path for plain strategies.
                 Plan {
@@ -447,6 +468,7 @@ impl Builder<'_> {
         if self.compiler.native {
             let stage = tempfile::tempdir_in(&self.compiler.cache)?;
             let dir = stage.path();
+            let assembly = self.compiler.target.lower(&assembly)?;
             std::fs::write(dir.join("run.s"), &assembly)?;
             self.compiler.object(dir, "run", &assembly)?;
             crate::native::link_program(dir, &[], &[], &runtime, true)?;

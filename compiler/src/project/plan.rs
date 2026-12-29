@@ -143,7 +143,7 @@ impl<'a> Library<'a> {
     }
 
     fn select(&self, plan: &str) -> Result<String> {
-        let mut answers: BTreeMap<String, serde_json::Value> = serde_json::from_str(plan)?;
+        let mut answers: BTreeMap<String, serde_json::Value> = crate::structured::decode(plan)?;
         let n = answers
             .remove("workers")
             .and_then(|v| v.as_u64())
@@ -202,7 +202,7 @@ impl Compiler {
             (DESIGN, goal.to_owned())
         };
         let fingerprint = hash((system, &input))?;
-        let path = if self.bridge { &self.cache } else { root }.join("hushc.lock");
+        let path = self.lock_path(root);
         let mut previous: Lock = if self.fresh {
             Lock::new()
         } else {
@@ -230,7 +230,7 @@ impl Compiler {
                 project.data.is_empty(),
                 "standalone briefs use the input array"
             );
-            let plan: Design = serde_json::from_str(&code)?;
+            let plan: Design = crate::structured::decode(&code)?;
             project.sections.extend(plan.sections(goal)?);
             design = Some(plan);
         }

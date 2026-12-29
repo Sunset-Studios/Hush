@@ -20,26 +20,16 @@ pub fn command(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub fn version() -> Result<String> {
-    ensure!(
-        cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        "native builds require Apple Silicon macOS. Use emit to inspect assembly on this host"
-    );
-    Ok(command(Command::new("xcrun").args(["clang", "--version"]))?
-        + &command(Command::new("rustc").arg("-Vv"))?)
-}
-
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 pub fn assemble(dir: &Path, name: &str) -> Result<()> {
-    command(Command::new("xcrun").current_dir(dir).args([
-        "clang",
-        "-arch",
-        "arm64",
-        "-c",
-        &format!("{name}.s"),
-        "-o",
-        &format!("{name}.o"),
-    ]))?;
-    Ok(())
+    let target = crate::target::Target::select("host", true)?;
+    let file = dir.join(format!("{name}.s"));
+    fs::write(&file, target.lower(&fs::read_to_string(&file)?)?)?;
+    target.assemble(dir, name)
 }
 
 pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
@@ -107,13 +97,8 @@ pub fn link_program(
 ) -> Result<()> {
     fs::write(dir.join("main.rs"), runtime(names, arrays, records))?;
     let mut cmd = Command::new("rustc");
-    cmd.current_dir(dir).args([
-        "main.rs",
-        "--edition=2024",
-        "--target=aarch64-apple-darwin",
-        "-o",
-        "candidate",
-    ]);
+    cmd.current_dir(dir)
+        .args(["main.rs", "--edition=2024", "-o", "candidate"]);
     if pointer {
         cmd.arg("-Clink-arg=run.o");
     }
@@ -133,7 +118,14 @@ pub fn check(dir: &Path, cases: &str) -> Result<()> {
         .stdin(fs::File::open(input)?)
         .stderr(Stdio::piped())
         .spawn()?;
-    if child.wait_timeout(Duration::from_secs(5))?.is_none() {
+    if child
+        .wait_timeout(Duration::from_secs(if cfg!(target_arch = "x86_64") {
+            60
+        } else {
+            5
+        }))?
+        .is_none()
+    {
         child.kill()?;
         child.wait()?;
         anyhow::bail!("native verification timed out")

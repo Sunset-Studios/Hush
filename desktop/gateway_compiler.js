@@ -84,13 +84,19 @@ export async function run_compiler(command, project, complete, on_event, signal)
         progress.push(event.label.trim());
         on_event?.({ state: "status", label: event.label });
       } else if (event.event === "model") {
-        const response = await complete([
-          { role: "system", content: event.system },
-          {
-            role: "user",
-            content: typeof event.input === "string" ? event.input : JSON.stringify(event.input),
-          },
-        ]);
+        const response = await complete(
+          [
+            { role: "system", content: event.system },
+            {
+              role: "user",
+              content: typeof event.input === "string" ? event.input : JSON.stringify(event.input),
+            },
+          ],
+          undefined,
+          undefined,
+          undefined,
+          event.json_plan
+        );
         const message = response?.choices?.[0]?.message?.content;
         const content = Array.isArray(message)
           ? message

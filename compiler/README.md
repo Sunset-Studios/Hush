@@ -4,19 +4,19 @@
 program in Markdown and give examples of correct behavior. You can build a
 native executable without writing source code in a programming language.
 
-Through Hush, a model breaks the work into functions, chooses data layouts
+Through Hush or the CLI, a model breaks the work into functions, chooses data layouts
 and proposes algorithms. hushc type-checks the generated definitions, emits
-ARM64 assembly and links a standalone Mac executable. Failed checks can send
+ARM64 or x86-64 assembly and links a standalone executable. Failed checks can send
 the model back to revise its work. The program runs without a model.
 
 ## What it can build
 
-- **Numeric programs** with integers, floating point, vector math and variable-length arrays.
+- **Numeric programs** with integers, floating point, vector math and fixed or variable-length arrays.
 - **Data structures** with records, dynamic allocation, pointers and recursive functions.
 - **Parallel programs** with shared read-only data and binary file output.
 
-Native builds currently target Apple Silicon macOS. Install Rust 1.89+ and
-Xcode Command Line Tools, then run `cargo install --locked --path compiler --force`
+Native builds use the host CPU on macOS or Linux. Install Rust 1.89+ and
+Xcode Command Line Tools on macOS or a C toolchain on Linux. Run `cargo install --locked --path compiler --force`
 from the repository root. Only build trusted projects. Generated programs run locally.
 
 ## Discover an algorithm
@@ -72,8 +72,26 @@ Return the area of a rectangle given two opposite corners (x0, y0) and
 [3,4,-1,7] gives [12]
 ```
 
-Send `/hushc build`. The model invents helper functions and their examples.
-On Apple Silicon, hushc compiles and runs each helper before composing its
+Save that block as `Math.md`. In Hush, use a project folder with `Goal.md`
+and send `/hushc build`. From a terminal with `curl` and a running
+OpenAI-compatible server, use the model name served by your endpoint.
+
+```sh
+hushc build Math.md --model qwen2.5-coder:7b
+hushc test Math.md
+hushc run Math.md -- '[-2.5,1,1.5,1.5]'
+hushc inspect Math.md --assembly
+```
+
+The default `HUSHC_BASE_URL` is `http://127.0.0.1:11434/v1`. Set
+`HUSHC_API_KEY` if required. Only the selected Markdown file is read as
+source. Its executable lives in `.Math.md.hushc/build/program`. Unchanged
+builds reuse saved answers offline. Use `rebuild` with `--model` to start fresh.
+For servers supporting JSON mode, set `HUSHC_JSON_MODE=1` to constrain
+planning responses. hushc checks the plan and requests corrections when needed.
+
+The model invents helper functions and their examples.
+On a native build, hushc compiles and runs each helper before composing its
 parent. A failing helper gets up to two repairs. Your examples check the
 final program independently. Try `/hushc run run [-2.5,1,1.5,1.5]` for `[2]`.
 
@@ -81,6 +99,24 @@ The planner can nest up to eight pure helpers across three levels. Helpers
 use integers, floating point or three-component vectors. The standalone
 entry point uses floating point. Model-written examples can share mistakes
 with the implementation, so include edge cases in your own checks.
+
+Functions can use fixed local arrays such as `int bins[8] = {1,2}`.
+The compiler zeroes omitted elements, checks indices and exposes `bins.length`.
+Each call has its own storage with a 4,080-byte limit across locals.
+Arrays stay inside the function. Input buffers can still vary in length.
+
+## Assembly targets
+
+`hushc emit Math.md --target x86_64` generates assembly without linking or
+running checks. Use `arm64` (the emit default) or `host` for other targets.
+Inspect the result with `hushc inspect Math.md --assembly`. Native commands
+require a matching host. Cross-linking and 32-bit x86 are unsupported.
+
+To add an ISA, extend [Target](src/target.rs) with selection, lowering and
+assembler options. The [x86-64 backend](src/target/x86.rs) translates the
+validated A64 instruction subset into System V assembly using stack slots
+for virtual registers. This favors correctness over speed. The [runtime and
+linker](src/native.rs) are shared across targets.
 
 ## Render Tidepool
 

@@ -1,11 +1,14 @@
 mod arm64;
 mod arrays;
 mod grid;
+mod model;
 mod native;
 mod pointers;
 mod project;
 mod records;
 mod spec;
+mod structured;
+mod target;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,10 @@ struct Assembly {
 }
 
 struct Compiler {
+    target: target::Target,
+    model: Option<String>,
+    offline: bool,
+    file: Option<PathBuf>,
     bridge: bool,
     native: bool,
     fresh: bool,
@@ -75,8 +82,20 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 }
 
 impl Compiler {
-    fn event(&self, label: impl AsRef<str>) {
+    fn lock_path(&self, root: &Path) -> PathBuf {
         if self.bridge {
+            self.cache.join("hushc.lock")
+        } else {
+            self.file
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(root)
+                .join("hushc.lock")
+        }
+    }
+
+    fn event(&self, label: impl AsRef<str>) {
+        if self.bridge && self.model.is_none() && !self.offline {
             println!("{}", json!({"event":"progress","label":label.as_ref()}));
         } else {
             eprintln!("{}", label.as_ref())
@@ -84,7 +103,26 @@ impl Compiler {
     }
 
     fn request(&self, system: &str, input: Value) -> Result<String> {
-        println!("{}", json!({"event":"model","system":system,"input":input}));
+        ensure!(
+            !self.offline,
+            "cached program changed. Supply --model NAME to regenerate"
+        );
+        let json_plan = env::var("HUSHC_JSON_MODE").as_deref() == Ok("1")
+            && [
+                include_str!("../prompts/kernel_plan.md"),
+                include_str!("../prompts/task_plan.md"),
+                include_str!("../prompts/expand.md"),
+                include_str!("../prompts/subtask.md"),
+                include_str!("../prompts/refine.md"),
+            ]
+            .contains(&system);
+        if let Some(name) = &self.model {
+            return model::complete(name, system, input, json_plan);
+        }
+        println!(
+            "{}",
+            json!({"event":"model","system":system,"input":input,"json_plan":json_plan})
+        );
         io::stdout().flush()?;
         let mut line = String::new();
         ensure!(io::stdin().read_line(&mut line)? > 0, "model disconnected");
@@ -197,7 +235,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             } else if self.bridge && index_project {
                 self.index_program(&docs)?
             } else if self.bridge {
-                serde_json::from_str(
+                structured::decode(
                     &self.request(&prompt, json!({"documents":docs,"previous":previous}))?,
                 )
                 .context("invalid model manifest")?
@@ -237,7 +275,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         if !self.fresh && object.is_file() {
             fs::copy(&object, path)?;
         } else {
-            native::assemble(dir, id)?;
+            self.target.assemble(dir, id)?;
             save(&object, &fs::read(path)?)?;
         }
         Ok(())
@@ -303,8 +341,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 })?
             };
             let result = (|| -> Result<()> {
-                let body: Assembly = serde_json::from_str(&response)?;
+                let body: Assembly = structured::decode(&response)?;
                 let text = arm64::generate(id, &body.instructions, false, &allowed, &[])?;
+                let text = self.target.lower(&text)?;
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;
@@ -315,7 +354,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             })();
             match result {
                 Ok(()) => {
-                    save(&cache, response.as_bytes())?;
+                    save(
+                        &cache,
+                        &serde_json::to_vec(&structured::decode::<Assembly>(&response)?)?,
+                    )?;
                     return Ok(());
                 }
                 Err(error) if self.bridge && attempt < 3 => {
@@ -373,8 +415,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 self.request(KERNEL,json!({"operation":op,"scratch_fields":fields,"helpers":contracts,"invariants":program.invariants,"failure":failure}))?
             };
             let result = (|| -> Result<()> {
-                let code: Assembly = serde_json::from_str(&body)?;
+                let code: Assembly = structured::decode(&body)?;
                 let text = arm64::generate(id, &code.instructions, true, &allowed, fields)?;
+                let text = self.target.lower(&text)?;
                 fs::write(dir.join(format!("{id}.s")), &text)?;
                 if self.native {
                     self.object(dir, id, &text)?;
@@ -386,7 +429,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             match result {
                 Ok(()) => {
                     if custom {
-                        save(&cache, body.as_bytes())?
+                        save(
+                            &cache,
+                            &serde_json::to_vec(&structured::decode::<Assembly>(&body)?)?,
+                        )?
                     }
                     return Ok(());
                 }
@@ -406,7 +452,27 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .truncate(false)
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
-        let docs = spec::documents(root)?;
+        let docs = if let Some(file) = &self.file {
+            ensure!(
+                file.metadata()?.len() <= 65536,
+                "Markdown file exceeds 64 KiB"
+            );
+            let text = fs::read_to_string(file)?;
+            let name = if text
+                .lines()
+                .any(|l| matches!(l, "## Discover" | "## Decompose"))
+            {
+                "Goal.md"
+            } else {
+                file.file_name()
+                    .unwrap()
+                    .to_str()
+                    .context("invalid filename")?
+            };
+            spec::Documents::from([(name.into(), text)])
+        } else {
+            spec::documents(root)?
+        };
         if let Some(text) = docs.get("Task.md") {
             ensure!(docs.len() == 1, "use Task.md alone");
             return self.task(root, text, false);
@@ -482,6 +548,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
             let (assembly, runtime) = source.compile()?;
+            let assembly = self.target.lower(&assembly)?;
             fs::write(dir.join("run.s"), &assembly)?;
             if self.native {
                 self.object(dir, "run", &assembly)?;
@@ -564,10 +631,25 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let mut args = vec![];
+    let mut raw = env::args().skip(1);
+    let mut model = None;
+    let mut arch = None;
+    while let Some(arg) = raw.next() {
+        match arg.as_str() {
+            "--" => {
+                args.push(arg);
+                args.extend(raw);
+                break;
+            }
+            "--model" => model = Some(raw.next().context("missing model name")?),
+            "--target" => arch = Some(raw.next().context("missing architecture")?),
+            _ => args.push(arg),
+        }
+    }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!(
-            "hushc — compile Markdown on Apple Silicon\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly] Show definitions or cached assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nTo translate new prose, select a project in Hush and send /hushc build."
+            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly] Show definitions or cached assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
         );
         return Ok(());
     }
@@ -589,6 +671,19 @@ fn main() -> Result<()> {
     let root = Path::new(project)
         .canonicalize()
         .with_context(|| format!("open project {project}"))?;
+    let file = root.is_file().then(|| root.clone());
+    let root = if let Some(path) = &file {
+        ensure!(
+            path.extension().is_some_and(|e| e == "md"),
+            "expected .md file"
+        );
+        directory(&path.parent().unwrap().join(format!(
+            ".{}.hushc",
+            path.file_name().unwrap().to_string_lossy()
+        )))?
+    } else {
+        root
+    };
     let cache = directory(&root.join(".hush"))?;
     if action == "inspect" {
         let manifest = fs::read_to_string(cache.join("manifest.json"))?;
@@ -643,25 +738,46 @@ fn main() -> Result<()> {
     };
     ensure!(
         if action == "run" {
-            matches!(rest.len(), 3 | 4) && rest[0] == "--"
+            rest.is_empty() || (matches!(rest.len(), 2..=4) && rest[0] == "--")
         } else {
             action == "export" || rest.is_empty()
         },
         "{usage}"
     );
     let native = action != "emit";
-    let compiler = Compiler {
-        bridge,
+    ensure!(
+        !bridge || model.is_none(),
+        "cannot mix --model and --bridge"
+    );
+    let target = target::Target::select(
+        arch.as_deref()
+            .unwrap_or(if native { "host" } else { "arm64" }),
         native,
-        fresh: action == "rebuild",
+    )?;
+    let marker = cache.join("cli-model");
+    let offline = !bridge && model.is_none() && marker.is_file();
+    let changed_model = model
+        .as_ref()
+        .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
+    let compiler = Compiler {
+        target,
+        file,
+        offline,
+        bridge: bridge || model.is_some() || offline,
+        model,
+        native,
+        fresh: action == "rebuild" || changed_model,
         cache,
         toolchain: if native {
-            native::version()?
+            target.version()?
         } else {
             String::new()
         },
     };
     let path = compiler.build(&root)?;
+    if let Some(name) = &compiler.model {
+        save(&marker, name.as_bytes())?;
+    }
     compiler.event(format!(
         "{} {}",
         if native { "Verified" } else { "Emitted only" },
@@ -673,7 +789,17 @@ fn main() -> Result<()> {
         )?);
     } else if action == "run" {
         let mut cmd = Command::new(path);
-        cmd.args(&rest[1..]);
+        match rest {
+            [] => {
+                cmd.args(["run", "[]"]);
+            }
+            [_, values] => {
+                cmd.args(["run", values]);
+            }
+            _ => {
+                cmd.args(&rest[1..]);
+            }
+        }
         if bridge {
             compiler.event(native::command(&mut cmd)?)
         } else {

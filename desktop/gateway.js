@@ -709,7 +709,7 @@ export class Gateway {
             budget = new TaskBudget(input.limits, stats, () => checkpoint?.save());
           }
           let summarizing = false;
-          const complete = async (history, tools, worker, on_compact) => {
+          const complete = async (history, tools, worker, on_compact, json_plan) => {
             const model = worker ?? input.model;
             const { budget: context_budget, output } = context_limits(
               model,
@@ -747,6 +747,7 @@ export class Gateway {
                   messages: payload,
                   tools,
                   stream,
+                  response_format: compiler && json_plan ? { type: "json_object" } : undefined,
                   stream_options: stream ? { include_usage: true } : undefined,
                   max_tokens: output,
                 },

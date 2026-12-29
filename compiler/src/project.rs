@@ -132,12 +132,7 @@ impl Compiler {
         plan: Option<Definition>,
         demand: bool,
     ) -> Result<(Program, Vec<u8>)> {
-        let cached = self.cache.join("hushc.lock");
-        let path = if self.bridge {
-            cached.clone()
-        } else {
-            root.join("hushc.lock")
-        };
+        let path = self.lock_path(root);
         let mut old: Lock = if self.fresh {
             Lock::default()
         } else {

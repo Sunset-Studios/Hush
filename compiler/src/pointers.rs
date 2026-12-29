@@ -1,6 +1,7 @@
 //! Closed, typed model output. No model text is passed to a host compiler.
 //! Pointers originate only from zeroed arena slots, typed fields, or null.
 //! The arena never moves or frees individual objects during one invocation.
+mod local_array;
 mod vector;
 use crate::spec::Documents;
 use anyhow::{Context, Result, ensure};
@@ -110,7 +111,7 @@ struct Emitter {
     writes: bool,
     shared: Option<String>,
     functions: BTreeMap<String, Function>,
-    locals: Vec<(String, Ty, usize)>,
+    locals: Vec<(String, Ty, usize, Option<usize>)>,
     frame_bytes: usize,
     code: String,
     label: usize,
@@ -375,25 +376,25 @@ impl Emitter {
     }
     fn declare(&mut self, name: String, ty: Ty) -> Result<usize> {
         ensure!(
-            self.locals.iter().all(|(n, _, _)| n != &name),
+            self.locals.iter().all(|(n, _, _, _)| n != &name),
             "duplicate local {name}"
         );
         // Allocate consecutive words and reuse storage after leaving a scope.
-        let slot = self
-            .locals
-            .last()
-            .map_or(8, |(_, kind, base)| base + 8 * kind.words());
+        let slot = self.locals.last().map_or(8, |(_, kind, base, count)| {
+            base + 8 * kind.words() * count.unwrap_or(1)
+        });
         let end = slot + 8 * (ty.words() - 1);
         ensure!(end <= 4080, "stack frame exceeds 4080 bytes");
         self.frame_bytes = self.frame_bytes.max(end);
-        self.locals.push((name, ty, slot));
+        self.locals.push((name, ty, slot, None));
         Ok(slot)
     }
     fn local(&self, name: &str) -> Result<(usize, Ty)> {
         self.locals
             .iter()
-            .find(|(n, _, _)| n == name)
-            .map(|(_, ty, slot)| (*slot, *ty))
+            .find(|(n, _, _, _)| n == name)
+            .filter(|(_, _, _, count)| count.is_none())
+            .map(|(_, ty, slot, _)| (*slot, *ty))
             .with_context(|| format!("unknown variable {name}"))
     }
     fn field(&mut self, idx: usize) -> Result<(usize, Ty)> {
@@ -539,6 +540,9 @@ impl Emitter {
             let ty = self.kind()?;
             loop {
                 let name = self.id()?;
+                if self.eat("[") {
+                    return self.array_declaration(name, ty);
+                }
                 if self.eat("=") {
                     self.value(ty)?
                 } else {
@@ -848,6 +852,10 @@ impl Emitter {
             let name = self.id()?;
             if self.eat("(") {
                 self.call(&name)?
+            } else if let Some((_, ty, slot, Some(count))) =
+                self.locals.iter().find(|(n, _, _, _)| n == &name)
+            {
+                self.array_access(*slot, *ty, *count, assign)?
             } else {
                 let (slot, t) = self.local(&name)?;
                 if assign && self.eat("=") {
@@ -1282,7 +1290,10 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     #[test]
     fn native_float_records_and_faults() {
         use crate::native;
@@ -1451,7 +1462,10 @@ mod tests {
         }
     "#;
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     #[test]
     fn shared_arena_is_frozen_and_rebuilt_per_invocation() {
         use crate::native;
@@ -1495,7 +1509,10 @@ mod tests {
         assert!(real.compile().is_err());
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     #[test]
     fn ordered_parallel_export_and_faults() {
         use crate::native;
@@ -1576,7 +1593,10 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     #[test]
     fn native_list_aliases_cycles_and_faults() {
         use crate::native;

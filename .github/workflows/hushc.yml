@@ -1,4 +1,4 @@
-name: hushc Apple Silicon
+name: hushc native
 on:
   push:
     branches: [experimental/hushc-phase1]
@@ -13,6 +13,26 @@ on:
 permissions:
   contents: read
 jobs:
+  linux-x86:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: test "$(uname -m)" = x86_64
+      - run: cargo test --locked --manifest-path compiler/Cargo.toml
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
+      - run: compiler/target/debug/hushc build compiler/examples/tidepool/Project.md
+
   native:
     # Give the model trials the first two Mac slots. Run the regression suite
     # even if a model rejects or fails the challenge.

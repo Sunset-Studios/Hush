@@ -228,12 +228,26 @@ impl Compiler {
         } else {
             hash((PLAN, BODY, &brief))?
         };
-        let path = if self.bridge { &self.cache } else { root }.join("hushc.lock");
+        let path = self.lock_path(root);
+        // Pre-array offline plans still use the same language subset.
+        let legacy = if !recursive && !self.bridge {
+            Some(hash((
+                PLAN,
+                include_str!("../../prompts/task_body_v1.md"),
+                &brief,
+            ))?)
+        } else {
+            None
+        };
         let cached: Option<Build> = if self.fresh {
             None
         } else {
             read_json::<serde_json::Value>(&path)?
-                .filter(|v| v.get("fingerprint").and_then(|v| v.as_str()) == Some(&fingerprint))
+                .filter(|v| {
+                    v.get("fingerprint")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|key| key == fingerprint || legacy.as_deref() == Some(key))
+                })
                 .map(serde_json::from_value)
                 .transpose()?
         };
@@ -249,12 +263,10 @@ impl Compiler {
             let mut tries = 0;
             loop {
                 let proposal = self.request(PLAN, query.into())?;
-                let result = serde_json::from_str::<Plan>(&proposal)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|p| {
-                        p.order()?;
-                        Ok(p)
-                    });
+                let result = crate::structured::decode::<Plan>(&proposal).and_then(|p| {
+                    p.order()?;
+                    Ok(p)
+                });
                 match result {
                     Ok(plan) => {
                         break Build {

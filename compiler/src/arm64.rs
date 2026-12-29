@@ -314,7 +314,11 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
 fn heap_bounds_on_hardware() {
     use std::{fs, process::Command};

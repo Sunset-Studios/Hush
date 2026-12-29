@@ -9,16 +9,17 @@ robot icon shows a green check.
 
 ![Hush panel with a sample code review prompt, recent sessions, and Quick Actions](screenshots/panel.png)
 
-## Compile Markdown on Apple Silicon
+## Compile Markdown on ARM64 and x86-64
 
 [hushc](compiler/README.md) is an experimental general-purpose agentic compiler.
 Describe behavior and tests in Markdown. A model plans the program, and hushc
-checks it and builds a standalone ARM64 executable. It supports numeric work,
+checks it and builds a standalone native executable. It supports numeric work,
 recursive data structures and parallel computation.
 
 Start with [Tidepool](compiler/examples/tidepool/Project.md), a CPU path
 tracer with glass, reflective metal and indirect light. Its saved model
-responses let you render offline with Rust 1.89+ and Xcode Command Line Tools.
+responses let you render offline with Rust 1.89+ and a native C toolchain.
+For a single file, run `hushc build Math.md --model NAME` with a local model server.
 
 ```sh
 cargo install --locked --path compiler --force

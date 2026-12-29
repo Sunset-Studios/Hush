@@ -47,7 +47,7 @@ fn extend(
             ..Step::default()
         }
     } else {
-        serde_json::from_str(proposal)?
+        crate::structured::decode(proposal)?
     };
     if let Some(signature) = step.signature {
         step.helpers.insert(
@@ -138,7 +138,7 @@ impl Search<'_> {
             );
         }
         if children.is_empty() {
-            prompt += "\nOnly use byte(value) as a standalone statement when the goal explicitly requests byte output. It writes one byte and returns zero. Return numeric results directly. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No arrays or extra functions.";
+            prompt += "\nOnly use byte(value) as a standalone statement when the goal explicitly requests byte output. It writes one byte and returns zero. Return numeric results directly. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No extra functions.";
         }
         if self.discover && children.is_empty() {
             self.compiler
@@ -184,7 +184,7 @@ impl Search<'_> {
                     if self.discover && name == "run" && e.to_string() == "expected int run()" {
                         // Repeating the rejected declaration can anchor small models to the wrong ABI.
                         query = format!(
-                            "{}\nRewrite this as int run() with zero parameters. input and length are already globals. Use scalar locals only, no temporary arrays. Start with int run() {{.\n{body}",
+                            "{}\nRewrite this as int run() with zero parameters. input and length are already globals. Use scalar locals or fixed local arrays. Start with int run() {{.\n{body}",
                             self.details.unwrap_or(self.overview)
                         );
                     } else if format!("{e:#}").contains("is read-only")

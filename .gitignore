@@ -15,3 +15,4 @@ diagnostics.json
 **/*.cooked.bin
 
 .DS_Store
+.*.md.hushc/

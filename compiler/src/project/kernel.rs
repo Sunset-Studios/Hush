@@ -99,7 +99,14 @@ fn diagnostic(answer: &str, error: String) -> String {
 
 fn checked_tokens(code: &str) -> Result<Vec<String>> {
     let tokens = lex(code)?;
-    if let Some(token) = tokens.iter().find(|t| {
+    if let Some((_, token)) = tokens.iter().enumerate().find(|(i, t)| {
+        if t.as_str() == "length"
+            && *i > 0
+            && tokens[i - 1] == "."
+            && tokens.get(i + 1).is_none_or(|s| s != "(")
+        {
+            return false;
+        }
         matches!(
             t.as_str(),
             "input"
@@ -198,7 +205,7 @@ impl Compiler {
         let lock = if self.bridge || local.exists() {
             local
         } else {
-            root.join("hushc.lock")
+            self.lock_path(root)
         };
         let mut search = Search {
             fingerprint,
