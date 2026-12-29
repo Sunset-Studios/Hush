@@ -2,27 +2,31 @@ import { app, dialog, Menu, Notification, nativeImage, nativeTheme, screen, Tray
 import path from "node:path";
 import { create_app_window } from "./window.js";
 
-import { get_tray_panel_bounds } from "./tray_bounds.js";
+import { get_panel_height, get_tray_panel_bounds } from "./tray_bounds.js";
 
-function get_panel_placement(tray, config, linux, wayland) {
+function get_panel_placement(state, opening = false) {
+  const { tray, config, linux, wayland, height } = state;
   if (wayland) {
     // Wayland does not expose the global cursor position or allow moving windows.
     const area = screen.getPrimaryDisplay().workArea;
     return {
       width: Math.min(config.width, area.width),
-      height: Math.min(config.height, area.height),
+      height: Math.min(height, area.height),
     };
   }
 
-  const icon_bounds = linux ? null : tray.getBounds();
-  const anchor =
-    icon_bounds?.width > 0 && icon_bounds.height > 0
-      ? icon_bounds
-      : { ...screen.getCursorScreenPoint(), width: 0, height: 0 };
+  if (opening) {
+    const icon_bounds = linux ? null : tray.getBounds();
+    state.anchor =
+      icon_bounds?.width > 0 && icon_bounds.height > 0
+        ? icon_bounds
+        : { ...screen.getCursorScreenPoint(), width: 0, height: 0 };
+  }
+  const { anchor } = state;
   const display = anchor.width
     ? screen.getDisplayMatching(anchor)
     : screen.getDisplayNearestPoint(anchor);
-  return get_tray_panel_bounds(anchor, display.workArea, config.width, config.height);
+  return get_tray_panel_bounds(anchor, display.workArea, config.width, height);
 }
 
 async function open_panel(state, hidden = false) {
@@ -32,8 +36,8 @@ async function open_panel(state, hidden = false) {
   }
   state.show_when_loaded = !hidden;
 
-  const { tray, config, linux, wayland, url } = state;
-  const bounds = get_panel_placement(tray, config, linux, wayland);
+  const { config, wayland, url } = state;
+  const bounds = get_panel_placement(state, true);
   let panel = state.panel;
 
   if (!panel) {
@@ -54,6 +58,7 @@ async function open_panel(state, hidden = false) {
     if (process.platform !== "darwin") panel.removeMenu();
     panel.on("closed", () => {
       state.panel = null;
+      state.height = get_panel_height(false, false, config.height);
       state.set_status("idle");
     });
     panel.on("focus", state.acknowledge);
@@ -79,6 +84,15 @@ async function open_panel(state, hidden = false) {
     panel.on("blur", () => panel.hide());
     panel.webContents.ipc.on("hush:hide-panel", () => panel.hide());
 
+    panel.webContents.ipc.on("hush:panel-sections", (event, sessions, actions) => {
+      if (event.senderFrame !== panel.webContents.mainFrame) return;
+      if (typeof sessions !== "boolean" || typeof actions !== "boolean") return;
+      state.height = get_panel_height(sessions, actions, config.height);
+      const next = get_panel_placement(state);
+      if (wayland) panel.setSize(next.width, next.height);
+      else panel.setBounds(next);
+    });
+
     state.loading = true;
     try {
       await panel.loadURL(url);
@@ -93,7 +107,7 @@ async function open_panel(state, hidden = false) {
   }
 
   if (!state.show_when_loaded) return;
-  if (!wayland) panel.setBounds(bounds);
+  if (!wayland) panel.setBounds(get_panel_placement(state));
   panel.show();
   panel.focus();
 }
@@ -178,6 +192,8 @@ export function start_tray(app_url, config, recover = false) {
     set_status,
     acknowledge,
     panel: null,
+    anchor: null,
+    height: get_panel_height(false, false, config.height),
     loading: false,
   };
   const open = request_open_panel.bind(null, state, false);

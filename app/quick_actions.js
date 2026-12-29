@@ -52,14 +52,21 @@ export function create_quick_actions(widgets, launch, report) {
     redraw();
   }
 
-  return function draw_actions(w, top, height) {
-    box(12, top, w - 24, 1, line, null, 0);
-    icon("bolt", 28, top + 21, 16, muted);
-    label("Quick Actions", 44, top + 21, 13, muted, 600);
+  return function draw_actions(w, top, height, expanded, toggle) {
+    const paging = expanded && page_count() > 1;
+    widgets.section_header(
+      "Quick Actions",
+      "bolt",
+      top,
+      paging ? w - 230 : w - 115,
+      expanded,
+      toggle
+    );
     button("New action", w - 115, top + 5, 103, 32, open_editor);
     icon("add", w - 102, top + 21, 15, mint);
     label("New action", w - 89, top + 21, 13, mint, 550);
-    if (page_count() > 1) {
+    if (!expanded || height < 100) return;
+    if (paging) {
       horizontal_pager(top, top + height, scroll);
       if (page > 0) button("Previous", w - 230, top + 5, 32, 32, () => page--);
       icon("back", w - 214, top + 21, 15, page ? white : line);

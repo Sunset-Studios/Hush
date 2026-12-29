@@ -47,7 +47,7 @@ const paths = {
 };
 for (const key in paths) paths[key] = new Path2D(paths[key]);
 
-export function create_widgets(draw, initial_values = null) {
+export function create_widgets(draw, initial_values = null, preferred_height = null) {
   const tray = new URLSearchParams(location.search).has("tray");
   const canvas = document.getElementById("ui-canvas");
   const ctx = canvas.getContext("2d");
@@ -103,7 +103,8 @@ export function create_widgets(draw, initial_values = null) {
       height = canvas.clientHeight,
       scale = devicePixelRatio;
     w = tray ? width : Math.min(520, Math.max(1, width - 20));
-    h = tray ? height : Math.min(588, Math.max(358, height - 20));
+    const target = preferred_height?.() ?? 588;
+    h = tray ? height : Math.min(target, Math.max(358, height - 20));
     const x = Math.floor((width - w) / 2);
     const y = Math.floor((height - h) / 2);
     if (origin_x !== x || origin_y !== y) {
@@ -216,6 +217,15 @@ export function create_widgets(draw, initial_values = null) {
     }
     if (hit.clicked) clicked = action;
     return hit.hovered;
+  }
+
+  function section_header(title, symbol, top, right, expanded, toggle) {
+    box(12, top, w - 24, 1, line, null, 0);
+    const hovered = button(title, 12, top + 5, right - 12, 32, toggle);
+    const color = hovered ? white : muted;
+    icon(expanded ? "down" : "next", 26, top + 21, 14, color);
+    icon(symbol, 47, top + 21, 16, color);
+    label(title, 63, top + 21, 13, color, 600);
   }
 
   function icon(name, x, y, size = 24, color = white, weight = 1.85) {
@@ -401,6 +411,7 @@ export function create_widgets(draw, initial_values = null) {
     tooltip(text) {
       tooltip = text;
     },
+    section_header,
     horizontal_pager(top, bottom, scroll) {
       pager = { top, bottom, scroll };
     },
