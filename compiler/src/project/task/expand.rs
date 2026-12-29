@@ -139,8 +139,9 @@ impl Search<'_> {
             prompt += "\nUse byte(value) once per output byte. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No arrays or extra functions.";
         }
         let mut query = prompt.clone();
+        let mut system = BODY;
         for attempt in 0..3 {
-            let body = self.request(BODY, query)?;
+            let body = self.request(system, query)?;
             let result = build.plan.functions[index].check(&body).and_then(|_| {
                 build.bodies.insert(name.clone(), body.clone());
                 check_partial(build)
@@ -150,7 +151,16 @@ impl Search<'_> {
                 Err(e) if attempt < 2 => {
                     build.bodies.remove(&name);
                     self.repairs.push(format!("{name}: {e:#}"));
+                    system = BODY;
                     query = format!("{prompt}\nRejected: {body}\nCorrect: {e:#}");
+                    if format!("{e:#}").contains("is read-only")
+                        && lex(&body)?.windows(3).any(|w| w == ["=", "byte", "("])
+                    {
+                        system = "Edit the supplied C function. Return only the entire corrected function. Preserve its signature and all calculations. The byte function writes directly to the output stream. It must be called as a standalone statement.";
+                        query = format!(
+                            "Remove every assignment prefix before byte calls. Delete the left-hand side and equals sign, keeping the byte calls and their arguments exactly as written. Never write to a read-only array.\n{body}"
+                        );
+                    }
                 }
                 Err(e) => return Err(e),
             }

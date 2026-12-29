@@ -504,7 +504,14 @@ impl Emitter {
             ensure!(self.binary(&op[..1], ty, rhs)? == ty, "invalid update");
             self.emit(&format!("stur x0, [x29, #-{slot}]"));
         } else {
+            let start = self.pos;
             self.expr(0)?;
+            if self.peek() == "="
+                && matches!(self.tokens[start].as_str(), "data" | "input")
+                && self.tokens[start + 1] == "["
+            {
+                anyhow::bail!("{} is read-only", self.tokens[start]);
+            }
         }
         Ok(())
     }

@@ -627,3 +627,23 @@ test("Goal treats a model stub as an interface only and sends the details to lea
   assert.equal(lock.bodies.score, "int score(int i){return input[i]*input[i];}");
   assert.deepEqual(lock.repairs, []);
 });
+
+test("recursive planning asks the model to repair writes to read-only tables", async (t) => {
+  const { project, gateway, run } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(
+    path.join(project, "Goal.md"),
+    "Output one zero byte.\n\n## Examples\n[] gives [1]\n"
+  );
+  const answers = ["{}", "int run(){data[0]=byte(0);return 1;}", "int run(){byte(0);return 1;}"];
+  const prompts = [];
+  gateway.request = async (_, body) => {
+    prompts.push(body.messages[1].content);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.match(prompts[2], /read-only array/);
+  const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+  assert.equal(lock.bodies.run, "int run(){byte(0);return 1;}");
+  assert.match(lock.repairs[0], /data is read-only/);
+});
