@@ -1,0 +1,235 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn calculator() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in fs::read_dir("examples/calculator").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "md") {
+            fs::copy(&path, dir.path().join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    dir
+}
+fn invoke(dir: &Path, action: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .arg(action)
+        .arg(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn multiple_files_incremental_and_conflicts() {
+    let dir = calculator();
+    let root = dir.path();
+    let out = invoke(root, "emit");
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let manifest = root.join(".hush/manifest.json");
+    assert_eq!(
+        fs::read_to_string(root.join(".hush/cases"))
+            .unwrap()
+            .lines()
+            .count(),
+        40008
+    );
+    assert!(String::from_utf8_lossy(&invoke(root, "emit").stderr).contains("Reusing manifest"));
+    let extra = root.join("Extra.md");
+    fs::write(&extra, "## modulus\n- 10 3 -> 1").unwrap();
+    let out = invoke(root, "emit");
+    let events = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && events.contains("Reusing add")
+            && events.contains("Emitting modulus"),
+        "{events}"
+    );
+    let old = fs::read(&manifest).unwrap();
+    fs::write(&extra, "## modulus\n- 10 3 -> 2").unwrap();
+    assert!(!invoke(root, "emit").status.success());
+    assert_eq!(old, fs::read(&manifest).unwrap());
+    fs::write(&extra, "## add\n- 1 1 -> 2").unwrap();
+    assert!(!invoke(root, "emit").status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_traverse_symlinks() {
+    let dir = calculator();
+    let root = dir.path();
+    std::os::unix::fs::symlink(root.join("Application.md"), root.join("duplicate.md")).unwrap();
+    assert!(invoke(root, "emit").status.success());
+    let other = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(root, other.path().join(".hush")).unwrap();
+    assert!(!invoke(other.path(), "emit").status.success());
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_calculator_and_rollback() {
+    let dir = calculator();
+    let root = dir.path();
+    let out = invoke(root, "build");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bin = root.join("build/calculator");
+    let previous = fs::read(&bin).unwrap();
+    let arm = cfg!(target_arch = "aarch64");
+    if cfg!(target_os = "linux") {
+        assert_eq!(&previous[..4], b"\x7fELF");
+        assert_eq!(previous[18], if arm { 183 } else { 62 });
+    } else {
+        assert_eq!(
+            &previous[..8],
+            &[0xcf, 0xfa, 0xed, 0xfe, if arm { 12 } else { 7 }, 0, 0, 1]
+        );
+    }
+    let run = |args: [&str; 3]| Command::new(&bin).args(args).output().unwrap();
+    assert_eq!(run(["multiply", "12", "8"]).stdout, b"96\n");
+    for args in [
+        ["divide", "1", "0"],
+        ["add", "9223372036854775807", "1"],
+        ["unknown", "2", "3"],
+        ["add", "x", "1"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(1));
+    }
+    fs::write(root.join("Bad.md"), "## add\n- 1 1 -> 3").unwrap();
+    assert!(!invoke(root, "build").status.success());
+    assert_eq!(previous, fs::read(bin).unwrap());
+}
+
+#[test]
+fn arrays_require_scalar_targets() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path();
+    let spec = path.join("Program.md");
+    let source = include_str!("../examples/totals/Program.md");
+    fs::write(&spec, source).unwrap();
+    let output = invoke(path, "emit");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let asm = fs::read_to_string(path.join(".hush/sum.s")).unwrap();
+    for pattern in [
+        "bl _hush_add",
+        "ldr x1, [x2",
+        "str x0, [x2",
+        "b.hs L_hush_bounds",
+    ] {
+        assert!(asm.contains(pattern));
+    }
+    for change in [
+        source.replace("scan add", "scan sum"),
+        source.replace("scan add", "scan missing"),
+        source.replace("[4, 2, 9]", "[4]"),
+        source.replace("## sum", "## add"),
+    ] {
+        fs::write(&spec, change).unwrap();
+        assert!(!invoke(path, "emit").status.success());
+    }
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_arrays_propagate_helper_errors() {
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path();
+    fs::copy("examples/totals/Program.md", path.join("Program.md")).unwrap();
+    let output = invoke(path, "build");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = |arg: &str| {
+        Command::new(path.join("build/totals"))
+            .args(["sum", arg])
+            .output()
+            .unwrap()
+    };
+    for arg in [
+        "[9223372036854775807,1]",
+        "[1,]",
+        "[2,a]",
+        "12",
+        &format!("[{}0]", "0,".repeat(16384)),
+    ] {
+        let out = run(arg);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(run("[81]").stdout, b"[81]\n");
+    assert_eq!(run("[]").stdout, b"[]\n");
+}
+
+#[test]
+fn init_writes_a_new_project_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("starter");
+    assert!(invoke(&folder, "init").status.success());
+    let spec = folder.join("Project.md");
+    assert!(fs::read_to_string(&spec).unwrap().contains("[] gives [42]"));
+    fs::write(&spec, "mine").unwrap();
+    assert!(!invoke(&folder, "init").status.success());
+    assert_eq!(fs::read_to_string(spec).unwrap(), "mine");
+}
+
+#[test]
+fn locked_scene_rebuilds_from_data_and_rejects_stale_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Project.md", "hushc.lock"] {
+        fs::copy(
+            Path::new("tests/fixtures/scenes/lagoon").join(file),
+            root.join(file),
+        )
+        .unwrap();
+    }
+    let out = invoke(root, "emit");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let spec = root.join("Project.md");
+    let text = fs::read_to_string(&spec).unwrap();
+    let code = root.join(".hush/main.rs");
+    let first = fs::read(&code).unwrap();
+    fs::write(&spec, format!("{text}\n|1|2|3|4|5|6|7|8|9|10|11|12|\n")).unwrap();
+    assert!(invoke(root, "emit").status.success());
+    assert_ne!(first, fs::read(&code).unwrap());
+    fs::write(&spec, format!("{text}\n|1|2|\n")).unwrap();
+    assert!(!invoke(root, "emit").status.success());
+    fs::write(&spec, text.replace("384", "386")).unwrap();
+    let out = invoke(root, "emit");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no matching hushc.lock"));
+}
+
+#[test]
+fn inspect_assembly_uses_only_the_current_manifest() {
+    let dir = calculator();
+    assert!(invoke(dir.path(), "emit").status.success());
+    fs::write(dir.path().join(".hush/stale.s"), "stale file").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .arg("inspect")
+        .arg(dir.path())
+        .arg("--assembly")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains(".globl"));
+    assert!(!text.contains("stale file"));
+}

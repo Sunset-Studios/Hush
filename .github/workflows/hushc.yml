@@ -1,0 +1,183 @@
+name: hushc native
+on:
+  push:
+    branches: [experimental/hushc-phase1]
+    paths:
+      - "compiler/**"
+      - "desktop/gateway_compiler.js"
+      - "tools/tests/hushc.test.js"
+      - "tools/tests/hushc_prism.mjs"
+      - "tools/tests/hushc_live*"
+      - "tools/hushc_scene.mjs"
+      - ".github/workflows/hushc.yml"
+permissions:
+  contents: read
+jobs:
+  linux-x86:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: test "$(uname -m)" = x86_64
+      - run: cargo test --locked --manifest-path compiler/Cargo.toml
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
+      - run: compiler/target/debug/hushc build compiler/examples/tidepool/Project.md
+
+  native:
+    # Give the model trials the first two Mac slots. Run the regression suite
+    # even if a model rejects or fails the challenge.
+    needs: transport
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [ember, moon, tidepool, lagoon, solstice]
+    env:
+      SCENE_DIR: ${{ matrix.scene == 'tidepool' && 'compiler/examples/tidepool' || format('compiler/tests/fixtures/scenes/{0}', matrix.scene) }}
+      HUSHC_BRIEFS: "1"
+      HUSHC_SCENE: ${{ matrix.scene }}
+    runs-on: macos-26
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: test "$(uname -m)" = arm64
+      - run: cargo test --locked --manifest-path compiler/Cargo.toml
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
+      - name: Compile Prism from the recorded model responses and verify three views
+        if: matrix.scene == 'moon'
+        run: |
+          compiler/target/debug/hushc build compiler/tests/fixtures/briefs/prism
+          PRISM_PREVIEW="$RUNNER_TEMP/prism.ppm" node tools/tests/hushc_prism.mjs compiler/tests/fixtures/briefs/prism/build/program
+      - uses: actions/upload-artifact@v4
+        if: matrix.scene == 'moon'
+        with:
+          name: prism-arm64
+          path: |
+            ${{ runner.temp }}/prism.ppm
+            compiler/tests/fixtures/briefs/prism/build/program
+          if-no-files-found: error
+      - name: Isolate the recursive planning challenge
+        if: matrix.scene == 'ember'
+        run: |
+          mv compiler/tests/fixtures "$RUNNER_TEMP/fixtures"
+          mv compiler/briefs "$RUNNER_TEMP/all-briefs"
+          mv compiler/examples "$RUNNER_TEMP/all-examples"
+          for name in eclipse ember; do
+            mkdir -p "compiler/tests/fixtures/briefs/$name"
+            cp "$RUNNER_TEMP/fixtures/briefs/$name/Goal.md" "compiler/tests/fixtures/briefs/$name/"
+          done
+          echo "HUSHC_EVIDENCE=$RUNNER_TEMP/ember-evidence" >> "$GITHUB_ENV"
+      - name: Install the gateway database
+        env:
+          npm_config_cache: ${{ runner.temp }}/hushc-npm
+          npm_config_maxsockets: 4
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm rebuild @embedded-postgres/darwin-arm64
+      - name: Isolate the Tidepool model run from offline definitions
+        if: matrix.scene == 'tidepool'
+        run: |
+          mv compiler/examples/tidepool/hushc.lock "$RUNNER_TEMP/offline.lock"
+          echo "HUSHC_EVIDENCE=$RUNNER_TEMP/tidepool-evidence" >> "$GITHUB_ENV"
+      - name: Capture fresh grid compilation
+        if: matrix.scene == 'moon'
+        run: echo "HUSHC_EVIDENCE=$RUNNER_TEMP/moon-evidence" >> "$GITHUB_ENV"
+      - name: Compile prose with local Qwen through Hush and run native checks
+        run: bash tools/tests/hushc_live.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.scene == 'ember'
+        with:
+          name: ember-qwen-arm64
+          path: ${{ runner.temp }}/ember-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.scene == 'tidepool'
+        with:
+          name: tidepool-live-arm64
+          path: ${{ runner.temp }}/tidepool-evidence
+          if-no-files-found: error
+      - name: Restore the offline example after live verification
+        if: matrix.scene == 'tidepool'
+        run: mv "$RUNNER_TEMP/offline.lock" compiler/examples/tidepool/hushc.lock
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.scene == 'moon'
+        with:
+          name: moon-live-arm64
+          path: ${{ runner.temp }}/moon-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Render the locked example offline
+        if: matrix.scene != 'moon' && matrix.scene != 'ember'
+        run: |
+          compiler/target/debug/hushc export ${{ env.SCENE_DIR }} sunset.ppm
+          shasum -a 256 ${{ env.SCENE_DIR }}/build/sunset.ppm
+          if [[ "$HUSHC_SCENE" == tidepool ]]; then
+            cmp compiler/examples/tidepool/build/sunset.ppm "$HUSHC_EVIDENCE/direct/build/tidepool.ppm"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.scene != 'moon' && matrix.scene != 'ember'
+        with:
+          name: ${{ matrix.scene }}-arm64
+          path: |
+            ${{ env.SCENE_DIR }}/build/sunset.ppm
+            ${{ env.SCENE_DIR }}/build/program
+            ${{ env.SCENE_DIR }}/.hush/run.s
+          include-hidden-files: true
+          if-no-files-found: error
+
+  transport:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [qwen3.5-9b, qwen2.5-coder-7b]
+        mode: [compare]
+        include:
+          - model: qwen2.5-coder-7b
+            mode: decompose
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: test "$(uname -m)" = arm64
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - name: Check recursive helper repair and replay on Apple Silicon
+        if: matrix.mode == 'decompose'
+        run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test --test-name-pattern="recursive decomposition" tools/tests/hushc.test.js
+      - run: bash tools/tests/hushc_live_transport.sh "${{ matrix.model }}" "$RUNNER_TEMP/discovery" "--${{ matrix.mode }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transport-${{ matrix.model }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/discovery
+          include-hidden-files: true
+          if-no-files-found: warn

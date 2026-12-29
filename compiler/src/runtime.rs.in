@@ -1,0 +1,196 @@
+use std::io::{self, BufRead};
+use std::process::ExitCode;
+
+#[repr(C)]
+struct Outcome {
+    value: i64,
+    status: u64,
+}
+
+fn scalar(name: &str, a: i64, b: i64) -> Result<Outcome, String> {
+    match name {
+        /* operations */
+        _ => Err(format!("unknown scalar operation {name}")),
+    }
+}
+
+#[derive(Default)]
+struct Heap {
+    words: Vec<i64>,
+}
+
+#[repr(C)]
+struct Allocation {
+    base: *mut i64,
+    count: usize,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn hc_resize(heap: &mut Heap, count: usize, width: usize) -> Allocation {
+    let failed = Allocation {
+        base: std::ptr::null_mut(),
+        count: 0,
+    };
+    if count > 16384 || !(1..=32).contains(&width) {
+        return failed;
+    }
+    let size = count * width;
+    let words = &mut heap.words;
+    if size == 0 {
+        *words = Vec::new();
+    } else {
+        if words.try_reserve(size.saturating_sub(words.len())).is_err() {
+            return failed;
+        }
+        words.resize(size, 0);
+    }
+    Allocation {
+        base: words.as_mut_ptr(),
+        count,
+    }
+}
+
+fn array(name: &str, data: &mut [i64]) -> Result<Outcome, String> {
+    match name {
+        /* arrays */
+        _ => Err(format!("unknown array operation {name}")),
+    }
+}
+
+/* numeric defaults */
+/* record store */
+
+fn transform(name: &str, mut values: Vec<i64>) -> Result<Vec<i64>, String> {
+    if let Some(out) = indexed(name, &values) {
+        return out;
+    }
+    check(array(name, &mut values)?)?;
+    Ok(values)
+}
+
+fn integer(s: &str) -> Result<i64, String> {
+    s.parse().map_err(|_| format!("invalid signed integer {s}"))
+}
+
+fn number(s: &str, real: bool) -> Result<i64, String> {
+    if !real {
+        return integer(s);
+    }
+    let value = s
+        .parse::<f64>()
+        .map_err(|_| format!("invalid number {s}"))?;
+    if !value.is_finite() {
+        return Err("expected a finite number".into());
+    }
+    Ok(value.to_bits() as i64)
+}
+
+fn parse_array(s: &str, real: bool) -> Result<Vec<i64>, String> {
+    let body = s
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .ok_or("expected [1,2,3]")?;
+    if body.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let values: Vec<_> = body
+        .split(',')
+        .take(16385)
+        .map(|v| number(v.trim(), real))
+        .collect::<Result<_, _>>()?;
+    if values.len() > 16384 {
+        return Err("maximum array length is 16384".into());
+    }
+    Ok(values)
+}
+
+fn check(outcome: Outcome) -> Result<i64, String> {
+    match outcome.status {
+        0 => Ok(outcome.value),
+        1 => Err("division by zero".into()),
+        2 => Err("integer overflow".into()),
+        9 => Err("invalid byte or output exceeds worker capacity".into()),
+        10 => Err("write to shared record".into()),
+        11 => Err(format!("non-finite floating-point result at kernel token {}", outcome.value)),
+        8 => Err("non-finite floating-point result".into()),
+        6 => Err("null pointer dereference".into()),
+        7 => Err("function did not return".into()),
+        4 => Err("array index out of bounds".into()),
+        5 => Err("record allocation failed or exceeded 16384 records".into()),
+        _ => Err("operation failed or branch limit reached".into()),
+    }
+}
+
+fn verify(row: &str) -> Result<(), String> {
+    let fields: Vec<_> = row.split_whitespace().collect();
+    match fields.as_slice() {
+        /* byte probes */
+        [name, input, expected] => {
+            let values = transform(name, parse_array(input, REAL_INPUT)?)?;
+            let want = parse_array(expected, REAL_OUTPUT)?;
+            if REAL_OUTPUT {
+                if let ([actual], [expected]) = (values.as_slice(), want.as_slice()) {
+                    let a = f64::from_bits(*actual as u64);
+                    let b = f64::from_bits(*expected as u64);
+                    if a.is_finite() && (a - b).abs() <= 1e-12 * b.abs().max(1.0) {
+                        return Ok(());
+                    }
+                    return Err(format!("{name} expected {b}, got {a}"));
+                }
+                return Err("expected a single result".into());
+            }
+            if values != want {
+                return Err(format!(
+                    "{name} mismatch for {:.160}, expected {:.160}, got {:?}",
+                    input,
+                    expected,
+                    &values[..values.len().min(12)]
+                ));
+            }
+        }
+        [name, a, b, value, status] => {
+            let actual = scalar(name, integer(a)?, integer(b)?)?;
+            if actual.value != integer(value)? || actual.status != integer(status)? as u64 {
+                return Err(format!(
+                    "{name}({a}, {b}) expected ({value}, {status}), got ({}, {})",
+                    actual.value, actual.status
+                ));
+            }
+        }
+        _ => return Err("invalid test case".into()),
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--hush-check" => {
+            for row in io::stdin().lock().lines() {
+                verify(&row.map_err(|e| e.to_string())?)?;
+            }
+        }
+        [flag, path, input] if flag == "--out" => export(&parse_array(input, REAL_INPUT)?, path)?,
+        [name, input] => {
+            let values = transform(name, parse_array(input, REAL_INPUT)?)?;
+            if REAL_OUTPUT {
+                println!("[{}]", f64::from_bits(values[0] as u64))
+            } else {
+                println!("{values:?}");
+            }
+        }
+        [name, a, b] => println!("{}", check(scalar(name, integer(a)?, integer(b)?)?)?),
+        _ => return Err("expected OP LEFT RIGHT or OP '[1,2,3]'".into()),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}

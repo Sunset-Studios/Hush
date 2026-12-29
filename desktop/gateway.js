@@ -14,10 +14,36 @@ import {
 } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
 import { price_usage, research_model, subscription_usage } from "./gateway_usage.js";
+import { compiler_command, run_compiler } from "./gateway_compiler.js";
 import { build_project } from "./gateway_build.js";
 import { bound_context, cache_messages, context_limits, record_usage } from "./gateway_context.js";
 import { TaskBudget, TaskBudgetError } from "./gateway_tasks.js";
 import { Agent } from "./gateway_agent.js";
+
+// Local compiler responses can take longer than fetch's header timeout.
+// Collect OpenAI text deltas under the same abort signal and request budget.
+async function compiler_completion(response) {
+  let buffer = "";
+  let content = "";
+  let usage;
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (data === "[DONE]")
+        return { choices: [{ message: { role: "assistant", content } }], usage };
+      if (!data) continue;
+      const event = JSON.parse(data);
+      if (event.error) throw new Error(event.error.message || "Compiler stream failed");
+      content += event.choices?.[0]?.delta?.content ?? "";
+      if (event.usage) usage = event.usage;
+    }
+  }
+  throw new TypeError("Incomplete compiler response stream");
+}
 
 const run = promisify(execFile);
 const host = "127.0.0.1";
@@ -311,7 +337,10 @@ export class Gateway {
         });
         headers_ms = elapsed();
         if (response.ok) {
-          const result = await response.json();
+          const result =
+            body?.stream && response.headers.get("content-type")?.includes("text/event-stream")
+              ? await compiler_completion(response)
+              : await response.json();
           input_tokens = result?.usage?.prompt_tokens ?? result?.usage?.input_tokens;
           success = true;
           return result;
@@ -654,6 +683,7 @@ export class Gateway {
         if (this.runs.has(run_id)) throw new Error("This session is already running.");
         const controller = new AbortController();
         const building = action === "build";
+        const compiler = action === "agent" ? compiler_command(input.messages) : null;
         if (
           building &&
           (!project ||
@@ -679,7 +709,7 @@ export class Gateway {
             budget = new TaskBudget(input.limits, stats, () => checkpoint?.save());
           }
           let summarizing = false;
-          const complete = async (history, tools, worker, on_compact) => {
+          const complete = async (history, tools, worker, on_compact, json_plan) => {
             const model = worker ?? input.model;
             const { budget: context_budget, output } = context_limits(
               model,
@@ -709,17 +739,20 @@ export class Gateway {
               }
               if (budget) budget.begin(model);
               else stats.requests++;
+              const stream = Boolean(compiler && process.env.HUSHC_STREAM === "1");
               const response = await this.request(
                 "/v1/chat/completions",
                 {
                   model,
                   messages: payload,
                   tools,
-                  stream: false,
+                  stream,
+                  response_format: compiler && json_plan ? { type: "json_object" } : undefined,
+                  stream_options: stream ? { include_usage: true } : undefined,
                   max_tokens: output,
                 },
                 this.router_key,
-                120000,
+                compiler ? 900000 : 120000,
                 signal,
                 "POST",
                 (label) => {
@@ -769,9 +802,14 @@ export class Gateway {
             const research = /^(openai|anthropic|gemini|chatgpt)\/[\w.-]+$/.test(input.model)
               ? () => this.research_route(input.model, signal)
               : null;
-            const agent = new Agent(project, complete, on_event, signal, research);
+            const command = compiler;
             try {
-              result = await agent.run(input.messages, checkpoint);
+              if (command) {
+                result = await run_compiler(command, project, complete, on_event, signal);
+              } else {
+                const agent = new Agent(project, complete, on_event, signal, research);
+                result = await agent.run(input.messages, checkpoint);
+              }
             } catch (error) {
               if (!(error instanceof TaskBudgetError)) throw error;
               result = {

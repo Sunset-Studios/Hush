@@ -28,8 +28,9 @@ with `?tray=1` to fill the popup. Width and height in `desktop/config.js` are
 device-independent pixels. Set `icon` to an app-relative image path (if you
 change the path, include the new file in `build.files` in `package.json`).
 `open_label` and `quit_label` set the text of the native tray menu.
-macOS uses the monochrome `robotTemplate.png` for menu bar contrast. The
-header uses `desktop/icons/robot.svg` directly; other trays use its `hush.png` export.
+macOS uses the monochrome `robotTemplate.png` for menu bar contrast. Other trays
+use `hush.png`. The dropdown header starts with the project and branch selectors;
+the full-session header uses `desktop/icons/robot.svg`.
 The panel sends `hush:session-status` through the preload for both chat and
 project runs. `running` and `ready` show an amber clock and a green checkmark
 at the upper right. macOS selects `Light` and `Dark` variants via `nativeTheme`
@@ -91,6 +92,9 @@ listing and file reads. Test a first launch, reconfiguration, a failing build,
 and stopping a server after hiding and reopening the panel.
 
 The main panel contains the editable composer, scrollable Sessions and Quick Actions, in that order.
+Both sections start collapsed. Click either header to toggle it independently.
+`hush:panel-sections` resizes the panel around its original tray anchor. Menus and
+`@` suggestions use the full configured height without changing either toggle.
 `app/quick_actions.js` pages six buttons at a time. The single `?quick-action=1`
 editor uses `app/action_editor.js` and can only read the workspace through the
 bridge. Saving writes `hush.quickActions` in local storage; the panel listens for

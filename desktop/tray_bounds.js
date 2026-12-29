@@ -1,4 +1,14 @@
 const icon_gap = 6;
+export const section_header_height = 42;
+export const expanded_actions_height = 164;
+
+export function get_panel_height(sessions, actions, full_height = 632) {
+  const composer_and_footer = 232 + 44;
+  const actions_height = actions ? expanded_actions_height : section_header_height;
+  return sessions
+    ? full_height - (expanded_actions_height - actions_height)
+    : Math.min(full_height, composer_and_footer + section_header_height + actions_height);
+}
 
 // All inputs and outputs are Electron device-independent pixels. Work areas can
 // have negative origins when the tray is on a secondary display.

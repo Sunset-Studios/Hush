@@ -1,0 +1,122 @@
+{
+  "Area": {
+    "fingerprint": "295219d04c68d6b0d76923d63ef851c26c434e0ac5e4409da1513fc7e86324f2",
+    "code": "double area(Box *b) {\n    double x = b->hx - b->lx;\n    double y = b->hy - b->ly;\n    double z = b->hz - b->lz;\n    return 2 * (x * y + x * z + y * z);\n}"
+  },
+  "Box": {
+    "fingerprint": "85034feb2a4077ea5bd971073bb93273e918d68816c77d5ef89f79c862cd79bc",
+    "code": "struct Box { double lx, ly, lz, hx, hy, hz; };"
+  },
+  "Build": {
+    "fingerprint": "0662ebccc5fb68fc339e999887f797e53847f55aef1499caa05845b62d7cdd80",
+    "code": "```c\nNode *build(Node *head) {\n    if (head == NULL || head->next == NULL) return head;\n    Split *s = choose(head);\n    if (s->cost == 1e100) {\n        s->low = head;\n        s->high = head->next;\n        head->next = NULL;\n    } else {\n        partition(head, s);\n    }\n    Node *p = alloc(Node);\n    p->left = build(s->low);\n    p->right = build(s->high);\n    p->box = merge(p->left->box, p->right->box);\n    return p;\n}\n```"
+  },
+  "Camera": {
+    "fingerprint": "c4b48646dc33d66dbf716f51f1b4521fd80ac986fe551b31c8d3ff1c8420a7f3",
+    "code": "Ray *camera() {\n    Ray *r = alloc(Ray);\n    r->span = alloc(Interval);\n    return r;\n}"
+  },
+  "Cast": {
+    "fingerprint": "ff67d3ff135d9718f03ca87a40837e0bae9249589a298116047988d9ad8dd4d4",
+    "code": "cast(Node *root, Ray *r, double x, double y, double z, double u, double v, double w) {\n    r->x = x;\n    r->y = y;\n    r->z = z;\n    r->u = u;\n    r->v = v;\n    r->w = w;\n    r->index = -1;\n    r->limit = 1000000.0;\n    trace(root, r);\n    return r->index;\n}"
+  },
+  "Center": {
+    "fingerprint": "aee8aee8a6a6a38ecbf9bffe8174e5330feef71edf27122fb1009bdef48100f7",
+    "code": "double center(Node *p, int axis) {\n    Box *b = p->box;\n    if (axis == 0) {\n        return (b->lx + b->hx) / 2.0;\n    } else if (axis == 1) {\n        return (b->ly + b->hy) / 2.0;\n    } else {\n        return (b->lz + b->hz) / 2.0;\n    }\n}"
+  },
+  "Choose": {
+    "fingerprint": "b7f1ae49504f36ccf847b2414fca47b34310a770fda3d65a15b687bd7c1106f7",
+    "code": "Split *choose(Node *head) {\n    Split *s = alloc(Split);\n    s->cost = 1e100;\n    int axis = 0;\n    while (axis < 3) {\n        Node *p = head;\n        while (p != NULL) {\n            score(head, axis, center(p, axis), s);\n            p = p->next;\n        }\n        axis++;\n    }\n    return s;\n}"
+  },
+  "Clip": {
+    "fingerprint": "d8a53c72700f8660bf3b1d55c2d087305d398c1e10f429025f7c4b00a58afe6f",
+    "code": "```c\nint clip(Interval *t, double o, double d, double lo, double hi) {\n    if (d == 0) {\n        return o >= lo && o <= hi;\n    }\n    double a = lo - o;\n    double b = hi - o;\n    a /= d;\n    b /= d;\n    t->near = max(t->near, min(a, b));\n    t->far = min(t->far, max(a, b));\n    return t->near <= t->far;\n}\n```"
+  },
+  "Diffuse": {
+    "fingerprint": "1f861e81ba0bc5a4a52755af6272e864ef9ab98f2e0204cccf895b11aac5120b",
+    "code": "```c\ndouble diffuse(int i) {\n    double x = data[i + 12];\n    double y = data[i + 13];\n    double z = data[i + 14];\n    return max(0.0, -0.48 * x + 0.64 * y - 0.60 * z);\n}\n```"
+  },
+  "Extent": {
+    "fingerprint": "c2f6e1ab5dc4845b277294817661b5798e4fa24c2f5ca09a23ff5f731de0f4c1",
+    "code": "```c\nint extent() {\n    return count;\n}\n```"
+  },
+  "Frame": {
+    "fingerprint": "902b03bd2572819f5785f717322418b3cee11e9fb3f3d2682cbb40c8513e1da4",
+    "code": "```c\nint frame(Node *root, int row, int end) {\n    Ray *r = camera();\n    int pixels = 0;\n    while (row < end) {\n        int col = 0;\n        while (col < 384) {\n            double x = (col - 191.5) / 240.0;\n            double y = (119.5 - row) / 240.0;\n            paint(root, r, x, y, row);\n            col++;\n            pixels++;\n        }\n        row++;\n    }\n    return pixels;\n}\n```"
+  },
+  "Hit": {
+    "fingerprint": "076276254336a76570faa4916c05fbcb1f63a95336611b128f2055f740cc0f78",
+    "code": "```c\ndouble hit(int i, Ray *r) {\n    double ax = data[i], ay = data[i + 1], az = data[i + 2];\n    double ex = data[i + 3] - ax, ey = data[i + 4] - ay, ez = data[i + 5] - az;\n    double fx = data[i + 6] - ax, fy = data[i + 7] - ay, fz = data[i + 8] - az;\n    double px = r->v * fz - r->w * fy;\n    double py = r->w * fx - r->u * fz;\n    double pz = r->u * fy - r->v * fx;\n    double det = ex * px + ey * py + ez * pz;\n    if (det * det < 1e-16) return -1;\n    double tx = r->x - ax, ty = r->y - ay, tz = r->z - az;\n    double alpha = tx * px + ty * py + tz * pz;\n    double u = alpha / det;\n    if (u < 0 || u > 1) return -1;\n    double qx = ty * ez - tz * ey;\n    double qy = tz * ex - tx * ez;\n    double qz = tx * ey - ty * ex;\n    double beta = r->u * qx + r->v * qy + r->w * qz;\n    double v = beta / det;\n    if (v < 0 || u + v > 1) return -1;\n    double numerator = fx * qx + fy * qy + fz * qz;\n    return numerator / det;\n}\n```"
+  },
+  "Interval": {
+    "fingerprint": "27040b1e35f1a189b406ca15b8cda557602ad71d7eb0b5a8a141c4c34592d441",
+    "code": "struct Interval { double near; double far; };"
+  },
+  "Leaf": {
+    "fingerprint": "749b3cb36a741346d98b15ecbdd3bf4081dab3aefe21c7631140eeded8036991",
+    "code": "Node *leaf(int i) {\n    Box *b = alloc(Box);\n    b->lx = lower(i);\n    b->ly = lower(i + 1);\n    b->lz = lower(i + 2);\n    b->hx = upper(i);\n    b->hy = upper(i + 1);\n    b->hz = upper(i + 2);\n    Node *p = alloc(Node);\n    p->box = b;\n    p->offset = i;\n    return p;\n}"
+  },
+  "Lower": {
+    "fingerprint": "97c6846bb02e57be485d8b9811f9d717a5a6507b907a1c76a5559344367facd9",
+    "code": "```c\ndouble lower(int i) {\n    double a = data[i];\n    double b = data[i + 3];\n    double c = data[i + 6];\n    return min(min(a, b), c);\n}\n```"
+  },
+  "Node": {
+    "fingerprint": "6a35d2fe8e749c2c2b8d3e8b7f3b729a09959d0c7fc9f90167173cc909c78ea6",
+    "code": "struct Node { Box *box; Node *left; Node *right; Node *next; int offset; };"
+  },
+  "Paint": {
+    "fingerprint": "fa0aec4c528bd2cde3ed06dadf2a1cf4da049da846fe436f9b23b755c3a0f9ad",
+    "code": "int paint(Node *root, Ray *r, double x, double y, int row) {\n    int i = cast(root, r, 0, 0, 0, x, y, 1);\n    if (i >= 0) return shade(root, r, 1.0);\n    if (y >= 0) return sky(x, y, 1.0);\n    y = -y;\n    int m = row * 37 % 19;\n    double wave = m - 9;\n    x += wave * 0.003 * y;\n    y += wave * 0.002 * y;\n    double k = 0.72 - 0.65 * y + 0.012 * wave;\n    i = cast(root, r, 0, -2, 0, x, y, 1);\n    if (i < 0) return sky(x, y, k);\n    return shade(root, r, k);\n}"
+  },
+  "Partition": {
+    "fingerprint": "6aba5a95c1e0ba38a917d0cc5e6c3c40fb11ebd4bc6e56a45bb4bd13e3ec507b",
+    "code": "```c\nint partition(Node *p, Split *s) {\n    Node *q;\n    while (p != NULL) {\n        q = p->next;\n        if (center(p, s->axis) < s->cut) {\n            p->next = s->low;\n            s->low = p;\n        } else {\n            p->next = s->high;\n            s->high = p;\n        }\n        p = q;\n    }\n    return 0;\n}\n```"
+  },
+  "Ray": {
+    "fingerprint": "f2148d8c790dd2d1679ed3e3bc0c561bd4b17b66526915120fd7288788ef9b2e",
+    "code": "struct Ray { double x, y, z, u, v, w, limit; int index; struct Interval *span; };"
+  },
+  "Rgb": {
+    "fingerprint": "7e8172231bcd0c4326028539bd2c84cf15c8854c945dbb71029e71ed5bf7d197",
+    "code": "```c\nint rgb(double r, double g, double b, double k) {\n    byte(r * k + 12 * (1 - k));\n    byte(g * k + 52 * (1 - k));\n    byte(b * k + 88 * (1 - k));\n    return 0;\n}\n```"
+  },
+  "Run": {
+    "fingerprint": "e0f88a64479d63fc0c7de99eff1d6ba9d1dabceb8f8c2a63a2d770b6922febc3",
+    "code": "```c\nint run() {\n    if (worker == 0) {\n        byte(80);\n        byte(54);\n        byte(10);\n        byte(51);\n        byte(56);\n        byte(52);\n        byte(32);\n        byte(50);\n        byte(52);\n        byte(48);\n        byte(10);\n        byte(50);\n        byte(53);\n        byte(53);\n        byte(10);\n    }\n    int start = worker * 240 / lanes;\n    int end = (worker + 1) * 240 / lanes;\n    return frame(tree(), start, end);\n}\n```"
+  },
+  "Score": {
+    "fingerprint": "c03a3dd33f372946472b4f52765117e58f37792e7350b4a3286ccf26080017f2",
+    "code": "```c\nint score(Node *head, int axis, double cut, Split *best) {\n    Box *a = NULL, *b = NULL;\n    int m = 0, n = 0;\n    Node *p = head;\n\n    while (p != NULL) {\n        if (center(p, axis) < cut) {\n            a = merge(a, p->box);\n            m++;\n        } else {\n            b = merge(b, p->box);\n            n++;\n        }\n        p = p->next;\n    }\n\n    if (m == 0 || n == 0) return 0;\n\n    double cost = m * area(a) + n * area(b);\n\n    if (cost < best->cost) {\n        best->cost = cost;\n        best->axis = axis;\n        best->cut = cut;\n    }\n\n    return 0;\n}\n```"
+  },
+  "Shade": {
+    "fingerprint": "1fe349134ad8a7de631826ac819325546af1a8a0ca19a29c728e5c6db5cbbca2",
+    "code": "```c\nint shade(Node *root, Ray *r, double k) {\n    int i = r->index;\n    double light = 1.0;\n    if (data[i + 15] == 0) {\n        double x = r->x + r->u * r->limit;\n        double y = r->y + r->v * r->limit;\n        double z = r->z + r->w * r->limit;\n        light = 0.33;\n        if (cast(root, r, x, y, z, -0.48, 0.64, -0.6) < 0) {\n            light += 0.67 * diffuse(i);\n        }\n    }\n    return rgb(light * data[i + 9], light * data[i + 10], light * data[i + 11], k);\n}\n```"
+  },
+  "Sky": {
+    "fingerprint": "e9e0debe1ef1adf008bf0af3b4ec929359bbb2c1a9ce467781a52b2231f2907b",
+    "code": "sky(double x, double y, double k) {\n    double a = x - 0.18;\n    double b = y - 0.19;\n    double sumOfSquares = a * a + b * b;\n    if (sumOfSquares < 0.0081) {\n        return rgb(255, 249, 185, k);\n    }\n    double h = min(1.0, max(0.0, 2.0 * y));\n    double r = 255 - 192 * h * h;\n    double g = 175 - 112 * h;\n    double z = 84 + 65 * h;\n    return rgb(r, g, z, k);\n}"
+  },
+  "Slabs": {
+    "fingerprint": "0c76482e9fc917e5ac7976b7d8c307ee4e2b92c3c934346273dc6c0f244bd9af",
+    "code": "slabs(Box *b, Ray *r) {\n    Interval *t = r->span;\n    t->near = 0;\n    t->far = r->limit;\n    if (clip(t, r->x, r->u, b->lx, b->hx) == 0) return 0;\n    if (clip(t, r->y, r->v, b->ly, b->hy) == 0) return 0;\n    return clip(t, r->z, r->w, b->lz, b->hz);\n}"
+  },
+  "Split": {
+    "fingerprint": "b6ea08fff648c6d63ab5e10a7da309cbbb7d149c26c43501712def5968f752af",
+    "code": "struct Split { int axis; double cut; double cost; struct Node *low; struct Node *high; };"
+  },
+  "Trace": {
+    "fingerprint": "3d6e514b257079a8222cf533e8d67a17446401e414dd36d7873363f5fe3ee9f1",
+    "code": "```c\nint trace(Node *p, Ray *r) {\n    if (p == NULL) return 0;\n    if (slabs(p->box, r) == 0) return 0;\n    if (p->left == NULL) {\n        double t = hit(p->offset, r);\n        if (t > 0.00001 && t < r->limit) {\n            r->limit = t;\n            r->index = p->offset;\n        }\n        return 0;\n    }\n    return trace(p->left, r) + trace(p->right, r);\n}\n```"
+  },
+  "Tree": {
+    "fingerprint": "101b01d629840d6b43827b99df212a05fea900ef579fe61c25c6d729c2dddfec",
+    "code": "Node *tree() {\n    int n = extent();\n    Node *head = NULL;\n    int i = 0;\n    while (i < n) {\n        Node *p = leaf(i);\n        p->next = head;\n        head = p;\n        i += 16;\n    }\n    return build(head);\n}"
+  },
+  "Union": {
+    "fingerprint": "2c9f93c38b1e700b2b663a008468093b1eb97f9cd7a8b4896685eb10365cbb49",
+    "code": "```c\nBox *merge(Box *a, Box *b) {\n    if (a == NULL) return b;\n    Box *c = alloc(Box);\n    c->lx = min(a->lx, b->lx);\n    c->ly = min(a->ly, b->ly);\n    c->lz = min(a->lz, b->lz);\n    c->hx = max(a->hx, b->hx);\n    c->hy = max(a->hy, b->hy);\n    c->hz = max(a->hz, b->hz);\n    return c;\n}\n```"
+  },
+  "Upper": {
+    "fingerprint": "83867187dd50522d160c2250457efe813a760395f4e3f020e7a1dba60d4be31f",
+    "code": "```c\ndouble upper(int i) {\n    double a = data[i];\n    double b = data[i + 3];\n    double c = data[i + 6];\n    return max(max(a, b), c);\n}\n```"
+  }
+}

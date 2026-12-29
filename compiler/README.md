@@ -1,0 +1,151 @@
+# hushc
+
+**hushc is an experimental, general-purpose agentic compiler.** Describe a
+program in Markdown and give examples of correct behavior. You can build a
+native executable without writing source code in a programming language.
+
+Through Hush or the CLI, a model breaks the work into functions, chooses data layouts
+and proposes algorithms. hushc type-checks the generated definitions, emits
+ARM64 or x86-64 assembly and links a standalone executable. Failed checks can send
+the model back to revise its work. The program runs without a model.
+
+## What it can build
+
+- **Numeric programs** with integers, floating point, vector math and fixed or variable-length arrays.
+- **Data structures** with records, dynamic allocation, pointers and recursive functions.
+- **Parallel programs** with shared read-only data and binary file output.
+
+Native builds use the host CPU on macOS or Linux. Install Rust 1.89+ and
+Xcode Command Line Tools on macOS or a C toolchain on Linux. Run `cargo install --locked --path compiler --force`
+from the repository root. Only build trusted projects. Generated programs run locally.
+
+## Discover an algorithm
+
+Create a folder containing only `Goal.md`. Give the model a result to achieve
+and examples to test. Add an overview before **Discover** for larger tasks
+that need recursive planning.
+
+```md
+## Discover
+
+Return the squared Euclidean distance between the two integer points
+(input[0], input[1]) and (input[2], input[3]).
+
+## Examples
+
+[0,0,3,4] gives [25]
+[2,7,2,7] gives [0]
+[-2,3,1,2] gives [10]
+```
+
+Select that folder in Hush and send `/hushc build`. Try another input with
+`/hushc run run [1,2,4,6]`. The expected result is `[25]`.
+
+For more control, start with `hushc init my-project` and edit `Project.md`
+section by section. You can also spread operations and invariants across
+[several Markdown files](examples/calculator).
+
+| In Hush | What happens |
+| --- | --- |
+| `/hushc build` | Compile and check the project, reusing saved work. |
+| `/hushc rebuild` | Generate fresh definitions with the selected model. |
+| `/hushc emit` | Inspect assembly on other hosts without executing it. |
+| `/hushc export result.bin` | Write output to a new file under `build/`. |
+
+Use `hushc test FOLDER` to build and check a saved project. Inspect the last
+build with `hushc inspect FOLDER` or `hushc inspect FOLDER --assembly`.
+
+## Test an algorithm in pieces
+
+For a numeric result from 1–8 numbers, start a new `Goal.md` like this.
+
+```md
+## Decompose
+
+Return the area of a rectangle given two opposite corners (x0, y0) and
+(x1, y1). The answer must be nonnegative regardless of corner order.
+
+## Examples
+
+[0,0,3,4] gives [12]
+[1,3,1,5] gives [0]
+[3,4,-1,7] gives [12]
+```
+
+Save that block as `Math.md`. In Hush, use a project folder with `Goal.md`
+and send `/hushc build`. From a terminal with `curl` and a running
+OpenAI-compatible server, use the model name served by your endpoint.
+
+```sh
+hushc build Math.md --model qwen2.5-coder:7b
+hushc test Math.md
+hushc run Math.md -- '[-2.5,1,1.5,1.5]'
+hushc inspect Math.md --assembly
+```
+
+The default `HUSHC_BASE_URL` is `http://127.0.0.1:11434/v1`. Set
+`HUSHC_API_KEY` if required. Only the selected Markdown file is read as
+source. Its executable lives in `.Math.md.hushc/build/program`. Unchanged
+builds reuse saved answers offline. Use `rebuild` with `--model` to start fresh.
+For servers supporting JSON mode, set `HUSHC_JSON_MODE=1` to constrain
+planning responses. hushc checks the plan and requests corrections when needed.
+
+The model invents helper functions and their examples.
+On a native build, hushc compiles and runs each helper before composing its
+parent. A failing helper gets up to two repairs. Your examples check the
+final program independently. Try `/hushc run run [-2.5,1,1.5,1.5]` for `[2]`.
+
+The planner can nest up to eight pure helpers across three levels. Helpers
+use integers, floating point or three-component vectors. The standalone
+entry point uses floating point. Model-written examples can share mistakes
+with the implementation, so include edge cases in your own checks.
+
+Functions can use fixed local arrays such as `int bins[8] = {1,2}`.
+The compiler zeroes omitted elements, checks indices and exposes `bins.length`.
+Each call has its own storage with a 4,080-byte limit across locals.
+Arrays stay inside the function. Input buffers can still vary in length.
+
+## Assembly targets
+
+`hushc emit Math.md --target x86_64` generates assembly without linking or
+running checks. Use `arm64` (the emit default) or `host` for other targets.
+Inspect the result with `hushc inspect Math.md --assembly`. Native commands
+require a matching host. Cross-linking and 32-bit x86 are unsupported.
+
+To add an ISA, extend [Target](src/target.rs) with selection, lowering and
+assembler options. The [x86-64 backend](src/target/x86.rs) translates the
+validated A64 instruction subset into System V assembly using stack slots
+for virtual registers. This favors correctness over speed. The [runtime and
+linker](src/native.rs) are shared across targets.
+
+## Render Tidepool
+
+![Tidepool, glass and polished metal spheres on sunlit clay](examples/tidepool/preview.png)
+
+Tidepool traces sunlight, shadows, diffuse bounces, glass and rough metal
+with eight workers sharing a BVH. Its [Markdown](examples/tidepool/Project.md)
+and saved `hushc.lock` let you render offline. From the repository root,
+
+```sh
+hushc build compiler/examples/tidepool
+cd compiler/examples/tidepool/build
+./program --out preview.ppm '[1]'
+open preview.ppm
+```
+
+For the full 640 × 360 render at 96 samples per pixel, run
+`./program --out tidepool.ppm '[]'` in the same folder.
+
+## Try a new integrator
+
+From the repository root with Node 22, prepare a fresh experiment.
+
+```sh
+node --input-type=module -e "import {prepare} from './tools/tests/hushc_live_transport.mjs'; await prepare('experiment')"
+```
+
+Edit the [visual brief](tests/fixtures/briefs/transport/Goal.md) in the new
+folder. Select it in Hush and send `/hushc rebuild`, then `/hushc export test.ppm`.
+The model gets the brief and scene API. It supplies the light transport
+function and can invent tested helpers. Geometry, camera, sampling utilities and output stay fixed. Inspect
+`.hush/hushc.lock` for the proposals. The checks test ray behavior, not physical accuracy.

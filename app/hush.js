@@ -1,3 +1,8 @@
+import {
+  get_panel_height,
+  section_header_height,
+  expanded_actions_height,
+} from "../desktop/tray_bounds.js";
 import { task_limits } from "../desktop/task_limits.js";
 import { apply_progress } from "../desktop/gateway_progress.js";
 import { create_build_run } from "./build_run.js";
@@ -36,7 +41,23 @@ export function mount_hush() {
   const api = window.hush;
   let limits = task_limits(JSON.parse(localStorage.getItem("hush.taskLimits") || "{}"));
   const initial = {};
-  const widgets = create_widgets(draw, initial);
+  let sessions_expanded = false;
+  let actions_expanded = false;
+  let last_height = 0;
+
+  function preferred_height() {
+    const full = !!menu || files.active();
+    const sessions = full || sessions_expanded;
+    const actions = full || actions_expanded;
+    const height = get_panel_height(sessions, actions);
+    if (height !== last_height) {
+      api?.panelSections(sessions, actions);
+      last_height = height;
+    }
+    return height;
+  }
+
+  const widgets = create_widgets(draw, initial, preferred_height);
   const {
     box,
     label,
@@ -954,48 +975,58 @@ export function mount_hush() {
   function header(w) {
     const show_build = !choosing_project && workspace.folder && build_model();
     const show_atlas = !choosing_project && workspace.path && api?.openAtlas;
-    box(9, 7, 36, 36, "#203639", "#365953", 12);
-    icon("logo", 27, 25, 28);
-    const start = 55;
-    box(start, 17, 1, 16, line, null, 0);
     const interactive = !choosing_project;
-    const right = w - (show_build ? 36 : 0) - (show_atlas ? 36 : 0);
-    const max_name = Math.max(0, Math.min(140, right - start - (workspace.branch ? 222 : 130)));
-    const title = workspace.name;
-    const width = label(title, start + 37, 25, 13, white, 500, max_name);
+    const right = w - 12 - (show_build ? 36 : 0) - (show_atlas ? 36 : 0);
     const expanded = menu === "projects";
-    if (interactive)
-      button("Projects", start + 8, 8, width + 60, 34, () => open(expanded ? "" : "projects"));
-    icon("folder", start + 21, 25, 16, muted);
-    icon(expanded ? "up" : "down", start + width + 50, 25, 13, expanded ? mint : muted);
-    const branch = start + width + 80;
-    if (workspace.branch && branch + 40 < right - 54) {
+    const max_name = workspace.branch ? Math.min(184, (right - 136) / 2) : right - 72;
+    const width = label(workspace.name, 40, 25, 14, expanded ? mint : white, 600, max_name);
+    const project_end = 68 + width;
+    if (interactive) {
+      const hovered = button("Projects", 10, 8, project_end - 10, 34, () =>
+        open(expanded ? "" : "projects")
+      );
+      icon(expanded ? "up" : "down", project_end - 14, 25, 12, expanded || hovered ? mint : muted);
+      if (hovered) widgets.tooltip(workspace.name);
+    }
+    icon("folder", 24, 25, 17, mint);
+
+    const branch = project_end + 14;
+    if (workspace.branch && right - branch >= 70) {
       const showing = menu === "branches";
       const color = showing ? mint : muted;
-      icon("branch", branch, 25, 15, color);
+      box(project_end + 7, 18, 1, 14, line, null, 0);
       const size = label(
         workspace.branch,
-        branch + 14,
+        branch + 27,
         25,
         12,
         color,
-        400,
-        right - branch - 90,
+        450,
+        right - branch - 54,
         true
       );
+      icon("branch", branch + 13, 25, 15, color);
       if (interactive) {
-        button("Branches", branch - 12, 8, size + 52, 34, showing ? () => open() : show_branches);
-        icon(showing ? "up" : "down", branch + size + 27, 25, 13, color);
+        const hovered = button(
+          "Branches",
+          branch,
+          8,
+          size + 54,
+          34,
+          showing ? () => open() : show_branches
+        );
+        icon(showing ? "up" : "down", branch + size + 40, 25, 12, hovered ? mint : color);
+        if (hovered) widgets.tooltip(workspace.branch);
       }
     }
     if (show_atlas) {
-      const hovered = button("Atlas", right - 7, 8, 34, 34, () =>
+      const hovered = button("Atlas", right + 2, 8, 34, 34, () =>
         api.openAtlas(workspace.path).catch(report)
       );
-      icon("layers", right + 10, 25, 19, muted);
+      icon("layers", right + 19, 25, 18, hovered ? white : muted);
       if (hovered) widgets.tooltip("Atlas · Spatial IDE");
     }
-    if (show_build) builds.launcher(workspace, w - 43);
+    if (show_build) builds.launcher(workspace, w - 46);
   }
 
   function draw_footer(w, top) {
@@ -1015,15 +1046,22 @@ export function mount_hush() {
   }
 
   function draw_sessions(w, top, height) {
-    box(12, top, w - 24, 1, line, null, 0);
-    icon("history", 28, top + 21, 16, muted);
-    label("Sessions", 44, top + 21, 13, muted, 600);
+    widgets.section_header(
+      "Sessions",
+      "history",
+      top,
+      session ? w - 108 : w - 12,
+      sessions_expanded,
+      () => {
+        sessions_expanded = !sessions_expanded;
+      }
+    );
     if (session) {
       button("New chat", w - 108, top + 5, 96, 32, reset);
       icon("add", w - 92, top + 21, 15, mint);
       label("New chat", w - 79, top + 21, 13, mint, 550);
     }
-    if (height < 84) return;
+    if (!sessions_expanded || height < 84) return;
     if (!rows.length) {
       label("No sessions yet", 0, top + (height + 32) / 2, 14, muted, 450, w, false, "center");
       return;
@@ -2374,17 +2412,20 @@ export function mount_hush() {
   function draw(w, h) {
     const show_footer = !choosing_project && (!menu || (spend && !spend.from_settings));
     const footer_top = show_footer ? h - 44 : h;
-    const panel_height = Math.min(232, Math.max(164, footer_top - 248));
-    const actions_height = Math.min(164, Math.max(122, footer_top - panel_height - 84));
+    const sessions_min = sessions_expanded ? 84 : section_header_height;
+    const actions_max = actions_expanded ? expanded_actions_height : section_header_height;
+    const panel_height = Math.min(232, Math.max(164, footer_top - sessions_min - actions_max));
     if (menu) draw_menu(w, footer_top);
     else {
       header(w);
       box(12, 49, w - 24, panel_height - 105, inset, line, 11);
       compose(w, panel_height);
       if (!choosing_project && !files.draw(w, panel_height, footer_top - panel_height)) {
-        const actions_top = footer_top - actions_height;
+        const actions_top = Math.max(panel_height + sessions_min, footer_top - actions_max);
         draw_sessions(w, panel_height, actions_top - panel_height);
-        draw_actions(w, actions_top, actions_height);
+        draw_actions(w, actions_top, footer_top - actions_top, actions_expanded, () => {
+          actions_expanded = !actions_expanded;
+        });
       }
     }
     if (show_footer) draw_footer(w, footer_top);

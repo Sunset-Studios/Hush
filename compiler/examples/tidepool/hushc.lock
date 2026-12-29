@@ -1,0 +1,154 @@
+{
+  "Aim": {
+    "fingerprint": "7f977daa82a8bdd89ec8ed4a3afd5d82b306490890a88a624f32605e73edd5e0",
+    "code": "int aim(Ray *r, double x, double y, double z) {\n    double l = sqrt(x * x + y * y + z * z);\n    r->u = x / l;\n    r->v = y / l;\n    r->w = z / l;\n    return 0;\n}"
+  },
+  "Area": {
+    "fingerprint": "295219d04c68d6b0d76923d63ef851c26c434e0ac5e4409da1513fc7e86324f2",
+    "code": "double area(Box *b) {\n    double x = b->hx - b->lx;\n    double y = b->hy - b->ly;\n    double z = b->hz - b->lz;\n    return 2 * (x * y + x * z + y * z);\n}"
+  },
+  "Box": {
+    "fingerprint": "85034feb2a4077ea5bd971073bb93273e918d68816c77d5ef89f79c862cd79bc",
+    "code": "struct Box { double lx, ly, lz, hx, hy, hz; };"
+  },
+  "Build": {
+    "fingerprint": "0662ebccc5fb68fc339e999887f797e53847f55aef1499caa05845b62d7cdd80",
+    "code": "```c\nNode *build(Node *head) {\n    if (head == NULL || head->next == NULL) return head;\n    Split *s = choose(head);\n    if (s->cost == 1e100) {\n        s->low = head;\n        s->high = head->next;\n        head->next = NULL;\n    } else {\n        partition(head, s);\n    }\n    Node *p = alloc(Node);\n    p->left = build(s->low);\n    p->right = build(s->high);\n    p->box = merge(p->left->box, p->right->box);\n    return p;\n}\n```"
+  },
+  "Camera": {
+    "fingerprint": "c4b48646dc33d66dbf716f51f1b4521fd80ac986fe551b31c8d3ff1c8420a7f3",
+    "code": "Ray *camera() {\n    Ray *r = alloc(Ray);\n    r->span = alloc(Interval);\n    return r;\n}"
+  },
+  "Center": {
+    "fingerprint": "aee8aee8a6a6a38ecbf9bffe8174e5330feef71edf27122fb1009bdef48100f7",
+    "code": "double center(Node *p, int axis) {\n    Box *b = p->box;\n    if (axis == 0) {\n        return (b->lx + b->hx) / 2.0;\n    } else if (axis == 1) {\n        return (b->ly + b->hy) / 2.0;\n    } else {\n        return (b->lz + b->hz) / 2.0;\n    }\n}"
+  },
+  "Choose": {
+    "fingerprint": "b7f1ae49504f36ccf847b2414fca47b34310a770fda3d65a15b687bd7c1106f7",
+    "code": "Split *choose(Node *head) {\n    Split *s = alloc(Split);\n    s->cost = 1e100;\n    int axis = 0;\n    while (axis < 3) {\n        Node *p = head;\n        while (p != NULL) {\n            score(head, axis, center(p, axis), s);\n            p = p->next;\n        }\n        axis++;\n    }\n    return s;\n}"
+  },
+  "Clay": {
+    "fingerprint": "ec41ad3519af7346f77c2ef81dd1c8352f82b2bd4cf9a7a65bc26c38f2f87aa5",
+    "code": "int clay(Node *root, Film *f, double x, double y, double z) {\n    Ray *s = f->shadow;\n    Ray *r = f->ray;\n    s->x = r->x;\n    s->y = r->y;\n    s->z = r->z;\n    direction(f);\n    aim(s, -0.48 + 0.085 * f->x, 0.72 + 0.085 * f->y, -0.5 + 0.085 * f->z);\n    double c = s->u * x + s->v * y + s->w * z;\n    if (c > 0) {\n        s->index = -1;\n        s->limit = 1e6;\n        trace(root, s);\n        if (s->index < 0) {\n            gather(f, 1.65 * c, 1.32 * c, 0.96 * c);\n        }\n    }\n    direction(f);\n    if (x * f->x + y * f->y + z * f->z < -0.9999999999) {\n        return 0;\n    }\n    aim(r, x + f->x, y + f->y, z + f->z);\n    return 1;\n}"
+  },
+  "Clip": {
+    "fingerprint": "d8a53c72700f8660bf3b1d55c2d087305d398c1e10f429025f7c4b00a58afe6f",
+    "code": "```c\nint clip(Interval *t, double o, double d, double lo, double hi) {\n    if (d == 0) {\n        return o >= lo && o <= hi;\n    }\n    double a = lo - o;\n    double b = hi - o;\n    a /= d;\n    b /= d;\n    t->near = max(t->near, min(a, b));\n    t->far = min(t->far, max(a, b));\n    return t->near <= t->far;\n}\n```"
+  },
+  "Daylight": {
+    "fingerprint": "030e074312d81974d1061d0507ad79771b80177751079ab067058325c965c31e",
+    "code": "int daylight(Film *f) {\n    Ray *r = f->ray;\n    double t = sqrt(max(0, r->v));\n    if (f->direct == 0) {\n        double x = r->u + 0.48, y = r->v - 0.72, z = r->w + 0.5;\n        double d = x * x + y * y + z * z;\n        double sun = max(0, 1 - 32 * d);\n        gather(f, 9 * sun, 7 * sun, 5 * sun);\n    }\n    return gather(f, 1.01 - 0.96 * t, 1.13 - 0.89 * t, 1.34 - 0.61 * t);\n}"
+  },
+  "Develop": {
+    "fingerprint": "70382f93457be0ec2baad621c126b89bf27f8edfd2bc0dde63ed0a656fada706",
+    "code": "```c\nint develop(double sum, int samples) {\n    double x = 0.64 * sum / samples;\n    double y = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);\n    return byte(255.999 * sqrt(min(1, y)));\n}\n```"
+  },
+  "Direction": {
+    "fingerprint": "48871de2edecd4fbe6c0dca3197007c5a9b2786c3a046b602f3034b8eeeaa7a3",
+    "code": "int direction(Film *f) {\n    double x = 0, y = 0, z = 0, l = 0;\n    while (l < 1e-10 || l > 1) {\n        x = jitter(f);\n        y = jitter(f);\n        z = jitter(f);\n        l = x * x + y * y + z * z;\n    }\n    l = sqrt(l);\n    f->x = x / l;\n    f->y = y / l;\n    f->z = z / l;\n    return 0;\n}"
+  },
+  "Extent": {
+    "fingerprint": "c2f6e1ab5dc4845b277294817661b5798e4fa24c2f5ca09a23ff5f731de0f4c1",
+    "code": "```c\nint extent() {\n    return count;\n}\n```"
+  },
+  "Film": {
+    "fingerprint": "6bcf952df1e100e7c68c736f123a4caf3ae5cd5849e89baa9ff40dbda820f540",
+    "code": "struct Film { double red, green, blue, a, b, c, x, y, z; int seed, direct; struct Ray *ray, *shadow; };"
+  },
+  "Frame": {
+    "fingerprint": "a2c66d0ead5bac79846b90525b9dc4cfacbc828d8245cd511e9659f6c985a043",
+    "code": "```c\nint frame(Node *root, int row, int end) {\n    Film *f = alloc(Film);\n    f->ray = camera();\n    f->shadow = camera();\n    int samples = 96;\n    if (length > 0) samples = 1;\n    int pixels = 0;\n    while (row < end) {\n        int col = 0;\n        while (col < 640) {\n            pixel(root, f, col, row, samples);\n            col++;\n            pixels++;\n        }\n        row++;\n    }\n    return pixels;\n}\n```"
+  },
+  "Gather": {
+    "fingerprint": "d7f47dd665ca43ee826f288b6feda7fe3f3b0ec4997913880c5a30d630ed340c",
+    "code": "gather(Film *f, double r, double g, double b) {\n    f->red = f->red + f->a * r;\n    f->green = f->green + f->b * g;\n    f->blue = f->blue + f->c * b;\n    return 0;\n}"
+  },
+  "Glass": {
+    "fingerprint": "14fc2eecc6892b32bfe0b4a0d67c0f50d6789eceab7427bea9c83ce295a329e3",
+    "code": "int glass(Film *f, double x, double y, double z, double c, double eta) {\n    Ray *r = f->ray;\n    double k = 1 - eta * eta * (1 - c * c);\n    double b = (1 - eta) / (1 + eta);\n    double m = 1 - c;\n    double fresnel = b * b + (1 - b * b) * m * m * m * m * m;\n    double a = eta, d = 0;\n    if (k <= 0 || draw(f) < fresnel) {\n        a = 1;\n        d = 2 * c;\n    } else {\n        d = eta * c - sqrt(k);\n    }\n    aim(r, a * r->u + d * x, a * r->v + d * y, a * r->w + d * z);\n    return 1;\n}"
+  },
+  "Interval": {
+    "fingerprint": "27040b1e35f1a189b406ca15b8cda557602ad71d7eb0b5a8a141c4c34592d441",
+    "code": "struct Interval { double near; double far; };"
+  },
+  "Leaf": {
+    "fingerprint": "3e32389a5052c9a8f1c1f78b094bc542b11509a55b00bcc1511f1335dbd0ae45",
+    "code": "```c\nNode *leaf(int i) {\n    double x = data[i];\n    double y = data[i + 1];\n    double z = data[i + 2];\n    double r = data[i + 3];\n    Box *b = alloc(Box);\n    b->lx = x - r;\n    b->ly = y - r;\n    b->lz = z - r;\n    b->hx = x + r;\n    b->hy = y + r;\n    b->hz = z + r;\n    Node *p = alloc(Node);\n    p->box = b;\n    p->offset = i;\n    return p;\n}\n```"
+  },
+  "Mask": {
+    "fingerprint": "a01e331f7a9ade434d6d03aa208eb7b13d0b90189473aaa2337d9a18c7af6e76",
+    "code": "```c\ndouble mask(double c, double a) {\n    double t = a * a + (1 - a * a) * c * c;\n    return 2 * c / (c + sqrt(t));\n}\n```"
+  },
+  "Material": {
+    "fingerprint": "e7cd45d28a52dd0233c831cc4c873cf9a43e036dc3b578b1bc175878d284a536",
+    "code": "```c\nint material(Node *root, Film *f, int i, double x, double y, double z, double c) {\n    double kind = data[i + 7];\n    double eta = data[i + 8];\n    f->direct = kind == 0;\n    if (c < 0) {\n        x = -x;\n        y = -y;\n        z = -z;\n        c = -c;\n    } else if (kind == 2) {\n        eta = 1.0 / eta;\n    }\n    c = min(c, 1.0);\n    if (kind == 1) {\n        return metal(f, i, x, y, z, c);\n    }\n    double red = data[i + 4];\n    double green = data[i + 5];\n    double blue = data[i + 6];\n    f->a *= red;\n    f->b *= green;\n    f->c *= blue;\n    if (kind == 2) {\n        return glass(f, x, y, z, c, eta);\n    }\n    return clay(root, f, x, y, z);\n}\n```"
+  },
+  "Node": {
+    "fingerprint": "6a35d2fe8e749c2c2b8d3e8b7f3b729a09959d0c7fc9f90167173cc909c78ea6",
+    "code": "struct Node { Box *box; Node *left; Node *right; Node *next; int offset; };"
+  },
+  "Partition": {
+    "fingerprint": "6aba5a95c1e0ba38a917d0cc5e6c3c40fb11ebd4bc6e56a45bb4bd13e3ec507b",
+    "code": "```c\nint partition(Node *p, Split *s) {\n    Node *q;\n    while (p != NULL) {\n        q = p->next;\n        if (center(p, s->axis) < s->cut) {\n            p->next = s->low;\n            s->low = p;\n        } else {\n            p->next = s->high;\n            s->high = p;\n        }\n        p = q;\n    }\n    return 0;\n}\n```"
+  },
+  "Path": {
+    "fingerprint": "fe98c92d1966188e10fe696ff76d3767203203358b24cd4424df161e730eb912",
+    "code": "```c\nint path(Node *root, Film *f) {\n    Ray *r = f->ray;\n    f->a = 1;\n    f->b = 1;\n    f->c = 1;\n    f->direct = 0;\n    int d = 0;\n    while (d < 12) {\n        r->index = -1;\n        r->limit = 1e6;\n        trace(root, r);\n        if (r->index < 0) {\n            return daylight(f);\n        }\n        if (scatter(root, f) == 0) {\n            return 0;\n        }\n        d = d + 1;\n    }\n    return 0;\n}\n```"
+  },
+  "Pixel": {
+    "fingerprint": "c91bc0402b5e720915fcf3ce8a30c9aaeff09d7d61f85dc9e72184468b7836d3",
+    "code": "pixel(Node *root, Film *f, int col, int row, int samples) {\n    f->red = 0;\n    f->green = 0;\n    f->blue = 0;\n    f->seed = 1 + (row * 640 + col) * 7919;\n    Ray *r = f->ray;\n    int j = 0;\n    while (j < samples) {\n        double x = (col + draw(f) - 320) / 494.0;\n        double y = (180 - row - draw(f)) / 494.0;\n        y -= 0.147;\n        double a = 2;\n        double b = 2;\n        while (a * a + b * b > 1) {\n            a = jitter(f);\n            b = jitter(f);\n        }\n        a *= 0.068;\n        b *= 0.068;\n        r->x = a;\n        r->y = 1.68 + b;\n        r->z = 0;\n        aim(r, 6.2 * x - a, 6.2 * y - b, 6.2);\n        path(root, f);\n        j++;\n    }\n    develop(f->red, samples);\n    develop(f->green, samples);\n    develop(f->blue, samples);\n    return 0;\n}"
+  },
+  "Polished metal": {
+    "fingerprint": "7ce01f5df969d0570a0426b45282049b239d406bd028bf83701f4e8a766668b0",
+    "code": "```c\nint metal(Film *f, int i, double x, double y, double z, double c) {\n    Ray *r = f->ray;\n    double roughness = data[i + 8];\n    double a = roughness * roughness;\n    direction(f);\n    double p = x * f->x + y * f->y + z * f->z;\n    double u = draw(f);\n    if (1 - p * p < 1e-10 || c < 1e-9) return 0;\n    double slope = a * sqrt(u / (1 - u));\n    double s = slope / sqrt(1 - p * p);\n    double h = 1 / sqrt(1 + slope * slope);\n    double j = (x + s * (f->x - p * x)) * h;\n    double k = (y + s * (f->y - p * y)) * h;\n    double l = (z + s * (f->z - p * z)) * h;\n    double v = -(j * r->u + k * r->v + l * r->w);\n    if (v <= 0) return 0;\n    aim(r, r->u + 2 * v * j, r->v + 2 * v * k, r->w + 2 * v * l);\n    double o = x * r->u + y * r->v + z * r->w;\n    if (o <= 0) return 0;\n    double incoming = mask(c, a);\n    double outgoing = mask(o, a);\n    double weight = (incoming * outgoing * v) / (c * h);\n    double m = 1 - min(1, v);\n    double b = m * m * m * m * m;\n    double red = data[i + 4];\n    double green = data[i + 5];\n    double blue = data[i + 6];\n    f->a = f->a * weight * (b + (1 - b) * red);\n    f->b = f->b * weight * (b + (1 - b) * green);\n    f->c = f->c * weight * (b + (1 - b) * blue);\n    return 1;\n}\n```"
+  },
+  "Random": {
+    "fingerprint": "aa5518540271f328e8c90e0e1053167bdc02183d9e17e678120d4a2668eced1a",
+    "code": "double draw(Film *f) {\n    f->seed = (f->seed * 48271) % 2147483647;\n    return f->seed / 2147483647.0;\n}"
+  },
+  "Ray": {
+    "fingerprint": "f2148d8c790dd2d1679ed3e3bc0c561bd4b17b66526915120fd7288788ef9b2e",
+    "code": "struct Ray { double x, y, z, u, v, w, limit; int index; struct Interval *span; };"
+  },
+  "Run": {
+    "fingerprint": "5509d4c16f7ff879cd37b6cb571fad6489e1ca5dc9df5fa989943b7ef0486e38",
+    "code": "run() {\n    if (worker == 0) {\n        byte(80);\n        byte(54);\n        byte(10);\n        byte(54);\n        byte(52);\n        byte(48);\n        byte(32);\n        byte(51);\n        byte(54);\n        byte(48);\n        byte(10);\n        byte(50);\n        byte(53);\n        byte(53);\n        byte(10);\n    }\n    int start = worker * 360 / lanes;\n    int end = (worker + 1) * 360 / lanes;\n    return frame(tree(), start, end);\n}"
+  },
+  "Scatter": {
+    "fingerprint": "73c74205734ab543da4ee040d4b5e47f6d6d04fa1f3c9649940c1e9080c50a7a",
+    "code": "scatter(Node *root, Film *f) {\n    Ray *r = f->ray;\n    int i = r->index;\n    double ax = data[i];\n    double ay = data[i + 1];\n    double az = data[i + 2];\n    double radius = data[i + 3];\n    r->x = r->x + r->u * r->limit;\n    r->y = r->y + r->v * r->limit;\n    r->z = r->z + r->w * r->limit;\n    double x = (r->x - ax) / radius;\n    double y = (r->y - ay) / radius;\n    double z = (r->z - az) / radius;\n    double c = -r->u * x - r->v * y - r->w * z;\n    return material(root, f, i, x, y, z, c);\n}"
+  },
+  "Score": {
+    "fingerprint": "c03a3dd33f372946472b4f52765117e58f37792e7350b4a3286ccf26080017f2",
+    "code": "```c\nint score(Node *head, int axis, double cut, Split *best) {\n    Box *a = NULL, *b = NULL;\n    int m = 0, n = 0;\n    Node *p = head;\n\n    while (p != NULL) {\n        if (center(p, axis) < cut) {\n            a = merge(a, p->box);\n            m++;\n        } else {\n            b = merge(b, p->box);\n            n++;\n        }\n        p = p->next;\n    }\n\n    if (m == 0 || n == 0) return 0;\n\n    double cost = m * area(a) + n * area(b);\n\n    if (cost < best->cost) {\n        best->cost = cost;\n        best->axis = axis;\n        best->cut = cut;\n    }\n\n    return 0;\n}\n```"
+  },
+  "Signed sample": {
+    "fingerprint": "be4c15fa0b1a7c48ce6611397c62e51f49cc0b99425e11f6dc825b9fe1be142b",
+    "code": "double jitter(Film *f) {\n    double t = draw(f);\n    return 2 * t - 1;\n}"
+  },
+  "Slabs": {
+    "fingerprint": "0c76482e9fc917e5ac7976b7d8c307ee4e2b92c3c934346273dc6c0f244bd9af",
+    "code": "slabs(Box *b, Ray *r) {\n    Interval *t = r->span;\n    t->near = 0;\n    t->far = r->limit;\n    if (clip(t, r->x, r->u, b->lx, b->hx) == 0) return 0;\n    if (clip(t, r->y, r->v, b->ly, b->hy) == 0) return 0;\n    return clip(t, r->z, r->w, b->lz, b->hz);\n}"
+  },
+  "Sphere": {
+    "fingerprint": "83ba14200bf95721d1e12d75bc37d1b8b81eae311896e467521974ebbbdbe54d",
+    "code": "double hit(int i, Ray *r) {\n    double ax = data[i];\n    double ay = data[i + 1];\n    double az = data[i + 2];\n    double radius = data[i + 3];\n    double x = r->x - ax;\n    double y = r->y - ay;\n    double z = r->z - az;\n    double b = x * r->u + y * r->v + z * r->w;\n    double c = x * x + y * y + z * z - radius * radius;\n    double h = b * b - c;\n    if (h < 0) return -1;\n    double middle = -b;\n    double span = sqrt(h);\n    if (middle - span > 0.00001) return middle - span;\n    return middle + span;\n}"
+  },
+  "Split": {
+    "fingerprint": "b6ea08fff648c6d63ab5e10a7da309cbbb7d149c26c43501712def5968f752af",
+    "code": "struct Split { int axis; double cut; double cost; struct Node *low; struct Node *high; };"
+  },
+  "Trace": {
+    "fingerprint": "3d6e514b257079a8222cf533e8d67a17446401e414dd36d7873363f5fe3ee9f1",
+    "code": "```c\nint trace(Node *p, Ray *r) {\n    if (p == NULL) return 0;\n    if (slabs(p->box, r) == 0) return 0;\n    if (p->left == NULL) {\n        double t = hit(p->offset, r);\n        if (t > 0.00001 && t < r->limit) {\n            r->limit = t;\n            r->index = p->offset;\n        }\n        return 0;\n    }\n    return trace(p->left, r) + trace(p->right, r);\n}\n```"
+  },
+  "Tree": {
+    "fingerprint": "5dbbb41ad00db3ec1daaf46506e25dc7aaf84604bbec1ceb37ea356d68ea9ff3",
+    "code": "Node *tree() {\n    int n = extent();\n    Node *head = NULL;\n    int i = 0;\n    while (i < n) {\n        Node *p = leaf(i);\n        p->next = head;\n        head = p;\n        i += 9;\n    }\n    return build(head);\n}"
+  },
+  "Union": {
+    "fingerprint": "cd0c8b99ecd7fd0feec516c23d9eeb3cf3dfa438a57443208eee55927cfdeb6f",
+    "code": "```c\nBox *merge(Box *a, Box *b) {\n    if (a == NULL) return b;\n    Box *c = alloc(Box);\n    c->lx = min(a->lx, b->lx);\n    c->ly = min(a->ly, b->ly);\n    c->lz = min(a->lz, b->lz);\n    c->hx = max(a->hx, b->hx);\n    c->hy = max(a->hy, b->hy);\n    c->hz = max(a->hz, b->hz);\n    return c;\n}\n```"
+  }
+}

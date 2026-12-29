@@ -1,0 +1,59 @@
+/* structures */
+
+fn indexed(name: &str, input: &[i64]) -> Option<Result<Vec<i64>, String>> {
+    match name {
+        /* indexes */
+        _ => None,
+    }
+}
+
+fn grouped<T, const N: usize>(
+    mut stream: &[i64],
+    width: usize,
+    decode: impl Fn(&[i64]) -> T,
+    select: impl Fn(&T) -> [i64; N],
+    project: impl Fn([i64; N]) -> Result<[i64; N], String>,
+    value: impl Fn(&T) -> i64,
+) -> Result<Vec<i64>, String> {
+    use std::collections::HashMap;
+    let mut groups = HashMap::<[i64; N], Vec<T>>::new();
+    let mut output = Vec::new();
+    while let Some((&tag, rest)) = stream.split_first() {
+        stream = rest;
+        match tag {
+            1 => {
+                let (fields, tail) = stream.split_at_checked(width).ok_or("truncated record")?;
+                stream = tail;
+                let record = decode(fields);
+                let key = project(select(&record))?;
+                if !groups.contains_key(&key) {
+                    groups
+                        .try_reserve(1)
+                        .map_err(|_| "index allocation failed")?;
+                }
+                let bucket = groups.entry(key).or_default();
+                bucket
+                    .try_reserve(1)
+                    .map_err(|_| "record allocation failed")?;
+                bucket.push(record);
+            }
+            2 => {
+                let (raw, tail) = stream.split_at_checked(N).ok_or("truncated lookup")?;
+                stream = tail;
+                let key = project(raw.try_into().map_err(|_| "wrong key width")?)?;
+                let hits = groups.get(&key).map_or(&[][..], Vec::as_slice);
+                if output.len() + hits.len() + 1 > 16384 {
+                    return Err("index output exceeds 16384 integers".into());
+                }
+                output
+                    .try_reserve(hits.len() + 1)
+                    .map_err(|_| "result allocation failed")?;
+                output.push(hits.len() as i64);
+                output.extend(hits.iter().map(&value));
+            }
+            3 => groups = HashMap::new(),
+            other => return Err(format!("unknown index command {other}")),
+        }
+    }
+    Ok(output)
+}

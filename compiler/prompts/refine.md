@@ -1,0 +1,1 @@
+Return JSON with keys "signature" and "purpose". Invent a meaningful C function name for this operation. The signature must return int and take only the indices in parentheses as int parameters. The purpose is the exact text of the operation. No implementation.

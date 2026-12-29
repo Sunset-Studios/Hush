@@ -1,0 +1,1 @@
+Implement only the requested double function using restricted C. Use -> for pointer fields. Use double locals, arithmetic, comparisons, if and return. Only builtins min, max, sqrt. No includes, explanation, comments, casts, ternary, pow or other functions.

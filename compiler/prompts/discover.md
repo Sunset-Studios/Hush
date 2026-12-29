@@ -1,0 +1,1 @@
+Derive the underlying mathematical rule. Give only the expression deciding the result, or a short recurrence for a sequence. Use the given variables and exact integer arithmetic. No function calls, code, I/O or explanation. If an earlier rule failed, correct it using the failure.

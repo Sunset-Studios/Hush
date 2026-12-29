@@ -1,0 +1,1 @@
+Define just the requested double function in restricted C. Call the named helper with p, x, y for the unscaled scalar. Apply the output scale once and return the double. Do not define the helper or record. No includes, comments, casts or ternary.

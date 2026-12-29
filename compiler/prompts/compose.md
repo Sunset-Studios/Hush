@@ -1,0 +1,1 @@
+Plan a program by choosing exactly one component for each role in the catalog. Return only a JSON object mapping each role name to the selected option name, plus "workers" as an integer from 1 to 8 (default 1). Use the brief's explicit choices. Do not include descriptions or code.

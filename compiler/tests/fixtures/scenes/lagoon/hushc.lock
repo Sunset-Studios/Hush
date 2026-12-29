@@ -1,0 +1,30 @@
+{
+  "Find the nearest surface": {
+    "fingerprint": "56659544c28abd486f1bc91b5424618e892da4160c16952b873870d44635ddea",
+    "code": "```c\nint nearest(double x, double y, double o, double limit) {\n    int best = -1, i = 0;\n    while (i < count) {\n        double t = hit(i, x, y, o);\n        if (t > 0 && t < limit) {\n            best = i;\n            limit = t;\n        }\n        i += 12;\n    }\n    return best;\n}\n```"
+  },
+  "Follow the ray": {
+    "fingerprint": "955ca184e5b780dbd650efd8327c934f3d0a61d555adce17a4c802ecfbbfe25e",
+    "code": "```c\nint paint(double x, double y, int row) {\n    double k = 1;\n    double limit = 10000;\n    if (y < 0) limit = -1 / y;\n    int i = nearest(x, y, 0, limit);\n    if (i < 0 && y < 0) {\n        y = -y;\n        int m = row * 37 % 19;\n        double wave = m - 9;\n        x += wave * 0.003 * y;\n        y += wave * 0.002 * y;\n        k = 0.72 - 0.65 * y + 0.012 * wave;\n        i = nearest(x, y, -2, 10000);\n    }\n    if (i < 0) return sky(x, y, k);\n    return rgb(data[i + 9], data[i + 10], data[i + 11], k);\n}\n```"
+  },
+  "Intersect a triangle": {
+    "fingerprint": "18b970209de4719b588c85f6e48b59aacfedf5d4c25cff97056040e1de7f0bd7",
+    "code": "```c\ndouble hit(int i, double x, double y, double o) {\n    double ax = data[i], ay = data[i + 1], az = data[i + 2];\n    double ex = data[i + 3] - ax, ey = data[i + 4] - ay, ez = data[i + 5] - az;\n    double fx = data[i + 6] - ax, fy = data[i + 7] - ay, fz = data[i + 8] - az;\n    double px = y * fz - fy, py = fx - x * fz, pz = x * fy - y * fx;\n    double det = ex * px + ey * py + ez * pz;\n    if (det * det < 1e-16) return -1;\n    double tx = -ax, ty = o - ay, tz = -az;\n    double u = (tx * px + ty * py + tz * pz) / det;\n    if (u < 0 || u > 1) return -1;\n    double qx = ty * ez - tz * ey, qy = tz * ex - tx * ez, qz = tx * ey - ty * ex;\n    double v = (x * qx + y * qy + qz) / det;\n    if (v < 0 || u + v > 1) return -1;\n    double numerator = fx * qx + fy * qy + fz * qz;\n    return numerator / det;\n}\n```"
+  },
+  "Mix a surface color with the lake": {
+    "fingerprint": "7e8172231bcd0c4326028539bd2c84cf15c8854c945dbb71029e71ed5bf7d197",
+    "code": "```c\nint rgb(double r, double g, double b, double k) {\n    byte(r * k + 12 * (1 - k));\n    byte(g * k + 52 * (1 - k));\n    byte(b * k + 88 * (1 - k));\n    return 0;\n}\n```"
+  },
+  "Project pixel centers through a pinhole": {
+    "fingerprint": "fe5917d53596545e712cbe2885ac0ae058dc0536e6aff63a9119a56dcc12111e",
+    "code": "```c\nint frame() {\n    int row = 0;\n    while (row < 240) {\n        int col = 0;\n        while (col < 384) {\n            double x = (col - 191.5) / 240.0;\n            double y = (119.5 - row) / 240.0;\n            paint(x, y, row);\n            col++;\n        }\n        row++;\n    }\n    return 92160;\n}\n```"
+  },
+  "Shade the sky and the setting sun": {
+    "fingerprint": "e9e0debe1ef1adf008bf0af3b4ec929359bbb2c1a9ce467781a52b2231f2907b",
+    "code": "sky(double x, double y, double k) {\n    double a = x - 0.18;\n    double b = y - 0.19;\n    double sumOfSquares = a * a + b * b;\n    if (sumOfSquares < 0.0081) {\n        return rgb(255, 249, 185, k);\n    }\n    double h = min(1.0, max(0.0, 2.0 * y));\n    double r = 255 - 192 * h * h;\n    double g = 175 - 112 * h;\n    double z = 84 + 65 * h;\n    return rgb(r, g, z, k);\n}"
+  },
+  "Write the image": {
+    "fingerprint": "f39ae0008a5aff9dc2134e488509eb2ccb67ecfacd9c7fa1cec71d557ddaba1e",
+    "code": "```c\nint run() {\n    byte(80);\n    byte(54);\n    byte(10);\n    byte(51);\n    byte(56);\n    byte(52);\n    byte(32);\n    byte(50);\n    byte(52);\n    byte(48);\n    byte(10);\n    byte(50);\n    byte(53);\n    byte(53);\n    byte(10);\n    return frame();\n}\n```"
+  }
+}

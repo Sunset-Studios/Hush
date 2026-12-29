@@ -1,0 +1,88 @@
+{
+  "fingerprint": "8f3d4f2f3ada91544746f94a5b0762c2e5a8d5a390c52ee35c143fde63afa497",
+  "plan": {
+    "records": [
+      "struct Ray { double x, y, z, u, v, w, t; int index; };",
+      "struct Color { double red, green, blue; };"
+    ],
+    "functions": [
+      {
+        "signature": "double hit(Ray *r, int i)",
+        "purpose": "All locals are doubles. Set x to r->x minus data[i], y to r->y minus data[i+1], z to r->z minus data[i+2]. Set radius to data[i+3]. Set a to the sum of squares of r->u, r->v and r->w. Set b to x times r->u plus y times r->v plus z times r->w. Set c to x*x + y*y + z*z - radius*radius. Set d to b*b - a*c. If d is negative return -1. Otherwise return the difference between negative b and sqrt(d), divided by a.",
+        "calls": []
+      },
+      {
+        "signature": "int trace(Ray *r, double limit)",
+        "purpose": "Set r->index to -1 and r->t to limit. Start integer i at zero. While i is less than the global integer count, set double t to hit(r,i). If t exceeds 0.0001 and t is less than r->t, set r->index to i and r->t to t. Increment i by seven unconditionally each iteration. Return r->index after the loop.",
+        "calls": [
+          "hit"
+        ]
+      },
+      {
+        "signature": "double light(Ray *s, double x, double y, double z)",
+        "purpose": "Set s->x to x, s->y to y and s->z to z. Set s->u to -0.48, s->v to 0.8 and s->w to -0.36. If trace(s,10000) is nonnegative return 0. Otherwise return 0.8.",
+        "calls": [
+          "trace"
+        ]
+      },
+      {
+        "signature": "int matte(Ray *r, Ray *s, Color *c)",
+        "purpose": "Set integer i to r->index. All other locals are double. Let x be r->x plus r->t times r->u. Let y be r->y plus r->t times r->v. Let z be r->z plus r->t times r->w. Set k to light(s,x,y,z). Set nx to x minus data[i], ny to y minus data[i+1], nz to z minus data[i+2]. Set dot to -0.48*nx + 0.8*ny - 0.36*nz. Set f to 0.2 plus k times max(0.0,dot) divided by data[i+3]. Set c->red to data[i+4] times f, c->green to data[i+5] times f, c->blue to data[i+6] times f. Return 0.",
+        "calls": [
+          "light"
+        ]
+      },
+      {
+        "signature": "int sky(Ray *r, Color *c)",
+        "purpose": "Use double h equal to min(1.0,max(0.0,r->v*2.1)). Set c->red to 255 minus 212 times h, c->green to 218 minus 136 times h, c->blue to 159 plus 19 times h. Return 0.",
+        "calls": []
+      },
+      {
+        "signature": "int floorlight(Ray *r, Ray *s, Color *c)",
+        "purpose": "For a ground hit set double x to r->x plus r->t times r->u. Set double z to r->t times r->w. Set double f to 0.2 plus 0.8 times light(s,x,0,z). Reflect by setting r->x to x, r->y to zero, r->z to z and negating r->v. If trace(r,10000) is negative call sky(r,c), else call matte(r,s,c). After that conditional set c->red to 42*f + 0.4*c->red, c->green to 57*f + 0.4*c->green and c->blue to 75*f + 0.4*c->blue. Return 0.",
+        "calls": [
+          "light",
+          "trace",
+          "sky",
+          "matte"
+        ]
+      },
+      {
+        "signature": "int sample(Ray *r, Ray *s, Color *c)",
+        "purpose": "Set double limit to 10000. If r->v is negative set limit to negative r->y divided by r->v. If trace(r,limit) is nonnegative return matte(r,s,c). Otherwise if r->v is negative return floorlight(r,s,c). Finally return sky(r,c).",
+        "calls": [
+          "trace",
+          "floorlight",
+          "matte",
+          "sky"
+        ]
+      },
+      {
+        "signature": "int row(Ray *r, Ray *s, Color *c, double camera, int j)",
+        "purpose": "Start integer i at zero. While i is less than 240, set r->x to camera, r->y to 1.4 and r->z to zero. Set r->u to (i - 119.5) / 150.0 and r->v to (71.5 - j) / 150.0 and r->w to 1. Call sample(r,s,c). Call byte three times with c->red then c->green then c->blue. Increment i. Return i after the loop.",
+        "calls": [
+          "sample"
+        ]
+      },
+      {
+        "signature": "int run()",
+        "purpose": "Create Ray pointer r using alloc(Ray), Ray pointer s using alloc(Ray) and Color pointer c using alloc(Color). Set double camera to zero. If length is positive set camera to input[0]. Set integers j and total to zero. While j is less than 144 add row(r,s,c,camera,j) to total then increment j. Return total after the loop.",
+        "calls": [
+          "row"
+        ]
+      }
+    ]
+  },
+  "bodies": {
+    "floorlight": "int floorlight(Ray *r, Ray *s, Color *c) {\n    double x = r->x + r->t*r->u;\n    double z = r->t*r->w;\n    double f = 0.2 + 0.8*light(s,x,0.0,z);\n    r->x = x;\n    r->y = 0.0;\n    r->z = z;\n    r->v = -r->v;\n    if (trace(r,10000.0) < 0) sky(r,c);\n    else matte(r,s,c);\n    c->red = 42.0*f + 0.4*c->red;\n    c->green = 57.0*f + 0.4*c->green;\n    c->blue = 75.0*f + 0.4*c->blue;\n    return 0;\n}",
+    "hit": "double hit(Ray *r, int i) {\n    double x = r->x - data[i];\n    double y = r->y - data[i+1];\n    double z = r->z - data[i+2];\n    double radius = data[i+3];\n    double a = r->u*r->u + r->v*r->v + r->w*r->w;\n    double b = x*r->u + y*r->v + z*r->w;\n    double c = x*x + y*y + z*z - radius*radius;\n    double d = b*b - a*c;\n    if (d < 0) return -1.0;\n    return (-b - sqrt(d))/a;\n}",
+    "light": "double light(Ray *s, double x, double y, double z) {\n    s->x = x;\n    s->y = y;\n    s->z = z;\n    s->u = -0.48;\n    s->v = 0.8;\n    s->w = -0.36;\n    if (trace(s,10000.0) >= 0) return 0.0;\n    return 0.8;\n}",
+    "matte": "int matte(Ray *r, Ray *s, Color *c) {\n    int i = r->index;\n    double x = r->x + r->t*r->u;\n    double y = r->y + r->t*r->v;\n    double z = r->z + r->t*r->w;\n    double k = light(s,x,y,z);\n    double nx = x - data[i];\n    double ny = y - data[i+1];\n    double nz = z - data[i+2];\n    double dot = -0.48*nx + 0.8*ny - 0.36*nz;\n    double f = 0.2 + k*max(0.0,dot)/data[i+3];\n    c->red = data[i+4]*f;\n    c->green = data[i+5]*f;\n    c->blue = data[i+6]*f;\n    return 0;\n}",
+    "row": "int row(Ray *r, Ray *s, Color *c, double camera, int j) {\n    int i = 0;\n    while (i < 240) {\n        r->x = camera;\n        r->y = 1.4;\n        r->z = 0.0;\n        r->u = (i - 119.5)/150.0;\n        r->v = (71.5 - j)/150.0;\n        r->w = 1.0;\n        sample(r,s,c);\n        byte(c->red);\n        byte(c->green);\n        byte(c->blue);\n        i++;\n    }\n    return i;\n}",
+    "run": "int run() {\n    Ray *r = alloc(Ray);\n    Ray *s = alloc(Ray);\n    Color *c = alloc(Color);\n    double camera = 0.0;\n    if (length > 0) camera = input[0];\n    int j = 0;\n    int total = 0;\n    while (j < 144) {\n        total += row(r,s,c,camera,j);\n        j++;\n    }\n    return total;\n}",
+    "sample": "int sample(Ray *r, Ray *s, Color *c) {\n    double limit = 10000.0;\n    if (r->v < 0) limit = -r->y/r->v;\n    if (trace(r,limit) >= 0) return matte(r,s,c);\n    if (r->v < 0) return floorlight(r,s,c);\n    return sky(r,c);\n}",
+    "sky": "int sky(Ray *r, Color *c) {\n    double h = min(1.0,max(0.0,r->v*2.1));\n    c->red = 255.0 - 212.0*h;\n    c->green = 218.0 - 136.0*h;\n    c->blue = 159.0 + 19.0*h;\n    return 0;\n}",
+    "trace": "int trace(Ray *r, double limit) {\n    r->index = -1;\n    r->t = limit;\n    int i = 0;\n    while (i < count) {\n        double t = hit(r,i);\n        if (t > 0.0001 && t < r->t) {\n            r->index = i;\n            r->t = t;\n        }\n        i += 7;\n    }\n    return r->index;\n}"
+  },
+  "repairs": []
+}
