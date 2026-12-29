@@ -565,6 +565,7 @@ test("Goal recursively expands helpers and rolls back failed interfaces", async 
   const answers = [
     JSON.stringify({ signature: "int bad(int x)", purpose: "double x" }),
     "int run(){return bad(input[0]);}",
+    "MANY",
     ...Array(3).fill("invalid plan"),
     JSON.stringify({
       records: ["struct Value { int n; };"],
@@ -572,9 +573,10 @@ test("Goal recursively expands helpers and rolls back failed interfaces", async 
       purpose: "double v->n",
     }),
     "int run(){Value *v=alloc(Value); v->n=input[0]; return twice(v);}",
+    "MANY",
     JSON.stringify({ signature: "int plus(int a, int b)", purpose: "add a and b" }),
     "int twice(Value *v){return plus(v->n,v->n);}",
-    "{}",
+    "ONE",
     "int plus(int a, int b){return a+b;}",
   ];
   const prompts = [];
@@ -586,12 +588,42 @@ test("Goal recursively expands helpers and rolls back failed interfaces", async 
     return { choices: [{ message: { content: answers.shift() } }] };
   };
   await run();
-  assert.match(prompts[5], /cannot implement bad/);
-  assert.match(prompts[7], /Current task: int twice/);
+  assert.match(prompts[6], /cannot implement bad/);
+  assert.match(prompts[9], /Current task: double v/);
   const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
   assert.deepEqual(Object.keys(lock.bodies), ["plus", "run", "twice"]);
   assert.equal(lock.plan.records.length, 1);
   assert.equal(lock.repairs.length, 3);
   await run();
-  assert.equal(prompts.length, 11);
+  assert.equal(prompts.length, 13);
+});
+
+test("Goal treats a model stub as an interface only and sends the details to leaves", async (t) => {
+  const { project, gateway, run } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(
+    path.join(project, "Goal.md"),
+    "Sum scores.\n\n## Details\n\nScore one reading.\n\nSquare each value.\n\n## Examples\n[31] gives [961]\n"
+  );
+  const answers = [
+    JSON.stringify({ signature: "int total()", purpose: "sum scores" }),
+    "int run(){return total();}",
+    "```c\nint score(int i){return 42;}\n```",
+    "int total(){int sum=0;for(int i=0;i<length;i++){sum+=score(i);} return sum;}",
+    "ONE",
+    "int score(int i){return input[i]*input[i];}",
+  ];
+  const prompts = [];
+  gateway.request = async (_, body) => {
+    const q = body.messages[1].content;
+    assert.doesNotMatch(q, /961|return 42/);
+    prompts.push(q);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.equal(prompts[2], "Score one reading.");
+  assert.match(prompts[5], /Square each value/);
+  const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+  assert.equal(lock.bodies.score, "int score(int i){return input[i]*input[i];}");
+  assert.deepEqual(lock.repairs, []);
 });

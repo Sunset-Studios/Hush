@@ -1,5 +1,5 @@
-//! A task owns its ABI and control flow. The model proposes a closed set of
-//! signatures before any body is requested. Only the typed emitter consumes it.
+//! Goal.md plans recursively and Task.md plans all interfaces up front.
+//! Both feed the same contract checks, cache and typed emitter.
 use super::{Compiler, Documents, Program, Project, hash, read_json};
 use crate::pointers::{Source, lex};
 use anyhow::{Context, Result, ensure};
@@ -202,7 +202,15 @@ impl Compiler {
             brief += &format!("\n\nTable columns: {}", header.trim());
         }
         let fingerprint = if recursive {
-            hash((expand::OUTER, expand::INNER, BODY, &brief))?
+            hash((
+                "recursive-v1",
+                expand::OUTER,
+                expand::INNER,
+                expand::SUBTASK,
+                expand::SIZE,
+                BODY,
+                &brief,
+            ))?
         } else {
             hash((PLAN, BODY, &brief))?
         };

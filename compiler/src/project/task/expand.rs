@@ -2,7 +2,9 @@
 //! a failed descendant can invalidate a decision without leaking declarations.
 use super::*;
 
+pub(super) const SIZE: &str = include_str!("../../../prompts/granularity.md");
 pub(super) const OUTER: &str = include_str!("../../../prompts/expand.md");
+pub(super) const SUBTASK: &str = include_str!("../../../prompts/subtask.md");
 pub(super) const INNER: &str = include_str!("../../../prompts/refine.md");
 
 #[derive(Deserialize)]
@@ -21,8 +23,31 @@ struct Step {
     helpers: Vec<Helper>,
 }
 
-fn extend(build: &mut Build, index: usize, proposal: &str) -> Result<Vec<usize>> {
-    let mut step: Step = serde_json::from_str(proposal)?;
+fn extend(
+    build: &mut Build,
+    index: usize,
+    proposal: &str,
+    item: Option<&str>,
+) -> Result<Vec<usize>> {
+    // Some models answer a planning question with a stub. Only retain
+    // the declared interface and request the actual body independently.
+    let mut step: Step = if let Some(description) = item
+        && proposal.starts_with("```c\n")
+    {
+        let signature = proposal
+            .trim_start_matches("```c\n")
+            .split(['{', ';'])
+            .next()
+            .context("missing signature")?
+            .trim();
+        Step {
+            signature: Some(signature.into()),
+            purpose: Some(description.into()),
+            ..Step::default()
+        }
+    } else {
+        serde_json::from_str(proposal)?
+    };
     if let Some(signature) = step.signature {
         step.helpers.insert(
             0,
@@ -75,7 +100,7 @@ fn check_partial(build: &Build) -> Result<()> {
 
 struct Search<'a> {
     compiler: &'a Compiler,
-    brief: &'a str,
+    details: Option<&'a str>,
     overview: &'a str,
     remaining: usize,
     repairs: Vec<String>,
@@ -92,7 +117,7 @@ impl Search<'_> {
         let f = &build.plan.functions[index];
         let name = f.name()?;
         let mut prompt = if children.is_empty() {
-            self.brief
+            self.details.unwrap_or(self.overview)
         } else {
             self.overview
         }
@@ -109,6 +134,9 @@ impl Search<'_> {
                 "\nCall this existing helper: {}. {} Do not implement its work yourself.",
                 h.signature, h.purpose
             );
+        }
+        if children.is_empty() {
+            prompt += "\nUse byte(value) once per output byte. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No arrays or extra functions.";
         }
         let mut query = prompt.clone();
         for attempt in 0..3 {
@@ -134,17 +162,33 @@ impl Search<'_> {
         ensure!(depth <= 6, "decomposition too deep");
         let f = &base.plan.functions[index];
         let name = f.name()?;
-        let prompt = format!(
-            "{}\n\nCurrent task: {}. {}",
-            self.overview, f.signature, f.purpose
-        );
+        self.compiler
+            .event(format!("Planning {name} at depth {depth}"));
+        let (system, prompt, item) = match (depth, self.details) {
+            (0, _) => (OUTER, self.overview.to_owned(), None),
+            (1, Some(details)) => {
+                let description = details
+                    .split_once("\n\n")
+                    .map_or(details, |(first, _)| first);
+                (INNER, description.to_owned(), Some(description))
+            }
+            _ => {
+                let size = self.request(SIZE, f.purpose.clone())?;
+                if size.trim().eq_ignore_ascii_case("one") {
+                    let mut leaf = base.clone();
+                    match self.implement(&mut leaf, index, &[]) {
+                        Ok(()) => return Ok(leaf),
+                        Err(e) => self.repairs.push(format!("{name}: {e:#}")),
+                    }
+                }
+                (SUBTASK, format!("Current task: {}", f.purpose), None)
+            }
+        };
         let mut query = prompt.clone();
         for attempt in 0..3 {
-            self.compiler
-                .event(format!("Planning {name} at depth {depth}"));
-            let proposal = self.request(if depth == 0 { OUTER } else { INNER }, query)?;
+            let proposal = self.request(system, query)?;
             let mut next = base.clone();
-            let result = extend(&mut next, index, &proposal).and_then(|children| {
+            let result = extend(&mut next, index, &proposal, item).and_then(|children| {
                 self.implement(&mut next, index, &children)?;
                 for child in children {
                     next = self.solve(&next, child, depth + 1)?;
@@ -168,12 +212,16 @@ impl Search<'_> {
 }
 
 pub(super) fn plan(compiler: &Compiler, brief: &str, fingerprint: String) -> Result<Build> {
-    let overview = brief
+    let (overview, details) = brief
         .split_once("\n\n## Details\n")
-        .map_or(brief, |(s, _)| s);
+        .map_or((brief, None), |(outer, inner)| (outer, Some(inner.trim())));
+    ensure!(
+        !overview.is_empty() && details != Some(""),
+        "empty goal or details"
+    );
     let mut search = Search {
         compiler,
-        brief,
+        details,
         overview,
         remaining: 48,
         repairs: vec![],

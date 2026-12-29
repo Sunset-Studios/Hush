@@ -17,15 +17,21 @@ Open `compiler/briefs/ember` as your Hush project, connect a model and send
 `/hushc rebuild`. The only source is [Goal.md](briefs/ember/Goal.md).
 Try `/hushc emit` on other hosts for assembly without execution.
 
-The recursive planner starts with a single numeric entry point, `int run()`.
-The model proposes a helper interface, then writes its caller. It can
-delegate further work at each level. The compiler checks each caller against the new signatures before
-asking the model to expand those helpers. If a child cannot be implemented,
-its parent gets a chance to change the interface. Each node gets three attempts,
-with 48 planning requests total and a maximum of six edges below the root.
-Put optional implementation requirements under `## Details` before `## Examples`.
-The planner sees the overview and leaf implementations also receive the details.
-The same typed backend and input format as Task.md apply.
+The recursive planner starts with `int run()`. The model proposes a helper
+interface, then writes the caller. hushc type-checks that caller before
+asking the model to expand the helper. The model decides whether to solve
+a task directly or delegate more work. If a child cannot be implemented,
+its parent can change the interface. The search allows three proposals per
+node, up to three attempts per body, 48 requests during planning and a
+maximum of six edges below the root.
+
+Write the goal first, then `## Examples` as in Task.md below. For programs
+that process items, optionally insert `## Details` before the examples.
+Its first paragraph describes one item. The planner uses that paragraph
+to ask for a helper signature in the next planning step. The complete
+details go to the model when it implements individual items. Keep the
+overall behavior and output order in the overview. Numeric data and
+acceptance cases stay out of the initial prompts.
 
 Look in `.hush/hushc.lock` to see the resulting graph and repairs. Use
 `/hushc build` to reuse a matching lock. To render Ember with a camera height
