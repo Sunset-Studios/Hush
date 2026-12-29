@@ -57,7 +57,7 @@ impl Plan {
             cell != value
                 && ![cell, value].iter().any(|n| matches!(
                     n.as_str(),
-                    "run" | "byte" | "alloc" | "min" | "max" | "sqrt"
+                    "run" | "byte" | "alloc" | "min" | "max" | "abs" | "sqrt"
                 )),
             "invalid function names"
         );
@@ -112,7 +112,16 @@ fn calls(text: &str, name: &str) -> Result<Vec<String>> {
             || !s.starts_with(|c: char| c.is_ascii_alphabetic())
             || matches!(
                 s.as_str(),
-                "byte" | "alloc" | "if" | "while" | "for" | "return" | "min" | "max" | "sqrt"
+                "byte"
+                    | "alloc"
+                    | "if"
+                    | "while"
+                    | "for"
+                    | "return"
+                    | "min"
+                    | "max"
+                    | "abs"
+                    | "sqrt"
             )
         {
             continue;

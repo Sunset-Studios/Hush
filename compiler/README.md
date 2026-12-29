@@ -47,19 +47,18 @@ under **Discover** and add checks under **Examples**. For instance,
 ```md
 ## Discover
 
-Return the length of the longest strictly increasing stretch of consecutive
-readings in the integer input.
-Equal readings end a streak. An empty input gives zero.
+Return the squared Euclidean distance between the two integer points
+(input[0], input[1]) and (input[2], input[3]).
 
 ## Examples
 
-[] gives [0]
-[3, 3, 3] gives [1]
-[1, 5, 2, 4, 8] gives [3]
+[0,0,3,4] gives [25]
+[2,7,2,7] gives [0]
+[-2,3,1,2] gives [10]
 ```
 
 Select that folder in Hush and send `/hushc build`. Try another input with
-`/hushc run run [5,2,4,6,8]`. The expected result is `[4]`.
+`/hushc run run [1,2,4,6]`. The expected result is `[25]`.
 
 The model proposes an algorithm before writing the function. Native checks
 can trigger a revised proposal. Inspect `.hush/hushc.lock` for the approaches,

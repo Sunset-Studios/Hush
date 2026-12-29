@@ -73,7 +73,8 @@ impl Contract {
                     depth -= 1;
                     ensure!(depth > 0 || i + 1 == t.len(), "extra definitions");
                 }
-                "if" | "while" | "for" | "return" | "alloc" | "min" | "max" | "sqrt" | "byte" => {}
+                "if" | "while" | "for" | "return" | "alloc" | "min" | "max" | "abs" | "sqrt"
+                | "byte" => {}
                 _ if s.starts_with(|c: char| c.is_ascii_alphabetic())
                     && t.get(i + 1).is_some_and(|v| v == "(") =>
                 {

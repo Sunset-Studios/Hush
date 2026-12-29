@@ -178,7 +178,13 @@ impl Search<'_> {
                     self.repairs.push(format!("{name}: {e:#}"));
                     system = BODY;
                     query = format!("{prompt}\nRejected: {body}\nCorrect: {e:#}");
-                    if format!("{e:#}").contains("is read-only")
+                    if self.discover && name == "run" && e.to_string() == "expected int run()" {
+                        // Repeating the rejected declaration can anchor small models to the wrong ABI.
+                        query = format!(
+                            "{}\nRewrite this as int run() with zero parameters. input and length are already globals. Use scalar locals only, no temporary arrays. Start with int run() {{.\n{body}",
+                            self.details.unwrap_or(self.overview)
+                        );
+                    } else if format!("{e:#}").contains("is read-only")
                         && lex(&body)?.windows(3).any(|w| w == ["=", "byte", "("])
                     {
                         system = "Edit the supplied C function. Return only the entire corrected function. Preserve its signature and all calculations. The byte function writes directly to the output stream. It must be called as a standalone statement.";

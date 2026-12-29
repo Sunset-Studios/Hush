@@ -36,7 +36,15 @@ impl Design {
                 identifier(name)
                     && !matches!(
                         name.as_str(),
-                        "run" | "min" | "max" | "byte" | "sqrt" | "alloc" | "length" | "input"
+                        "run"
+                            | "min"
+                            | "max"
+                            | "byte"
+                            | "abs"
+                            | "sqrt"
+                            | "alloc"
+                            | "length"
+                            | "input"
                     )
                     && !sections.contains_key(name)
                     && !purpose.trim().is_empty(),

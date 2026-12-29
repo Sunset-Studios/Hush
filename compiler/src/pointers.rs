@@ -254,7 +254,7 @@ impl Emitter {
             ensure!(
                 !matches!(
                     name.as_str(),
-                    "alloc" | "min" | "max" | "sqrt" | "byte" | "input" | "length" | "NULL"
+                    "alloc" | "min" | "max" | "abs" | "sqrt" | "byte" | "input" | "length" | "NULL"
                 ) && !self.functions.contains_key(&name)
                     && self.functions.len() < 32,
                 "duplicate, reserved or excess function {name}"
@@ -563,6 +563,13 @@ impl Emitter {
             self.emit(&format!("add x21, x21, #{}", self.stride() * 8));
             self.emit(&format!("ldr x9, [x26]\n    add x10, x26, #264\n    mov x11, #{id}\n    str x11, [x10, x9, lsl #3]\n    add x9, x9, #1\n    str x9, [x26]"));
             return Ok(Ptr(id));
+        }
+        if name == "abs" {
+            self.value(Int)?;
+            self.need(")")?;
+            // Negating the minimum signed integer must fault even for abs.
+            self.emit("negs x9, x0\n    b.vs Loverflow\n    csel x0, x9, x0, gt");
+            return Ok(Int);
         }
         if name == "sqrt" {
             self.value(Real)?;
@@ -1117,6 +1124,15 @@ mod tests {
             assert_eq!(out.status.code(), Some(1), "{input}");
             assert!(out.stdout.is_empty());
         }
+    }
+
+    #[test]
+    fn integer_absolute_value_is_checked() {
+        let (asm, _) = source("int run() { return abs(input[0]); }")
+            .compile()
+            .unwrap();
+        assert!(asm.contains("negs x9, x0\n    b.vs Loverflow"));
+        assert!(source("int run() { return abs(0.5); }").compile().is_err());
     }
 
     #[test]

@@ -667,6 +667,7 @@ for (const native of [false, true]) {
       const answers = [
         ...(native ? [wrong, "int run(){byte(max(0,input[0]));return 1;}"] : []),
         good,
+        ...(!native ? ["int run(int x){byte(max(x,-x));return 1;}"] : []),
         "int run(){byte(max(input[0],-input[0]));return 1;}",
       ];
       const prompts = [];
@@ -683,9 +684,10 @@ for (const native of [false, true]) {
       assert.deepEqual(lock.algorithms.run, native ? [wrong, good] : [good]);
       if (native)
         assert.match(prompts[2], /Previous approach: Clamp negatives to zero.[\s\S]*byte mismatch/);
-      assert.ok(prompts.at(-1).includes(good));
+      assert.ok(prompts.some((q) => q.includes(good)));
+      if (!native) assert.match(prompts.at(-1), /zero parameters/);
       await run();
-      assert.equal(prompts.length, native ? 4 : 2);
+      assert.equal(prompts.length, native ? 4 : 3);
     }
   );
 }

@@ -152,10 +152,11 @@ export async function goal_test(gateway, model, root, native, scene) {
       if (native && scene === "readme") {
         const binary = path.join(project, "build/program");
         for (const [input, expected] of [
-          [[5, 2, 4, 6, 8], 4],
-          [[-5, -3, -3, 7, 2], 2],
-          [[9, 8, 7], 1],
-          [[1, 2, 3, 4, -1], 4],
+          [[1, 2, 4, 6], 25],
+          [[-2, 7, -2, 0], 49],
+          [[0, 1, -5, 1], 25],
+          [[7, -4, -1, 2], 100],
+          [[5, 4, 7, 7], 13],
         ]) {
           const output = execFileSync(binary, ["run", JSON.stringify(input)], {
             encoding: "utf8",
