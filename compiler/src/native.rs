@@ -149,14 +149,19 @@ pub fn check(dir: &Path, cases: &str) -> Result<()> {
         .stdin(fs::File::open(input)?)
         .stderr(Stdio::piped())
         .spawn()?;
-    if child
-        .wait_timeout(Duration::from_secs(if cfg!(target_arch = "x86_64") {
-            60
-        } else {
-            5
-        }))?
-        .is_none()
-    {
+    // A retained example and its property check each execute the full
+    // program. Keep a bounded budget when several renders share a suite.
+    let runs = cases
+        .lines()
+        .filter(|line| line.starts_with("run ") || line.starts_with("probe "))
+        .count()
+        .clamp(1, 12) as u64;
+    let timeout = if cfg!(target_arch = "x86_64") {
+        60
+    } else {
+        5 * runs
+    };
+    if child.wait_timeout(Duration::from_secs(timeout))?.is_none() {
         child.kill()?;
         child.wait()?;
         anyhow::bail!("native verification timed out")

@@ -198,3 +198,41 @@ jobs:
           path: ${{ runner.temp }}/discovery
           include-hidden-files: true
           if-no-files-found: warn
+
+  evolution:
+    if: github.ref_name == 'experimental/hushc-phase2' && contains(github.event.head_commit.message, '[live-phase2]')
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [tidepool, switchback]
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      HUSHC_EVOLUTION: ${{ matrix.project }}
+      HUSHC_EVIDENCE: ${{ runner.temp }}/evolution
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Isolate Markdown and build the native compiler
+        run: |
+          test "$(uname -m)" = arm64
+          mv compiler/examples/tidepool/Project.md "$RUNNER_TEMP/Tidepool.md"
+          mv compiler/examples "$RUNNER_TEMP/offline-examples"
+          mv compiler/tests/fixtures "$RUNNER_TEMP/offline-fixtures"
+          cargo build --locked --manifest-path compiler/Cargo.toml
+      - name: Compile successive Markdown revisions with Qwen through Hush
+        run: bash tools/tests/hushc_live.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase2-${{ matrix.project }}-arm64
+          path: ${{ runner.temp }}/evolution
+          if-no-files-found: warn
