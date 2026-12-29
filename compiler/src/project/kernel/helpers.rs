@@ -20,9 +20,37 @@ pub(super) struct Plan {
 pub(super) struct Helper {
     signature: String,
     purpose: String,
-    tests: Vec<(Vec<Number>, Vec<Number>)>,
+    #[serde(deserialize_with = "read_examples")]
+    tests: Vec<Example>,
     #[serde(default)]
     helpers: Vec<Helper>,
+}
+
+type Example = (Vec<Number>, Vec<Number>);
+
+// Scalar model replies commonly omit the one-element result array.
+// Normalize at the boundary and still validate widths against the signature.
+fn read_examples<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Vec<Example>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Output {
+        Scalar(Number),
+        Lanes(Vec<Number>),
+    }
+    Ok(Vec::<(Vec<Number>, Output)>::deserialize(de)?
+        .into_iter()
+        .map(|(args, out)| {
+            (
+                args,
+                match out {
+                    Output::Scalar(n) => vec![n],
+                    Output::Lanes(values) => values,
+                },
+            )
+        })
+        .collect())
 }
 
 struct Signature {
@@ -376,5 +404,20 @@ impl Builder<'_> {
                 .event(format!("Emitted helper {} without execution", sig.name));
         }
         Ok(code.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scalar_examples_still_enforce_result_width() {
+        let mut helper: Helper = serde_json::from_str(
+            r#"{"signature":"float f(float x)","purpose":"identity","tests":[[[1],1],[[2],[2]]]}"#,
+        )
+        .unwrap();
+        helper.parse().unwrap();
+        helper.signature = "vec3 f(float x)".into();
+        assert!(helper.parse().is_err());
     }
 }

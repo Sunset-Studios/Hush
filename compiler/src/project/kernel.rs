@@ -193,7 +193,12 @@ impl Compiler {
         host.validate(&host.definitions)?;
         let query = format!("{}\n\n{}", brief.trim(), api.trim());
         let fingerprint = hash((SYSTEM, helpers::PLAN, REVIEW, &query, &host))?;
-        let lock = if self.bridge { &self.cache } else { root }.join("hushc.lock");
+        let local = self.cache.join("hushc.lock");
+        let lock = if self.bridge || local.exists() {
+            local
+        } else {
+            root.join("hushc.lock")
+        };
         let mut search = Search {
             fingerprint,
             plan: helpers::Plan::default(),
