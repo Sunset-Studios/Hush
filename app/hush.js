@@ -975,48 +975,58 @@ export function mount_hush() {
   function header(w) {
     const show_build = !choosing_project && workspace.folder && build_model();
     const show_atlas = !choosing_project && workspace.path && api?.openAtlas;
-    box(9, 7, 36, 36, "#203639", "#365953", 12);
-    icon("logo", 27, 25, 28);
-    const start = 55;
-    box(start, 17, 1, 16, line, null, 0);
     const interactive = !choosing_project;
-    const right = w - (show_build ? 36 : 0) - (show_atlas ? 36 : 0);
-    const max_name = Math.max(0, Math.min(140, right - start - (workspace.branch ? 222 : 130)));
-    const title = workspace.name;
-    const width = label(title, start + 37, 25, 13, white, 500, max_name);
+    const right = w - 12 - (show_build ? 36 : 0) - (show_atlas ? 36 : 0);
     const expanded = menu === "projects";
-    if (interactive)
-      button("Projects", start + 8, 8, width + 60, 34, () => open(expanded ? "" : "projects"));
-    icon("folder", start + 21, 25, 16, muted);
-    icon(expanded ? "up" : "down", start + width + 50, 25, 13, expanded ? mint : muted);
-    const branch = start + width + 80;
-    if (workspace.branch && branch + 40 < right - 54) {
+    const max_name = workspace.branch ? Math.min(184, (right - 136) / 2) : right - 72;
+    const width = label(workspace.name, 40, 25, 14, expanded ? mint : white, 600, max_name);
+    const project_end = 68 + width;
+    if (interactive) {
+      const hovered = button("Projects", 10, 8, project_end - 10, 34, () =>
+        open(expanded ? "" : "projects")
+      );
+      icon(expanded ? "up" : "down", project_end - 14, 25, 12, expanded || hovered ? mint : muted);
+      if (hovered) widgets.tooltip(workspace.name);
+    }
+    icon("folder", 24, 25, 17, mint);
+
+    const branch = project_end + 14;
+    if (workspace.branch && right - branch >= 70) {
       const showing = menu === "branches";
       const color = showing ? mint : muted;
-      icon("branch", branch, 25, 15, color);
+      box(project_end + 7, 18, 1, 14, line, null, 0);
       const size = label(
         workspace.branch,
-        branch + 14,
+        branch + 27,
         25,
         12,
         color,
-        400,
-        right - branch - 90,
+        450,
+        right - branch - 54,
         true
       );
+      icon("branch", branch + 13, 25, 15, color);
       if (interactive) {
-        button("Branches", branch - 12, 8, size + 52, 34, showing ? () => open() : show_branches);
-        icon(showing ? "up" : "down", branch + size + 27, 25, 13, color);
+        const hovered = button(
+          "Branches",
+          branch,
+          8,
+          size + 54,
+          34,
+          showing ? () => open() : show_branches
+        );
+        icon(showing ? "up" : "down", branch + size + 40, 25, 12, hovered ? mint : color);
+        if (hovered) widgets.tooltip(workspace.branch);
       }
     }
     if (show_atlas) {
-      const hovered = button("Atlas", right - 7, 8, 34, 34, () =>
+      const hovered = button("Atlas", right + 2, 8, 34, 34, () =>
         api.openAtlas(workspace.path).catch(report)
       );
-      icon("layers", right + 10, 25, 19, muted);
+      icon("layers", right + 19, 25, 18, hovered ? white : muted);
       if (hovered) widgets.tooltip("Atlas · Spatial IDE");
     }
-    if (show_build) builds.launcher(workspace, w - 43);
+    if (show_build) builds.launcher(workspace, w - 46);
   }
 
   function draw_footer(w, top) {
