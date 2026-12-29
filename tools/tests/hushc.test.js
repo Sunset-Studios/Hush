@@ -713,6 +713,8 @@ test("kernel discovery keeps the library private and checks packed vector argume
     assert.doesNotMatch(JSON.stringify(body.messages), /private|vec3\(4,6,3\)/);
     calls++;
     if (calls === 1)
+      return { choices: [{ message: { content: "Multiply displacement by scale" } }] };
+    if (calls === 2)
       return { choices: [{ message: { content: signature + "{return vec3(input[0]);}" } }] };
     assert.match(body.messages[1].content, /public API/);
     const text = "Here you go\n```glsl\n" + signature + "{vec3 v=b-a; v*=scale; return v;}\n```";
@@ -720,7 +722,7 @@ test("kernel discovery keeps the library private and checks packed vector argume
   };
   await run();
   await run();
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock")));
   assert.equal(lock.failures.length, 1);
   assert.equal(lock.answers.length, 2);
@@ -738,6 +740,7 @@ test("a repeated kernel error requests an independent algorithm before retrying"
   const messages = [];
   const rejected = "float size(float x){return missing(x);}";
   const answers = [
+    "Compute the magnitude",
     rejected,
     rejected,
     "Use the absolute value",
@@ -748,9 +751,9 @@ test("a repeated kernel error requests an independent algorithm before retrying"
     return { choices: [{ message: { content: answers.shift() } }] };
   };
   await run();
-  assert.match(messages[2][0].content, /Independently/);
-  assert.match(messages[3][1].content, /absolute value/);
-  assert.doesNotMatch(messages[3][1].content, /return missing/);
+  assert.match(messages[3][0].content, /Independently/);
+  assert.match(messages[4][1].content, /absolute value/);
+  assert.doesNotMatch(messages[4][1].content, /return missing/);
   await run();
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 5);
 });

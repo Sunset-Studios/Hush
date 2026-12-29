@@ -2,6 +2,7 @@
 // Build a fresh project by allowlist. Never copy an integrator or any description of one.
 import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
 import path from "node:path";
+import { goal_test } from "./hushc_live_ember.mjs";
 const source = "compiler/examples/tidepool";
 const fixture = "compiler/tests/fixtures/briefs/transport";
 export async function prepare(project) {
@@ -221,7 +222,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   gateway.router_key = "local";
   gateway.state = "ready";
   try {
-    await benchmark(gateway, model, path.resolve(directory), !process.argv.includes("--emit"));
+    const native = !process.argv.includes("--emit");
+    const root = path.resolve(directory);
+    if (process.argv.includes("--compare")) {
+      await mkdir(root);
+      // Exercise the guide independently. One task failing must not skip the other.
+      const failures = [];
+      for (const [name, test] of [
+        ["guide", () => goal_test(gateway, model, root, native, "readme")],
+        ["transport", () => benchmark(gateway, model, path.join(root, "transport"), native)],
+      ]) {
+        try {
+          await test();
+          console.log("Verified", model, name);
+        } catch (error) {
+          console.error(model, name, error);
+          failures.push(name);
+        }
+      }
+      assert.deepEqual(failures, [], "Failed checks for " + model + ": " + failures.join(", "));
+    } else await benchmark(gateway, model, root, native);
   } finally {
     await gateway.stop();
   }

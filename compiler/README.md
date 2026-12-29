@@ -1,48 +1,29 @@
 # hushc
 
-Write the behavior you want in Markdown. Hush asks a model to design and
-implement it. hushc checks the types, emits ARM64 assembly and runs your
-examples before publishing a Mac executable.
+**hushc is an experimental, general-purpose agentic compiler.** Describe a
+program in Markdown and give examples of correct behavior. You can build a
+native executable without writing source code in a programming language.
 
-![Tidepool, glass and polished metal spheres on sunlit clay](examples/tidepool/preview.png)
+Through Hush, a model breaks the work into functions, chooses data layouts
+and proposes algorithms. hushc type-checks the generated definitions, emits
+ARM64 assembly and links a standalone Mac executable. Failed checks can send
+the model back to revise its work. The program runs without a model.
 
-## Render Tidepool
+## What it can build
 
-On an Apple Silicon Mac with Rust 1.89+ and Xcode Command Line Tools, run
-these commands from the repository root. The first render uses one sample
-per pixel. The included `hushc.lock` contains saved model responses, so
-you can try it offline.
+- **Numeric programs** with integers, floating point, vector math and variable-length arrays.
+- **Data structures** with records, dynamic allocation, pointers and recursive functions.
+- **Parallel programs** with shared read-only data and binary file output.
 
-```sh
-cargo install --locked --path compiler --force
-hushc build compiler/examples/tidepool
-cd compiler/examples/tidepool/build
-./program --out preview.ppm '[1]'
-open preview.ppm
-```
-
-For the full 640 × 360 image at 96 samples per pixel, stay in that folder
-and run the following. Pick a new filename each time.
-
-```sh
-./program --out tidepool.ppm '[]'
-open tidepool.ppm
-```
-
-[Tidepool’s Markdown](examples/tidepool/Project.md) describes the camera,
-materials and light transport. Eight workers share one BVH. Paths can bounce
-12 times through glass, off rough metal and between diffuse surfaces.
-Direct sun sampling adds shadows. Glass refracts camera rays but blocks
-shadow rays, so the image omits sunlight focused through glass.
-
-To change the scene, edit the sphere table under **Data** and rebuild.
-To change the algorithm, open the project in Hush with a model connected
-and send `/hushc rebuild`, then `/hushc export fresh.ppm`.
+Native builds currently target Apple Silicon macOS. Install Rust 1.89+ and
+Xcode Command Line Tools, then run `cargo install --locked --path compiler --force`
+from the repository root. Only build trusted projects. Generated programs run locally.
 
 ## Discover an algorithm
 
-Create an empty folder with a single `Goal.md`. Describe the desired result
-under **Discover** and add checks under **Examples**. For instance,
+Create a folder containing only `Goal.md`. Give the model a result to achieve
+and examples to test. Add an overview before **Discover** for larger tasks
+that need recursive planning.
 
 ```md
 ## Discover
@@ -60,28 +41,48 @@ Return the squared Euclidean distance between the two integer points
 Select that folder in Hush and send `/hushc build`. Try another input with
 `/hushc run run [1,2,4,6]`. The expected result is `[25]`.
 
-The model proposes an algorithm before writing the function. Native checks
-can trigger a revised proposal. Inspect `.hush/hushc.lock` for the approaches,
-generated functions and repairs. Passing examples only establishes the cases
-you tested. Add `## Probes` for byte output, for example `[] at 0 gives 255`.
+For more control, start with `hushc init my-project` and edit `Project.md`
+section by section. You can also spread operations and invariants across
+[several Markdown files](examples/calculator).
 
-For larger tasks, put an overview before **Discover** to enable recursive
-planning. Describe one item in the first paragraph of **Discover**.
+| In Hush | What happens |
+| --- | --- |
+| `/hushc build` | Compile and check the project, reusing saved work. |
+| `/hushc rebuild` | Generate fresh definitions with the selected model. |
+| `/hushc emit` | Inspect assembly on other hosts without executing it. |
+| `/hushc export result.bin` | Write output to a new file under `build/`. |
 
-Use `/hushc emit` to inspect assembly on other hosts. This skips execution.
-Only build trusted projects. Generated programs run locally without an OS sandbox.
+Use `hushc inspect FOLDER` to see generated definitions. Passing examples
+only establishes the cases you tested.
+
+## Render Tidepool
+
+![Tidepool, glass and polished metal spheres on sunlit clay](examples/tidepool/preview.png)
+
+Tidepool traces sunlight, shadows, diffuse bounces, glass and rough metal
+with eight workers sharing a BVH. Its [Markdown](examples/tidepool/Project.md)
+and saved `hushc.lock` let you render offline. From the repository root,
+
+```sh
+hushc build compiler/examples/tidepool
+cd compiler/examples/tidepool/build
+./program --out preview.ppm '[1]'
+open preview.ppm
+```
+
+For the full 640 × 360 render at 96 samples per pixel, run
+`./program --out tidepool.ppm '[]'` in the same folder.
 
 ## Try a new integrator
 
-From the repo root, run the following with Node 22. Select the new folder
-in Hush, choose a model and send `/hushc rebuild`, then `/hushc export test.ppm`.
+From the repository root with Node 22, prepare a fresh experiment.
 
 ```sh
 node --input-type=module -e "import {prepare} from './tools/tests/hushc_live_transport.mjs'; await prepare('experiment')"
 ```
 
-Edit `Goal.md` to change the look. Hush sends that brief and `Interface.md`
-to the model. The local `library.json` supplies Tidepool’s geometry, camera,
-random samples, output and behavioral checks. The model supplies the entire
-radiance function. Up to five attempts are allowed. Inspect the render even
-after the checks pass. They test ray behavior, not physical accuracy.
+Edit the [visual brief](tests/fixtures/briefs/transport/Goal.md) in the new
+folder. Select it in Hush and send `/hushc rebuild`, then `/hushc export test.ppm`.
+The model gets the brief and scene API. It supplies the entire light transport
+function. Geometry, camera, sampling utilities and output stay fixed. Inspect
+`.hush/hushc.lock` for the proposals. The checks test ray behavior, not physical accuracy.

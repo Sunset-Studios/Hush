@@ -5,6 +5,7 @@ use crate::pointers::{Source, lex};
 use std::path::PathBuf;
 const SYSTEM: &str = include_str!("../../prompts/kernel_discover.md");
 const LIMIT: usize = 5;
+const STRATEGY: &str = "Design a complete numerical algorithm to satisfy every behavior in the brief using only the given API. Give concise pseudocode including the state carried between iterations, exact equations, edge cases and termination conditions. Aim for under 350 words. Do not write the final function yet.";
 const REVIEW: &str = "Independently design a different numerical algorithm from the specification. Audit the failed approach for missing behaviors and math errors. Give a concrete alternative for each behavior and numerical guard in under 200 words. No code.";
 
 #[derive(Serialize, Deserialize)]
@@ -68,7 +69,7 @@ impl Compiler {
             read_json(&root.join("library.json"))?.context("missing library.json")?;
         host.validate(&host.definitions)?;
         let query = format!("{}\n\n{}", brief.trim(), api.trim());
-        let fingerprint = hash((SYSTEM, REVIEW, &query, &host))?;
+        let fingerprint = hash((SYSTEM, STRATEGY, REVIEW, &query, &host))?;
         let lock = if self.bridge { &self.cache } else { root }.join("hushc.lock");
         let mut search = Search {
             fingerprint,
@@ -88,16 +89,34 @@ impl Compiler {
             if !replay {
                 ensure!(self.bridge, "use Hush to discover the missing function");
                 let mut prompt = query.clone();
+                if search.answers.is_empty() {
+                    self.event("Designing numerical algorithm");
+                    let plan = self.request(STRATEGY, query.clone().into())?;
+                    ensure!(
+                        !plan.is_empty() && plan.len() <= 8192,
+                        "invalid algorithm design"
+                    );
+                    prompt += &format!(
+                        "\nYour proposed algorithm:\n{plan}\nImplement all behaviors now. Inline all math with the listed builtins."
+                    );
+                    search.reviews.insert(0, plan);
+                }
                 if let (Some(answer), Some(error)) = (search.answers.last(), search.failures.last())
                 {
                     let n = search.answers.len();
-                    if search.failures[..n - 1].contains(error)
+                    if error.contains("missing complete function")
+                        || error.contains("truncated code block")
+                        || search.failures[..n - 1].contains(error)
                         || search.answers[..n - 1].contains(answer)
                     {
                         self.event("Reconsidering repeated kernel failure");
                         let review = self.request(
                             REVIEW,
-                            format!("{query}\nFailed attempt:\n{answer}\n{error}").into(),
+                            format!(
+                                "{query}\nFailed attempt:\n{}\n{error}",
+                                answer.chars().take(3800).collect::<String>()
+                            )
+                            .into(),
                         )?;
                         ensure!(
                             !review.is_empty() && review.len() <= 8192,

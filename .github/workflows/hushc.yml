@@ -14,6 +14,10 @@ permissions:
   contents: read
 jobs:
   native:
+    # Give the model trials the first two Mac slots. Run the regression suite
+    # even if a model rejects or fails the challenge.
+    needs: transport
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

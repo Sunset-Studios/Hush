@@ -25,13 +25,13 @@ fetch https://github.com/ggml-org/llama.cpp/releases/download/b9000/llama-b9000-
 fetch "https://registry.ollama.ai/v2/library/$repo/blobs/sha256:$digest" model.gguf "$digest"
 tar -xzf "$work/server.tar.gz" -C "$work" --strip-components 1
 "$work/llama-server" -m "$work/model.gguf" -a "$1" --port 18085 -c 12288 -np 1 -ngl 0 \
-  --temp 0 --seed 42 --reasoning off -t 3 --timeout 900 >"$work/server.log" 2>&1 &
+  --temp 0.55 --repeat-penalty 1.06 --seed 42 --reasoning off -t 3 --timeout 900 >"$work/server.log" 2>&1 &
 pid=$!
 for attempt in {1..120}; do
   kill -0 "$pid" || exit 1
   if curl -fs http://127.0.0.1:18085/health >/dev/null; then
     export HUSHC_BIN="$PWD/compiler/target/debug/hushc" HUSH_CONTEXT_TOKENS=12288
-    node tools/tests/hushc_live_transport.mjs "$2" "$1"
+    node tools/tests/hushc_live_transport.mjs "$2" "$1" --compare
     exit 0
   fi
   sleep 1
