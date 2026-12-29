@@ -683,6 +683,11 @@ impl Emitter {
             .with_context(|| format!("unknown function {name}"))?;
         let (params, result) = (f.params.clone(), f.result);
         for (i, (_, ty)) in params.iter().enumerate() {
+            ensure!(
+                self.peek() != ")",
+                "{name} declares {} parameters but caller supplies {i}. Match the required signature exactly",
+                params.len()
+            );
             if i > 0 {
                 self.need(",")?
             }
@@ -691,6 +696,11 @@ impl Emitter {
                 self.emit(&format!("str x{j}, [sp, #-16]!"));
             }
         }
+        ensure!(
+            self.peek() != ",",
+            "{name} declares {} parameters but caller supplies more. Match the required signature exactly",
+            params.len()
+        );
         self.need(")")?;
         for i in (0..params.iter().map(|p| p.1.words()).sum::<usize>()).rev() {
             self.pop(i)
@@ -1327,6 +1337,17 @@ mod tests {
                 .compile()
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn call_errors_identify_the_mismatched_signature() {
+        for args in ["1", "1,2,3"] {
+            let program = source(&format!(
+                "int f(int x,int y){{return x+y;}} int run(){{return f({args});}}"
+            ));
+            let error = program.compile().unwrap_err();
+            assert!(format!("{error:#}").contains("f declares 2 parameters"));
         }
     }
 

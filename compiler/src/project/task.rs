@@ -368,7 +368,12 @@ impl Compiler {
             }
             self.event(format!("Repairing {name}: {error:#}"));
             let old = build.bodies.remove(&name).unwrap();
-            build.repairs.push(format!("{name}: {error:#}"));
+            let mut diagnostic = format!("{name}: {error:#}");
+            if lex(&old).is_ok_and(|tokens| tokens.windows(3).any(|w| w == ["return", "byte", "("]))
+            {
+                diagnostic += " The byte function returns zero. Return the numeric result directly and write bytes separately only if requested.";
+            }
+            build.repairs.push(diagnostic);
             if discovery && build.algorithms.contains_key(&name) {
                 expand::retry(self, &brief, &mut build, &name)?;
                 continue;

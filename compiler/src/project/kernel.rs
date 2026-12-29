@@ -5,7 +5,7 @@ use crate::pointers::{Source, lex};
 use std::path::PathBuf;
 const SYSTEM: &str = include_str!("../../prompts/kernel_discover.md");
 const LIMIT: usize = 5;
-const STRATEGY: &str = "Design a complete numerical algorithm to satisfy every behavior in the brief using only the given API. Give concise pseudocode including the state carried between iterations, exact equations, edge cases and termination conditions. Aim for under 350 words. Do not write the final function yet.";
+const STRATEGY: &str = "Design a complete numerical algorithm to satisfy every behavior in the brief using only the given API. Use an iterative approach with local state. Keep the exact signature, with no additional parameters or helper functions. Describe the equations inline, including initialization, contributions to the returned result, edge cases and termination. Account for every property in the brief. Under 300 words, no code.";
 const REVIEW: &str = "Independently design a different numerical algorithm from the specification. Audit the failed approach for missing behaviors and math errors. Give a concrete alternative for each behavior and numerical guard in under 200 words. No code.";
 
 #[derive(Serialize, Deserialize)]
@@ -97,7 +97,7 @@ impl Compiler {
                         "invalid algorithm design"
                     );
                     prompt += &format!(
-                        "\nYour proposed algorithm:\n{plan}\nImplement all behaviors now. Inline all math with the listed builtins."
+                        "\nYour proposed algorithm:\n{plan}\nImplement all behaviors now. Keep the original signature from the interface. Use a bounded loop and local state. Inline all math with the listed builtins."
                     );
                     search.reviews.insert(0, plan);
                 }

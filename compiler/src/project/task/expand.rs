@@ -138,7 +138,7 @@ impl Search<'_> {
             );
         }
         if children.is_empty() {
-            prompt += "\nUse byte(value) once per output byte. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No arrays or extra functions.";
+            prompt += "\nOnly use byte(value) as a standalone statement when the goal explicitly requests byte output. It writes one byte and returns zero. Return numeric results directly. Never assign to data or input. Use if for absolute values. Return the number of items processed if counting items. No arrays or extra functions.";
         }
         if self.discover && children.is_empty() {
             self.compiler
@@ -161,6 +161,9 @@ impl Search<'_> {
                 "invalid algorithm proposal"
             );
             prompt += &format!("\nUse this algorithm: {idea}");
+            if let Some(error) = build.repairs.last() {
+                prompt += &format!("\nCorrect the previous implementation failure: {error}");
+            }
             build.algorithms.entry(name.clone()).or_default().push(idea);
         }
         let mut query = prompt.clone();
