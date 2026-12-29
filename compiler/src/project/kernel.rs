@@ -159,7 +159,7 @@ impl Compiler {
             "use a fixed arity of 1 to 8 numeric inputs"
         );
         let params = (0..n)
-            .map(|i| format!("float x{i}"))
+            .map(|i| format!("float arg{i}"))
             .collect::<Vec<_>>()
             .join(", ");
         let args = (0..n)
@@ -167,7 +167,7 @@ impl Compiler {
             .collect::<Vec<_>>()
             .join(",");
         let api = format!(
-            "Implement float solve({params}) returning one numeric value. Use at least one independently testable helper. No external API."
+            "Implement float solve({params}) returning one numeric value. Arguments follow the input order exactly. Use at least one independently testable helper. No external API."
         );
         let host = Source {
             definitions: Documents::from([(
@@ -179,7 +179,8 @@ impl Compiler {
             workers: 1,
             shared: None,
         };
-        self.discover_tree(root, brief, &api, host, true)
+        let goal = format!("{brief}\n\nExamples in argument order:\n{examples}");
+        self.discover_tree(root, &goal, &api, host, true)
     }
 
     fn discover_tree(
@@ -192,7 +193,7 @@ impl Compiler {
     ) -> Result<PathBuf> {
         host.validate(&host.definitions)?;
         let query = format!("{}\n\n{}", brief.trim(), api.trim());
-        let fingerprint = hash((SYSTEM, helpers::PLAN, REVIEW, &query, &host))?;
+        let fingerprint = hash(("compose-v2", SYSTEM, helpers::PLAN, REVIEW, &query, &host))?;
         let local = self.cache.join("hushc.lock");
         let lock = if self.bridge || local.exists() {
             local
@@ -275,16 +276,18 @@ impl Compiler {
                 search.answers.push(answer);
             }
             let result = (|| {
-                let code = extract(search.answers.last().context("missing kernel answer")?)?;
-                let tokens = checked_tokens(code)?;
+                let code = helpers::composition(
+                    &search.plan.helpers,
+                    search.answers.last().context("missing kernel answer")?,
+                )?;
+                let tokens = checked_tokens(&code)?;
                 if let Some((signature, _)) = api
                     .strip_prefix("Implement ")
                     .and_then(|s| s.split_once(") returning"))
                 {
                     let expected = lex(&format!("{signature})"))?;
                     ensure!(
-                        tokens.starts_with(&expected)
-                            && tokens.get(expected.len()).is_some_and(|s| s == "{"),
+                        helpers::matches_signature(&tokens, &expected),
                         "expected {signature})"
                     );
                 }
@@ -301,10 +304,7 @@ impl Compiler {
                         .insert(format!("@helper_{name}"), body.clone());
                 }
                 ensure!(
-                    source
-                        .definitions
-                        .insert("@kernel".into(), code.into())
-                        .is_none(),
+                    source.definitions.insert("@kernel".into(), code).is_none(),
                     "reserved library key"
                 );
                 self.publish(root, program, Some(serde_json::to_vec_pretty(&search)?), "")

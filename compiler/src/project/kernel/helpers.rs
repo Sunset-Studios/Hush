@@ -267,6 +267,63 @@ pub(super) fn interfaces(nodes: &[Helper]) -> String {
         .collect()
 }
 
+// Formal parameter names are local. Only the ordered types, function name
+// and result type participate in the calling convention.
+pub(super) fn matches_signature(definition: &[String], signature: &[String]) -> bool {
+    definition.get(signature.len()).is_some_and(|s| s == "{")
+        && signature.iter().enumerate().all(|(i, expected)| {
+            &definition[i] == expected
+                || (i >= 4
+                    && signature
+                        .get(i + 1)
+                        .is_some_and(|s| matches!(s.as_str(), "," | ")"))
+                    && id(expected)
+                    && id(&definition[i]))
+        })
+}
+
+// Some models repeat dependencies along with the requested definition.
+// Drop only exact previously checked signatures, never replacing their bodies.
+pub(super) fn composition(nodes: &[Helper], answer: &str) -> Result<String> {
+    let code = extract(answer)?;
+    if nodes.is_empty() {
+        return Ok(code.into());
+    }
+    let signatures = nodes
+        .iter()
+        .map(|h| lex(&h.signature))
+        .collect::<Result<Vec<_>>>()?;
+    let tokens = lex(code)?;
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut selected = None;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "{" => depth += 1,
+            "}" => {
+                depth = depth.checked_sub(1).context("unexpected closing brace")?;
+                if depth == 0 {
+                    let definition = &tokens[start..=i];
+                    let known = signatures.iter().any(|s| matches_signature(definition, s));
+                    if !known {
+                        ensure!(selected.is_none(), "return one function only");
+                        selected = Some(definition);
+                    }
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    ensure!(start == tokens.len(), "missing complete function");
+    let body = selected.context("missing requested function")?;
+    Ok(if body.len() == tokens.len() {
+        code.into()
+    } else {
+        body.join(" ")
+    })
+}
+
 pub(super) fn require_calls(nodes: &[Helper], tokens: &[String]) -> Result<()> {
     for node in nodes {
         let name = node.parse()?.name;
@@ -359,11 +416,11 @@ impl Builder<'_> {
         children: &Documents,
         answer: &str,
     ) -> Result<String> {
-        let code = extract(answer)?;
-        let tokens = checked_tokens(code)?;
+        let code = composition(&h.helpers, answer)?;
+        let tokens = checked_tokens(&code)?;
         let signature = lex(&h.signature)?;
         ensure!(
-            tokens.starts_with(&signature) && tokens.get(signature.len()).is_some_and(|s| s == "{"),
+            matches_signature(&tokens, &signature),
             "expected {}",
             h.signature
         );
@@ -403,13 +460,26 @@ impl Builder<'_> {
             self.compiler
                 .event(format!("Emitted helper {} without execution", sig.name));
         }
-        Ok(code.to_owned())
+        Ok(code)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parameter_names_are_local_but_argument_types_must_match() {
+        let signature = lex("float f(int a, float b)").unwrap();
+        for (code, valid) in [
+            ("float f(int x,float y){}", true),
+            ("float f(float x,int y){}", false),
+            ("float f(int x){}", false),
+            ("int f(int a,float b){}", false),
+            ("float g(int a,float b){}", false),
+        ] {
+            assert_eq!(matches_signature(&lex(code).unwrap(), &signature), valid);
+        }
+    }
     #[test]
     fn scalar_examples_still_enforce_result_width() {
         let mut helper: Helper = serde_json::from_str(

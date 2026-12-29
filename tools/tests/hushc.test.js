@@ -832,7 +832,7 @@ test("recursive decomposition tests descendants first, repairs locally and repla
     "vec3 delta(float a,float b){return vec3(a-b,0,0);}",
     "int near(float a,float b){return abs(a-b)<=3;}",
     "int near(float a,float b){vec3 v=delta(a,b);return abs(v.x)<=3;}",
-    "float solve(float x0,float x1){return near(x0,x1);}",
+    "int near(float a,float b){return 0;} float solve(float arg0,float arg1){return near(arg0,arg1);}",
   ];
   const prompts = [];
   gateway.request = async (_, body) => {
