@@ -35,6 +35,37 @@ fn extract(answer: &str) -> Result<&str> {
     Ok(text)
 }
 
+// Report all missing calls at once so repair attempts can fix them together.
+fn unlisted_calls(tokens: &[String], api: &str) -> String {
+    use std::collections::BTreeSet;
+    let mut known: BTreeSet<_> = api
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .collect();
+    known.extend([
+        "if",
+        "for",
+        "while",
+        "return",
+        "vec3",
+        "dot",
+        "normalize",
+        "min",
+        "max",
+        "sqrt",
+        "abs",
+        "pow",
+    ]);
+    tokens
+        .windows(2)
+        .filter(|w| w[1] == "(" && w[0].starts_with(|c: char| c.is_ascii_alphabetic()))
+        .map(|w| w[0].as_str())
+        .filter(|name| !known.contains(name))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn diagnostic(answer: &str, error: String) -> String {
     let Some((_, tail)) = error.split_once("at kernel token ") else {
         return error;
@@ -144,8 +175,8 @@ impl Compiler {
             let result = (|| {
                 let code = extract(search.answers.last().context("missing kernel answer")?)?;
                 let tokens = lex(code)?;
-                ensure!(
-                    !tokens.iter().any(|t| matches!(
+                if let Some(token) = tokens.iter().find(|t| {
+                    matches!(
                         t.as_str(),
                         "input"
                             | "data"
@@ -157,9 +188,12 @@ impl Compiler {
                             | "alloc"
                             | "->"
                             | "run"
-                    )),
-                    "use only the public API, no global access or pointer dereferences"
-                );
+                    )
+                }) {
+                    anyhow::bail!(
+                        "unsupported token {token}. Use only the public API, no methods, global access or pointer dereferences"
+                    );
+                }
                 let mut depth = 0usize;
                 for (i, t) in tokens.iter().enumerate() {
                     match t.as_str() {
@@ -200,7 +234,16 @@ impl Compiler {
                         && search.answers.len() < LIMIT
                         && e.downcast_ref::<std::io::Error>().is_none() =>
                 {
-                    let error = diagnostic(search.answers.last().unwrap(), format!("{e:#}"));
+                    let answer = search.answers.last().unwrap();
+                    let mut error = diagnostic(answer, format!("{e:#}"));
+                    if let Ok(tokens) = extract(answer).and_then(lex) {
+                        let calls = unlisted_calls(&tokens, api);
+                        if !calls.is_empty() {
+                            error += &format!(
+                                ". Expand these unlisted calls inline with arithmetic: {calls}"
+                            );
+                        }
+                    }
                     self.event(format!("Rejected kernel: {error}"));
                     search.failures.push(error);
                 }
@@ -213,6 +256,15 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reports_unlisted_calls_once() {
+        let tokens = lex("float f(float x){return max(g(x),mix(h(x),g(x)));}").unwrap();
+        assert_eq!(
+            unlisted_calls(&tokens, "float f(float x) calls float h(float x)"),
+            "g, mix"
+        );
+    }
+
     #[test]
     fn failed_numeric_site_shows_only_the_failed_statement() {
         let body = "int test(){float x=1; float y=sqrt(-x); return 0;}";

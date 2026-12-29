@@ -542,15 +542,24 @@ impl Emitter {
                     self.need("*")?
                 }
             }
-        } else if self
-            .tokens
-            .get(self.pos + 1)
-            .is_some_and(|s| matches!(s.as_str(), "++" | "--" | "+=" | "-=" | "*=" | "/="))
+        } else if matches!(self.peek(), "++" | "--")
+            || self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|s| matches!(s.as_str(), "++" | "--" | "+=" | "-=" | "*=" | "/="))
         {
-            let name = self.id()?;
+            // In a standalone statement or loop step the update value is discarded.
+            let (name, op) = if matches!(self.peek(), "++" | "--") {
+                let op = self.peek().to_owned();
+                self.pos += 1;
+                (self.id()?, op)
+            } else {
+                let name = self.id()?;
+                let op = self.peek().to_owned();
+                self.pos += 1;
+                (name, op)
+            };
             let (slot, ty) = self.local(&name)?;
-            let op = self.peek().to_owned();
-            self.pos += 1;
             self.transfer(false, 0, slot, ty);
             self.push_value(ty);
             let rhs = if op.ends_with('=') {
@@ -593,7 +602,13 @@ impl Emitter {
         } else {
             ensure!(
                 actual == expected || (matches!(expected, Ptr(_)) && actual == Null),
-                "expected {expected:?}, got {actual:?}"
+                "expected {expected:?}, got {actual:?}{}",
+                if self.kernel.contains(&self.pos) {
+                    let start = self.kernel.start.max(self.pos.saturating_sub(12));
+                    format!(" near {}", self.tokens[start..self.pos].join(" "))
+                } else {
+                    String::new()
+                }
             );
         }
         Ok(())
@@ -1338,6 +1353,17 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn prefix_steps_match_postfix_steps() {
+        let code = "int run(){int x=4; for(int i=0;i<3;++i){--x;} return x;}";
+        let postfix = code.replace("++i", "i++").replace("--x", "x--");
+        assert_eq!(
+            source(code).compile().unwrap().0,
+            source(&postfix).compile().unwrap().0
+        );
+        assert!(source("int run(){int x=0; return ++x;}").compile().is_err());
     }
 
     #[test]
