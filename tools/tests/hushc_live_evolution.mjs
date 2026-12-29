@@ -255,7 +255,7 @@ async function switchback() {
   ]);
   routes(1);
   const third = brief(
-    "If input[0] equals two return the sum of climb and drop, both called with no arguments. " +
+    "If the first input equals two return the sum of climb and drop, both called with no arguments. " +
       second,
     "[2,4,9,2,10] gives [20].",
     descent
@@ -263,21 +263,42 @@ async function switchback() {
   await build("distance", third, ["Entry"]);
   routes(2);
   const before = [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))];
-  revision = "regression";
-  const start = turns.length;
-  writeFileSync(
-    file("Project.md"),
-    brief("Always return the constant integer twenty.", "[2,4,9,2,10] gives [20].", descent)
+  // One revision agrees with the newest example but breaks earlier modes.
+  // The other agrees with every example, including its new negative example,
+  // so only the retained, model-translated lower bound should reject it.
+  async function reject(name, spec, diagnostic) {
+    revision = name;
+    const start = turns.length;
+    writeFileSync(file("Project.md"), spec);
+    writeFileSync(path.join(out, name + "-Project.md"), spec);
+    await assert.rejects(command("/hushc build"), (error) => {
+      console.log("REJECTED", name, error.message.slice(-300));
+      return diagnostic.test(error.message);
+    });
+    assert.equal(turns.length, start + 1);
+    assert.deepEqual(
+      [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))],
+      before
+    );
+    await command("/hushc verify run");
+    routes(2);
+    console.log("ROLLBACK confirmed", name);
+  }
+  await reject(
+    "regression",
+    brief("Always return the constant integer twenty.", "[2,4,9,2,10] gives [20].", descent),
+    /expected (?:13|7), got 20|mismatch for \[(?:0|1),4,9,2,10\]/
   );
-  await assert.rejects(command("/hushc build"), /verification failed/);
-  assert.equal(turns.length, start + 1);
-  assert.deepEqual(
-    [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))],
-    before
+  await reject(
+    "negative",
+    third
+      .replace(
+        "If the first input equals two",
+        "If the first input equals three return negative one. If the first input equals two"
+      )
+      .replace("[2,4,9,2,10] gives [20].", "[3,5,8] gives [-1]."),
+    /violates .*bounds.*\[3,5,8\]/
   );
-  await command("/hushc verify run");
-  routes(2);
-  console.log("ROLLBACK confirmed");
 }
 if (tide) await tidepool();
 else await switchback();

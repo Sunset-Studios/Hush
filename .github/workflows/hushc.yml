@@ -200,11 +200,11 @@ jobs:
           if-no-files-found: warn
 
   evolution:
-    if: github.ref_name == 'experimental/hushc-phase2' && contains(github.event.head_commit.message, '[live-phase2]')
+    if: github.ref_name == 'experimental/hushc-phase2' && (contains(github.event.head_commit.message, '[live-phase2]') || contains(github.event.head_commit.message, '[live-switchback]') || contains(github.event.head_commit.message, '[live-tidepool]'))
     strategy:
       fail-fast: false
       matrix:
-        project: [tidepool, switchback]
+        project: ${{ fromJSON(contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
     runs-on: macos-26
     timeout-minutes: 75
     env:
