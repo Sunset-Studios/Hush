@@ -129,7 +129,8 @@ fn invoke(input: &[i64], worker: usize, root: usize, arena: &mut [i64]) -> Resul
     const LAYOUTS: &[(&str, &[(&str, u8)])] = &/* layout */;
     const FUNCTIONS: &[&str] = &/* functions */;
     let width = WIDTH;
-    let mut counters = vec![0usize; 33 + 16384];
+    const TAGS: usize = 1 + FUNCTIONS.len();
+    let mut counters = vec![0usize; TAGS + 16384];
     let range = arena.as_mut_ptr_range();
     let result = check(unsafe {
         hush_run(
@@ -154,7 +155,7 @@ fn invoke(input: &[i64], worker: usize, root: usize, arena: &mut [i64]) -> Resul
         // Keep trace IDs local to the shared arena or first private arena.
         let records = if preparing || (!SHARED && worker == 0) { counters[0] } else { 0 };
         for (index, row) in arena.chunks_exact(width).take(records).enumerate() {
-            let (name, fields) = LAYOUTS[counters[33 + index]];
+            let (name, fields) = LAYOUTS[counters[TAGS + index]];
             let mut values = Vec::new();
             for (&word, &(field, kind)) in row.iter().zip(fields) {
                 let value = match kind {

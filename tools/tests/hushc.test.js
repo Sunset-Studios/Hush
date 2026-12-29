@@ -790,3 +790,71 @@ test("compiler collects streamed text and usage across split UTF-8 chunks", asyn
   assert.equal(result.choices[0].message.content, "αβ");
   assert.equal(result.usage.prompt_tokens, 12);
 });
+
+test("recursive decomposition tests descendants first, repairs locally and replays without a model", async (t) => {
+  const { project, gateway, run, input, events } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(
+    path.join(project, "Goal.md"),
+    "## Decompose\nReturn one when the two values differ by at most three.\n\n## Examples\n[1,4] gives [1]\n[7,3] gives [0]\n"
+  );
+  const native = process.platform === "darwin" && process.arch === "arm64";
+  if (native) input.messages[0].content = "/hushc build";
+  const leaf = {
+    signature: "vec3 delta(float a, float b)",
+    purpose: "signed difference in the first component",
+    tests: [
+      [
+        [4, 1],
+        [3, 0, 0],
+      ],
+      [
+        [1, 2],
+        [-1, 0, 0],
+      ],
+    ],
+  };
+  const parent = {
+    signature: "int near(float a, float b)",
+    purpose: "distance at most three",
+    tests: [
+      [[0, 3], [1]],
+      [[0, 4], [0]],
+    ],
+    helpers: [leaf],
+  };
+  const plan = { strategy: "classify the distance", helpers: [parent] };
+  const answers = [
+    JSON.stringify({ ...plan, helpers: [parent, parent] }),
+    JSON.stringify(plan),
+    "vec3 delta(float a,float b){return vec3(input[0]);}",
+    ...(native ? ["vec3 delta(float a,float b){return vec3(a-b,0,1);}"] : []),
+    "vec3 delta(float a,float b){return vec3(a-b,0,0);}",
+    "int near(float a,float b){return abs(a-b)<=3;}",
+    "int near(float a,float b){vec3 v=delta(a,b);return abs(v.x)<=3;}",
+    "float solve(float x0,float x1){return near(x0,x1);}",
+  ];
+  const prompts = [];
+  gateway.request = async (_, body) => {
+    prompts.push(body.messages[1].content);
+    assert.ok(answers.length, "unexpected generation or cache miss");
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.equal(answers.length, 0);
+  assert.match(prompts[1], /duplicate or reserved/);
+  assert.match(prompts[3], /unsupported token input/);
+  if (native) assert.match(prompts[4], /expected 0, got 1/);
+  assert.match(prompts.at(-2), /missing call to delta/);
+  assert.match(prompts.at(-1), /int near/);
+  assert.doesNotMatch(prompts.at(-1), /delta/);
+  const directory = path.join(project, ".hush");
+  const lock = JSON.parse(await readFile(path.join(directory, "hushc.lock")));
+  assert.deepEqual(Object.keys(lock.bodies), ["delta", "near"]);
+  assert.equal(lock.trace.length, prompts.length - 1);
+  const assembly = await readFile(path.join(directory, "run.s"), "utf8");
+  assert.match(assembly, /bl Lfn_delta/);
+  assert.match(assembly, /bl Lfn_near/);
+  await run();
+  if (native) assert.equal(events.filter((e) => e.label?.startsWith("Verified helper")).length, 4);
+});

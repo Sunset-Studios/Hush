@@ -52,8 +52,35 @@ section by section. You can also spread operations and invariants across
 | `/hushc emit` | Inspect assembly on other hosts without executing it. |
 | `/hushc export result.bin` | Write output to a new file under `build/`. |
 
-Use `hushc inspect FOLDER` to see generated definitions. Passing examples
-only establishes the cases you tested.
+Use `hushc test FOLDER` to build and check a saved project. Inspect the last
+build with `hushc inspect FOLDER` or `hushc inspect FOLDER --assembly`.
+
+## Test an algorithm in pieces
+
+For a numeric result from 1–8 numbers, start a new `Goal.md` like this.
+
+```md
+## Decompose
+
+Return the area of a rectangle given two opposite corners (x0, y0) and
+(x1, y1). The answer must be nonnegative regardless of corner order.
+
+## Examples
+
+[0,0,3,4] gives [12]
+[1,3,1,5] gives [0]
+[3,4,-1,7] gives [12]
+```
+
+Send `/hushc build`. The model invents helper functions and their examples.
+On Apple Silicon, hushc compiles and runs each helper before composing its
+parent. A failing helper gets up to two repairs. Your examples check the
+final program independently. Try `/hushc run run [-2.5,1,1.5,1.5]` for `[2]`.
+
+The planner can nest up to eight pure helpers across three levels. Helpers
+use integers, floating point or three-component vectors. The standalone
+entry point uses floating point. Model-written examples can share mistakes
+with the implementation, so include edge cases in your own checks.
 
 ## Render Tidepool
 
@@ -83,6 +110,6 @@ node --input-type=module -e "import {prepare} from './tools/tests/hushc_live_tra
 
 Edit the [visual brief](tests/fixtures/briefs/transport/Goal.md) in the new
 folder. Select it in Hush and send `/hushc rebuild`, then `/hushc export test.ppm`.
-The model gets the brief and scene API. It supplies the entire light transport
-function. Geometry, camera, sampling utilities and output stay fixed. Inspect
+The model gets the brief and scene API. It supplies the light transport
+function and can invent tested helpers. Geometry, camera, sampling utilities and output stay fixed. Inspect
 `.hush/hushc.lock` for the proposals. The checks test ray behavior, not physical accuracy.

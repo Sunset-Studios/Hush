@@ -150,8 +150,24 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { Gateway } from "../../desktop/gateway.js";
 
-export async function benchmark(gateway, model, project, native = true) {
-  await prepare(project);
+export async function benchmark(gateway, model, project, native = true, standalone = false) {
+  if (standalone) {
+    await mkdir(project);
+    // The model chooses its own helper contracts. Extra inputs stay out of the brief.
+    await writeFile(
+      path.join(project, "Goal.md"),
+      `## Decompose
+Return the area of a rectangle given two opposite corners (x0, y0) and (x1, y1).
+The answer must be nonnegative regardless of corner order.
+
+## Examples
+
+[0,0,3,4] gives [12]
+[1,3,1,5] gives [0]
+[3,4,-1,7] gives [12]
+`
+    );
+  } else await prepare(project);
   const request = gateway.request.bind(gateway);
   const transcript = [];
   gateway.request = async (url, body, ...args) => {
@@ -181,10 +197,18 @@ export async function benchmark(gateway, model, project, native = true) {
     const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
     assert.ok(transcript.length > 0);
     assert.deepEqual(
-      lock.answers.flatMap((answer, i) =>
-        lock.reviews?.[i] ? [lock.reviews[i], answer] : [answer]
-      ),
-      transcript.map((t) => t.answer.trim())
+      [
+        ...lock.trace,
+        ...lock.answers.flatMap((answer, i) =>
+          lock.reviews?.[i] ? [lock.reviews[i], answer] : [answer]
+        ),
+      ],
+      transcript.map((t) =>
+        t.answer
+          .trim()
+          .replace(/^```json\n([\s\S]*)```$/, "$1")
+          .trim()
+      )
     );
     assert.equal((await invoke("/hushc emit")).turn_usage.requests, 0);
     if (!native) return;
@@ -193,6 +217,23 @@ export async function benchmark(gateway, model, project, native = true) {
       execFileSync("file", [binary], { encoding: "utf8" }),
       /Mach-O 64-bit executable arm64/
     );
+    if (standalone) {
+      assert.ok(lock.plan.helpers.length > 0);
+      for (const [input, expected] of [
+        [[-1, -2, 3, 6], 32],
+        [[3, 6, -1, -2], 32],
+        [[-2.5, 1, 1.5, 1.5], 2],
+        [[2, 4, 9, 4], 0],
+      ]) {
+        const result = execFileSync(binary, ["run", JSON.stringify(input)], {
+          encoding: "utf8",
+          timeout: 5000,
+        });
+        assert.deepEqual(JSON.parse(result), [expected]);
+      }
+      console.log("Verified standalone decomposition", model, Object.keys(lock.bodies));
+      return;
+    }
     const image = path.join(project, "build/transport.ppm");
     const run = execFileSync(binary, ["--out", image, "[]"], {
       env: { HUSHC_TRACE: "1" },
@@ -224,7 +265,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const native = !process.argv.includes("--emit");
     const root = path.resolve(directory);
-    if (process.argv.includes("--compare")) {
+    if (process.argv.includes("--decompose")) {
+      await benchmark(gateway, model, root, native, true);
+    } else if (process.argv.includes("--compare")) {
       await mkdir(root);
       // Exercise the guide independently. One task failing must not skip the other.
       const failures = [];

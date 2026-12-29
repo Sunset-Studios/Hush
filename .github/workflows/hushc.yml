@@ -133,6 +133,10 @@ jobs:
       fail-fast: false
       matrix:
         model: [qwen3.5-9b, qwen2.5-coder-7b]
+        mode: [compare]
+        include:
+          - model: qwen2.5-coder-7b
+            mode: decompose
     steps:
       - uses: actions/checkout@v4
         with:
@@ -146,11 +150,14 @@ jobs:
           node-version: 22
       - run: test "$(uname -m)" = arm64
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
-      - run: bash tools/tests/hushc_live_transport.sh "${{ matrix.model }}" "$RUNNER_TEMP/discovery"
+      - name: Check recursive helper repair and replay on Apple Silicon
+        if: matrix.mode == 'decompose'
+        run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test --test-name-pattern="recursive decomposition" tools/tests/hushc.test.js
+      - run: bash tools/tests/hushc_live_transport.sh "${{ matrix.model }}" "$RUNNER_TEMP/discovery" "--${{ matrix.mode }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transport-${{ matrix.model }}
+          name: transport-${{ matrix.model }}-${{ matrix.mode }}
           path: ${{ runner.temp }}/discovery
           include-hidden-files: true
           if-no-files-found: warn

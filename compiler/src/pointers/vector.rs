@@ -1,5 +1,5 @@
 //! A vector value occupies three consecutive integer registers holding f64 bits.
-//! No arena allocations or aliases. Local lanes use parallel 32-word stack areas.
+//! No arena allocations or aliases. Local lanes occupy consecutive stack words.
 use super::*;
 
 impl Ty {
@@ -11,13 +11,16 @@ impl Ty {
 impl Emitter {
     pub(super) fn transfer(&mut self, store: bool, reg: usize, slot: usize, ty: Ty) {
         let op = if store { "stur" } else { "ldur" };
-        self.emit(&format!("{op} x{reg}, [x29, #-{slot}]"));
-        for i in 1..ty.words() {
-            self.emit(&format!(
-                "sub x15, x29, #{}\n    {op} x{}, [x15, #-{slot}]",
-                i * 256,
-                reg + i
-            ));
+        for lane in 0..ty.words() {
+            let offset = slot + lane * 8;
+            let register = reg + lane;
+            if offset <= 256 {
+                self.emit(&format!("{op} x{register}, [x29, #-{offset}]"));
+            } else {
+                self.emit(&format!(
+                    "sub x15, x29, #{offset}\n    {op} x{register}, [x15]"
+                ));
+            }
         }
     }
 

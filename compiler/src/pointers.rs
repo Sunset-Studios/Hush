@@ -110,7 +110,8 @@ struct Emitter {
     writes: bool,
     shared: Option<String>,
     functions: BTreeMap<String, Function>,
-    locals: Vec<(String, Ty)>,
+    locals: Vec<(String, Ty, usize)>,
+    frame_bytes: usize,
     code: String,
     label: usize,
     nesting: usize,
@@ -277,7 +278,7 @@ impl Emitter {
                         | "length"
                         | "NULL"
                 ) && !self.functions.contains_key(&name)
-                    && self.functions.len() < 32,
+                    && self.functions.len() < 64,
                 "duplicate, reserved or excess function {name}"
             );
             self.need("(")?;
@@ -374,19 +375,26 @@ impl Emitter {
     }
     fn declare(&mut self, name: String, ty: Ty) -> Result<usize> {
         ensure!(
-            self.locals.len() < 32 && !self.locals.iter().any(|(n, _)| n == &name),
-            "duplicate or excess local {name}"
+            self.locals.iter().all(|(n, _, _)| n != &name),
+            "duplicate local {name}"
         );
-        self.locals.push((name, ty));
-        Ok(self.locals.len() * 8)
+        // Allocate consecutive words and reuse storage after leaving a scope.
+        let slot = self
+            .locals
+            .last()
+            .map_or(8, |(_, kind, base)| base + 8 * kind.words());
+        let end = slot + 8 * (ty.words() - 1);
+        ensure!(end <= 4080, "stack frame exceeds 4080 bytes");
+        self.frame_bytes = self.frame_bytes.max(end);
+        self.locals.push((name, ty, slot));
+        Ok(slot)
     }
     fn local(&self, name: &str) -> Result<(usize, Ty)> {
-        let i = self
-            .locals
+        self.locals
             .iter()
-            .position(|(n, _)| n == name)
-            .with_context(|| format!("unknown variable {name}"))?;
-        Ok(((i + 1) * 8, self.locals[i].1))
+            .find(|(n, _, _)| n == name)
+            .map(|(_, ty, slot)| (*slot, *ty))
+            .with_context(|| format!("unknown variable {name}"))
     }
     fn field(&mut self, idx: usize) -> Result<(usize, Ty)> {
         let name = self.id()?;
@@ -415,12 +423,9 @@ impl Emitter {
         self.emit(&format!(
             "ldr x9, [x26, #{counter}]\n    add x9, x9, #1\n    str x9, [x26, #{counter}]"
         ));
-        self.emit("stp x29, x30, [sp, #-16]!\n    mov x29, sp\n    sub sp, sp, #256");
-        if params.iter().any(|p| p.1 == Vec3)
-            || self.tokens[self.pos..end].iter().any(|t| t == "vec3")
-        {
-            self.emit("sub sp, sp, #512");
-        }
+        self.emit("stp x29, x30, [sp, #-16]!\n    mov x29, sp");
+        self.frame_bytes = 0;
+        let prologue = self.code.len();
         let mut i = 0;
         for (arg, ty) in params {
             let slot = self.declare(arg, ty)?;
@@ -429,6 +434,15 @@ impl Emitter {
         }
         self.statement(result)?;
         ensure!(self.pos == end, "invalid body");
+        if self.frame_bytes > 0 {
+            self.code.insert_str(
+                prologue,
+                &format!(
+                    "    sub sp, sp, #{}\n",
+                    self.frame_bytes.next_multiple_of(16)
+                ),
+            );
+        }
         self.emit("b Lmissing");
         Ok(())
     }
@@ -640,7 +654,8 @@ impl Emitter {
             self.need(")")?;
             self.emit("cmp x21, x22\n    b.hs Lfull\n    mov x0, x21");
             self.emit(&format!("add x21, x21, #{}", self.stride() * 8));
-            self.emit(&format!("ldr x9, [x26]\n    add x10, x26, #264\n    mov x11, #{id}\n    str x11, [x10, x9, lsl #3]\n    add x9, x9, #1\n    str x9, [x26]"));
+            let offset = (1 + self.functions.len()) * 8;
+            self.emit(&format!("ldr x9, [x26]\n    add x10, x26, #{offset}\n    mov x11, #{id}\n    str x11, [x10, x9, lsl #3]\n    add x9, x9, #1\n    str x9, [x26]"));
             return Ok(Ptr(id));
         }
         if name == "abs" {
@@ -1353,6 +1368,25 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn mixed_locals_cross_the_short_offset_boundary() {
+        let declarations = (0..40)
+            .map(|i| format!("int x{i}={i};"))
+            .collect::<String>();
+        let (asm, _) = source(&format!(
+            "float run(){{{declarations} vec3 v=vec3(1,2,3);return x39+v.z;}}"
+        ))
+        .compile()
+        .unwrap();
+        assert!(asm.contains("sub sp, sp, #352"));
+        assert!(asm.contains("sub x15, x29, #344"));
+        assert!(
+            source("int run(){int a=0;int a=1;return a;}")
+                .compile()
+                .is_err()
+        );
     }
 
     #[test]

@@ -201,3 +201,20 @@ fn locked_scene_rebuilds_from_data_and_rejects_stale_code() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no matching hushc.lock"));
 }
+
+#[test]
+fn inspect_assembly_uses_only_the_current_manifest() {
+    let dir = calculator();
+    assert!(invoke(dir.path(), "emit").status.success());
+    fs::write(dir.path().join(".hush/stale.s"), "stale file").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .arg("inspect")
+        .arg(dir.path())
+        .arg("--assembly")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains(".globl"));
+    assert!(!text.contains("stale file"));
+}

@@ -1,16 +1,19 @@
-//! Discover one numerical function against an existing program's public API.
+//! Discover a numerical algorithm against an existing program's public API.
 //! Only the brief and interface are model-visible. The host stays local.
+mod helpers;
 use super::*;
 use crate::pointers::{Source, lex};
 use std::path::PathBuf;
 const SYSTEM: &str = include_str!("../../prompts/kernel_discover.md");
 const LIMIT: usize = 5;
-const STRATEGY: &str = "Design a complete numerical algorithm to satisfy every behavior in the brief using only the given API. Use an iterative approach with local state. Keep the exact signature, with no additional parameters or helper functions. Describe the equations inline, including initialization, contributions to the returned result, edge cases and termination. Account for every property in the brief. Under 300 words, no code.";
 const REVIEW: &str = "Independently design a different numerical algorithm from the specification. Audit the failed approach for missing behaviors and math errors. Give a concrete alternative for each behavior and numerical guard in under 200 words. No code.";
 
 #[derive(Serialize, Deserialize)]
 struct Search {
     fingerprint: String,
+    plan: helpers::Plan,
+    bodies: Documents,
+    trace: Vec<String>,
     answers: Vec<String>,
     failures: Vec<String>,
     #[serde(default)]
@@ -94,16 +97,108 @@ fn diagnostic(answer: &str, error: String) -> String {
     )
 }
 
+fn checked_tokens(code: &str) -> Result<Vec<String>> {
+    let tokens = lex(code)?;
+    if let Some(token) = tokens.iter().find(|t| {
+        matches!(
+            t.as_str(),
+            "input"
+                | "data"
+                | "worker"
+                | "lanes"
+                | "length"
+                | "count"
+                | "byte"
+                | "alloc"
+                | "->"
+                | "run"
+        )
+    }) {
+        anyhow::bail!(
+            "unsupported token {token}. Use only the public API, no methods, global access or pointer dereferences"
+        );
+    }
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate() {
+        match t.as_str() {
+            "{" => depth += 1,
+            "}" => {
+                depth = depth.checked_sub(1).context("unexpected closing brace")?;
+                ensure!(
+                    depth != 0 || i + 1 == tokens.len(),
+                    "return one function only"
+                );
+            }
+            _ => {}
+        }
+    }
+    ensure!(
+        depth == 0 && tokens.last().is_some_and(|t| t == "}"),
+        "missing complete function"
+    );
+    Ok(tokens)
+}
+
 impl Compiler {
     pub(crate) fn kernel_search(&self, root: &Path, brief: &str, api: &str) -> Result<PathBuf> {
         let host: Source =
             read_json(&root.join("library.json"))?.context("missing library.json")?;
+        self.discover_tree(root, brief, api, host, false)
+    }
+
+    // A standalone goal needs only an input adapter, never a hand-written library.
+    pub(crate) fn decompose(&self, root: &Path, text: &str) -> Result<PathBuf> {
+        let normalized = text.replace("\r\n", "\n");
+        let (brief, examples) = normalized
+            .split_once("\n## Examples\n")
+            .context("missing ## Examples")?;
+        let tests = crate::arrays::number_examples::<serde_json::Number>(examples);
+        let n = tests.first().context("missing examples")?.0.len();
+        ensure!(
+            (1..=8).contains(&n) && tests.iter().all(|(v, _)| v.len() == n),
+            "use a fixed arity of 1 to 8 numeric inputs"
+        );
+        let params = (0..n)
+            .map(|i| format!("float x{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let args = (0..n)
+            .map(|i| format!("input[{i}]"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let api = format!(
+            "Implement float solve({params}) returning one numeric value. Use at least one independently testable helper. No external API."
+        );
+        let host = Source {
+            definitions: Documents::from([(
+                "@entry".into(),
+                format!("float run(){{return solve({args});}}"),
+            )]),
+            tests,
+            data: vec![],
+            workers: 1,
+            shared: None,
+        };
+        self.discover_tree(root, brief, &api, host, true)
+    }
+
+    fn discover_tree(
+        &self,
+        root: &Path,
+        brief: &str,
+        api: &str,
+        host: Source,
+        required: bool,
+    ) -> Result<PathBuf> {
         host.validate(&host.definitions)?;
         let query = format!("{}\n\n{}", brief.trim(), api.trim());
-        let fingerprint = hash((SYSTEM, STRATEGY, REVIEW, &query, &host))?;
+        let fingerprint = hash((SYSTEM, helpers::PLAN, REVIEW, &query, &host))?;
         let lock = if self.bridge { &self.cache } else { root }.join("hushc.lock");
         let mut search = Search {
             fingerprint,
+            plan: helpers::Plan::default(),
+            bodies: Documents::new(),
+            trace: vec![],
             answers: vec![],
             failures: vec![],
             reviews: BTreeMap::new(),
@@ -116,22 +211,24 @@ impl Compiler {
             search = serde_json::from_value(old)?;
             replay = true;
         }
+        if !replay {
+            ensure!(self.bridge, "use Hush to discover the missing function");
+            self.event("Designing numerical algorithm");
+            search.plan = helpers::plan(self, &query, api, &mut search.trace, required)?;
+        }
+        ensure!(
+            !required || !search.plan.helpers.is_empty(),
+            "missing helper tree"
+        );
+        let definitions = helpers::build(self, &mut search, api, replay)?;
+        let interface = format!("{api}{}", helpers::interfaces(&search.plan.helpers));
+        let query = format!(
+            "{brief}\n{interface}\nStrategy: {}\nImplement the entry function only. Use the existing helpers without redefining them. Keep the original signature and use bounded local state.",
+            search.plan.strategy
+        );
         loop {
             if !replay {
-                ensure!(self.bridge, "use Hush to discover the missing function");
                 let mut prompt = query.clone();
-                if search.answers.is_empty() {
-                    self.event("Designing numerical algorithm");
-                    let plan = self.request(STRATEGY, query.clone().into())?;
-                    ensure!(
-                        !plan.is_empty() && plan.len() <= 8192,
-                        "invalid algorithm design"
-                    );
-                    prompt += &format!(
-                        "\nYour proposed algorithm:\n{plan}\nImplement all behaviors now. Keep the original signature from the interface. Use a bounded loop and local state. Inline all math with the listed builtins."
-                    );
-                    search.reviews.insert(0, plan);
-                }
                 if let (Some(answer), Some(error)) = (search.answers.last(), search.failures.last())
                 {
                     let n = search.answers.len();
@@ -174,50 +271,30 @@ impl Compiler {
             }
             let result = (|| {
                 let code = extract(search.answers.last().context("missing kernel answer")?)?;
-                let tokens = lex(code)?;
-                if let Some(token) = tokens.iter().find(|t| {
-                    matches!(
-                        t.as_str(),
-                        "input"
-                            | "data"
-                            | "worker"
-                            | "lanes"
-                            | "length"
-                            | "count"
-                            | "byte"
-                            | "alloc"
-                            | "->"
-                            | "run"
-                    )
-                }) {
-                    anyhow::bail!(
-                        "unsupported token {token}. Use only the public API, no methods, global access or pointer dereferences"
+                let tokens = checked_tokens(code)?;
+                if let Some((signature, _)) = api
+                    .strip_prefix("Implement ")
+                    .and_then(|s| s.split_once(") returning"))
+                {
+                    let expected = lex(&format!("{signature})"))?;
+                    ensure!(
+                        tokens.starts_with(&expected)
+                            && tokens.get(expected.len()).is_some_and(|s| s == "{"),
+                        "expected {signature})"
                     );
                 }
-                let mut depth = 0usize;
-                for (i, t) in tokens.iter().enumerate() {
-                    match t.as_str() {
-                        "{" => depth += 1,
-                        "}" => {
-                            depth = depth.checked_sub(1).context("unexpected closing brace")?;
-                            ensure!(
-                                depth != 0 || i + 1 == tokens.len(),
-                                "return one function only"
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                ensure!(
-                    depth == 0 && tokens.last().is_some_and(|t| t == "}"),
-                    "missing complete function"
-                );
+                helpers::require_calls(&search.plan.helpers, &tokens)?;
                 let mut program = Program {
                     name: "program".into(),
                     pointer: Some(host.clone()),
                     ..Default::default()
                 };
                 let source = program.pointer.as_mut().unwrap();
+                for (name, body) in &definitions {
+                    source
+                        .definitions
+                        .insert(format!("@helper_{name}"), body.clone());
+                }
                 ensure!(
                     source
                         .definitions
@@ -237,7 +314,7 @@ impl Compiler {
                     let answer = search.answers.last().unwrap();
                     let mut error = diagnostic(answer, format!("{e:#}"));
                     if let Ok(tokens) = extract(answer).and_then(lex) {
-                        let calls = unlisted_calls(&tokens, api);
+                        let calls = unlisted_calls(&tokens, &interface);
                         if !calls.is_empty() {
                             error += &format!(
                                 ". Expand these unlisted calls inline with arithmetic: {calls}"
