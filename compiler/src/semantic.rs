@@ -1,0 +1,487 @@
+//! Native builds carry executable obligations forward, independently of model
+//! responses. Paths are provenance only. Public symbols are the stable keys.
+use crate::{Compiler, Program, directory, hash, native, pointers, save, spec};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Number;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+type Tasks = BTreeMap<String, String>;
+
+#[derive(Serialize, Deserialize)]
+struct Node {
+    kind: String,
+    source: String,
+    fingerprint: String,
+    dependencies: BTreeSet<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Graph {
+    version: u32,
+    manifest: String,
+    pub inputs: spec::Documents,
+    name: String,
+    configuration: String,
+    invariants: Vec<String>,
+    nodes: BTreeMap<String, Node>,
+    tasks: Tasks,
+    affected: BTreeSet<String>,
+    reused: BTreeSet<String>,
+    artifacts: BTreeMap<String, String>,
+    typed_unit: Option<String>,
+    binary: Option<String>,
+    suite: String,
+}
+
+fn put(tasks: &mut Tasks, key: String, expected: String) -> Result<()> {
+    if let Some(old) = tasks.get(&key) {
+        ensure!(
+            old == &expected,
+            "conflicting verification for {key}: {old} vs {expected}"
+        );
+    }
+    tasks.insert(key, expected);
+    Ok(())
+}
+
+// Extract before analysis so the model never sees the independent examples.
+pub fn extract(docs: &mut spec::Documents) -> Result<Tasks> {
+    let mut tasks = Tasks::new();
+    let files: Vec<_> = docs
+        .iter()
+        .filter(|(_, text)| text.lines().next() == Some("# Verification"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for file in files {
+        let text = docs.remove(&file).unwrap();
+        let mut id = None;
+        for line in text
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(name) = line.strip_prefix("## ") {
+                ensure!(
+                    spec::identifier(name),
+                    "invalid verification target in {file}"
+                );
+                id = Some(name);
+                continue;
+            }
+            let name = id.context("expected ## operation before checks")?;
+            let (input, output) = line
+                .strip_prefix("- ")
+                .and_then(|s| s.split_once(" -> "))
+                .with_context(|| format!("invalid check in {file}: {line}"))?;
+            if input.starts_with('[') {
+                let numbers = |s: &str| -> Result<String> {
+                    Ok(serde_json::to_string(
+                        &serde_json::from_str::<Vec<Number>>(s)?,
+                    )?)
+                };
+                put(
+                    &mut tasks,
+                    format!("{name} {}", numbers(input)?),
+                    numbers(output)?,
+                )?;
+            } else {
+                let args = input
+                    .split_whitespace()
+                    .map(str::parse::<i64>)
+                    .collect::<Result<Vec<_>, _>>()?;
+                ensure!(args.len() == 2, "expected two integers in {file}");
+                let expected = match output {
+                    "overflow" => "0 2".into(),
+                    "division_by_zero" => "0 1".into(),
+                    _ => format!("{} 0", output.parse::<i64>()?),
+                };
+                put(
+                    &mut tasks,
+                    format!("{name} {} {}", args[0], args[1]),
+                    expected,
+                )?;
+            }
+        }
+    }
+    Ok(tasks)
+}
+
+fn digest(data: &[u8]) -> String {
+    blake3::hash(data).to_hex().to_string()
+}
+
+// A project can arrive with an arbitrary .hush directory. Only execute a
+// published binary if this user previously verified the exact snapshot.
+fn receipt(bytes: &[u8]) -> Result<PathBuf> {
+    let home = PathBuf::from(env::var_os("HOME").context("missing HOME")?);
+    Ok(directory(&home.join(".hushc-objects"))?.join(format!("verified-{}", digest(bytes))))
+}
+
+impl Graph {
+    pub fn baseline(&self, cache: &Path) -> Result<Program> {
+        ensure!(
+            self.manifest.len() == 64 && self.manifest.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid manifest digest"
+        );
+        let bytes = fs::read(
+            cache
+                .join("history")
+                .join(format!("{}.json", self.manifest)),
+        )?;
+        let program: Program = serde_json::from_slice(&bytes)?;
+        ensure!(
+            hash(&program)? == self.manifest,
+            "verified manifest changed"
+        );
+        Ok(program)
+    }
+
+    fn insert(
+        &mut self,
+        id: &str,
+        kind: &str,
+        source: &str,
+        definition: impl Serialize,
+        dependencies: Vec<String>,
+    ) -> Result<()> {
+        let mut value = serde_json::to_value(definition)?;
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("source");
+        }
+        let node = Node {
+            kind: kind.into(),
+            source: source.into(),
+            fingerprint: hash((kind, value))?,
+            dependencies: dependencies.into_iter().collect(),
+        };
+        ensure!(
+            self.nodes.insert(id.into(), node).is_none(),
+            "duplicate semantic identity {id}"
+        );
+        Ok(())
+    }
+
+    fn typed(&mut self, source: &pointers::Source) -> Result<()> {
+        // A section can define multiple functions. Split at top-level closing
+        // braces, keeping the full signature as part of each definition.
+        let mut units = vec![];
+        for (section, text) in &source.definitions {
+            let tokens = pointers::lex(text)?;
+            let start = usize::from(tokens.first().is_some_and(|s| s == "typedef"));
+            if tokens.get(start).is_some_and(|t| t == "struct")
+                && tokens.get(start + 2).is_some_and(|s| s == "{")
+            {
+                units.push((format!("type/{}", tokens[start + 1]), section, tokens));
+                continue;
+            }
+            let mut depth = 0i32;
+            let mut first = 0;
+            for (i, token) in tokens.iter().enumerate() {
+                match token.as_str() {
+                    "{" => depth += 1,
+                    "}" => depth -= 1,
+                    _ => continue,
+                }
+                if depth == 0 {
+                    let body = &tokens[first..=i];
+                    let name = body
+                        .windows(2)
+                        .find(|w| w[1] == "(")
+                        .context("missing function signature")?;
+                    units.push((format!("fn/{}", name[0]), section, body.to_vec()));
+                    first = i + 1;
+                }
+            }
+        }
+        let ids: BTreeSet<_> = units.iter().map(|u| u.0.clone()).collect();
+        for (id, section, tokens) in units {
+            let function = id.starts_with("fn/");
+            let mut deps = vec![];
+            let mut body = false;
+            for (i, t) in tokens.iter().enumerate() {
+                body |= t == "{";
+                let ty = format!("type/{t}");
+                if ids.contains(&ty) && (body || function) {
+                    deps.push(ty);
+                }
+                let call = format!("fn/{t}");
+                if body && tokens.get(i + 1).is_some_and(|s| s == "(") && ids.contains(&call) {
+                    deps.push(call);
+                }
+            }
+            self.insert(
+                &id,
+                if function { "function" } else { "record" },
+                section,
+                tokens,
+                deps,
+            )?;
+        }
+        let mut deps = vec!["fn/run".into()];
+        if let Some(shared) = &source.shared {
+            deps.push(format!("fn/{shared}"));
+        }
+        self.insert(
+            "run",
+            "entry",
+            "",
+            (&source.data, source.workers, &source.shared, &source.tests),
+            deps,
+        )
+    }
+
+    pub fn plan(c: &Compiler, p: &Program, checks: &str) -> Result<(Self, String)> {
+        let mut g = Self {
+            version: 1,
+            manifest: hash(p)?,
+            inputs: c.inputs.clone(),
+            name: p.name.clone(),
+            configuration: hash((
+                format!("{:?}", c.target),
+                c.optimize,
+                &c.toolchain,
+                digest(&fs::read(env::current_exe()?)?),
+            ))?,
+            invariants: p.invariants.clone(),
+            ..Self::default()
+        };
+        for op in &p.operations {
+            g.insert(&op.id, "scalar", &op.source, op, op.calls.clone())?;
+            for (a, b, v, s) in &op.tests {
+                put(
+                    &mut g.tasks,
+                    format!("{} {a} {b}", op.id),
+                    format!("{v} {s}"),
+                )?;
+            }
+        }
+        for ty in &p.structures {
+            g.insert(&format!("type/{}", ty.id), "record", "", ty, vec![])?;
+        }
+        for op in &p.arrays {
+            let mut deps: Vec<_> = op.dependencies().into_iter().map(String::from).collect();
+            if let Some(ty) = &op.scratch {
+                deps.push(format!("type/{ty}"));
+            }
+            g.insert(&op.id, "array", &op.source, op, deps)?;
+            g.rows(&op.cases()?)?;
+        }
+        for index in &p.indexes {
+            let mut deps = vec![format!("type/{}", index.structure)];
+            deps.extend(index.keys.iter().filter_map(|k| k.helper.clone()));
+            g.insert(&index.id, "index", &index.source, index, deps)?;
+            for (input, out) in &index.tests {
+                put(
+                    &mut g.tasks,
+                    format!("{} {}", index.id, serde_json::to_string(input)?),
+                    serde_json::to_string(out)?,
+                )?;
+            }
+        }
+        if let Some(source) = &p.pointer {
+            g.typed(source)?;
+            g.typed_unit = Some(hash(source)?);
+            for (input, out) in &source.tests {
+                put(
+                    &mut g.tasks,
+                    format!("run {}", serde_json::to_string(input)?),
+                    serde_json::to_string(out)?,
+                )?;
+            }
+        }
+        g.rows(checks)?;
+        let current: BTreeSet<_> = g.tasks.keys().cloned().collect();
+        for (key, out) in &c.verification {
+            put(&mut g.tasks, key.clone(), out.clone())?;
+        }
+        let path = c.cache.join("graph.json");
+        if path.try_exists()? {
+            ensure!(path.symlink_metadata()?.is_file(), "unexpected graph path");
+            let bytes = fs::read(&path)?;
+            let old: Graph = serde_json::from_slice(&bytes)?;
+            ensure!(
+                old.version == g.version,
+                "unsupported semantic graph version"
+            );
+            for rule in &old.invariants {
+                ensure!(
+                    g.invariants.contains(rule),
+                    "removed verified invariant: {rule}"
+                );
+            }
+            for (id, node) in &old.nodes {
+                if !id.contains('/') {
+                    ensure!(
+                        g.nodes.get(id).is_some_and(|n| n.kind == node.kind),
+                        "removed or changed verified operation {id}"
+                    );
+                }
+            }
+            for (key, out) in old.tasks {
+                put(&mut g.tasks, key, out)?;
+            }
+            for (id, node) in &g.nodes {
+                if !old.nodes.get(id).is_some_and(|n| {
+                    n.fingerprint == node.fingerprint && n.dependencies == node.dependencies
+                }) {
+                    g.affected.insert(id.clone());
+                }
+            }
+            loop {
+                let count = g.affected.len();
+                for (id, node) in &g.nodes {
+                    if !node.dependencies.is_disjoint(&g.affected) {
+                        g.affected.insert(id.clone());
+                    }
+                }
+                if g.affected.len() == count {
+                    break;
+                }
+            }
+            if old.configuration != g.configuration || old.invariants != g.invariants || c.fresh {
+                g.affected.extend(g.nodes.keys().cloned());
+            } else if c.native && receipt(&bytes)?.is_file() {
+                g.artifacts = old.artifacts;
+                if old.typed_unit != g.typed_unit {
+                    g.artifacts.remove("run");
+                }
+            }
+        } else {
+            g.affected.extend(g.nodes.keys().cloned());
+        }
+        let mut extra = String::new();
+        for (key, out) in &g.tasks {
+            if current.contains(key) {
+                continue;
+            }
+            let (name, args) = key.split_once(' ').context("bad verification task")?;
+            let id = if name == "probe" && p.pointer.is_some() {
+                "run"
+            } else {
+                name
+            };
+            let node = g
+                .nodes
+                .get(id)
+                .with_context(|| format!("missing verification target {id}"))?;
+            ensure!(
+                (node.kind == "scalar") != args.starts_with('['),
+                "invalid verification arguments for {name}"
+            );
+            extra.push_str(&format!("{key} {out}\n"));
+        }
+        Ok((g, extra))
+    }
+
+    fn rows(&mut self, rows: &str) -> Result<()> {
+        for row in rows.lines() {
+            let (key, out) = row.rsplit_once(' ').context("missing expected result")?;
+            put(&mut self.tasks, key.into(), out.into())?;
+        }
+        Ok(())
+    }
+
+    pub fn reuse(&mut self, c: &Compiler, dir: &Path, id: &str) -> Result<bool> {
+        if self.affected.contains(id) || !self.artifacts.contains_key(id) {
+            return Ok(false);
+        }
+        let Ok(asm) = fs::read_to_string(c.cache.join(format!("{id}.s"))) else {
+            return Ok(false);
+        };
+        let Ok(ir) = fs::read(c.cache.join(format!("{id}.ir"))) else {
+            return Ok(false);
+        };
+        if self.artifacts[id] != artifact(&asm, &ir) {
+            return Ok(false);
+        }
+        c.event(format!("Reusing verified {id}"));
+        fs::write(dir.join(format!("{id}.ir")), ir)?;
+        fs::write(dir.join(format!("{id}.s")), &asm)?;
+        c.object(dir, id, &asm)?;
+        self.reused.insert(id.into());
+        Ok(true)
+    }
+
+    pub fn record(&mut self, dir: &Path, id: &str) -> Result<()> {
+        let asm = fs::read_to_string(dir.join(format!("{id}.s")))?;
+        let ir = fs::read(dir.join(format!("{id}.ir")))?;
+        self.artifacts.insert(id.into(), artifact(&asm, &ir));
+        Ok(())
+    }
+
+    pub fn publish(mut self, c: &Compiler, dir: &Path, path: &Path) -> Result<()> {
+        if !c.native {
+            return save(
+                &c.cache.join("preview.json"),
+                &serde_json::to_vec_pretty(&self)?,
+            );
+        }
+        let candidate = dir.join("candidate");
+        self.binary = Some(digest(&fs::read(&candidate)?));
+        let cases = fs::read(c.cache.join("cases"))?;
+        self.suite = digest(&cases);
+        let history = directory(&c.cache.join("history"))?;
+        save(&history.join(format!("{}.cases", self.suite)), &cases)?;
+        let bytes = serde_json::to_vec_pretty(&self)?;
+        save(
+            &history.join(format!("{}.graph.json", digest(&bytes))),
+            &bytes,
+        )?;
+        save(&receipt(&bytes)?, b"")?;
+        let mut next = tempfile::NamedTempFile::new_in(&c.cache)?;
+        std::io::Write::write_all(&mut next, &bytes)?;
+        fs::rename(candidate, path)?;
+        next.persist(c.cache.join("graph.json"))?;
+        Ok(())
+    }
+}
+
+fn artifact(asm: &str, ir: &[u8]) -> String {
+    format!("{}-{}", digest(asm.as_bytes()), digest(ir))
+}
+
+pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> {
+    let lock = fs::File::open(cache.join("lock"))?;
+    lock.try_lock_shared()
+        .context("another hushc build is running")?;
+    let bytes = fs::read(cache.join("graph.json")).context("build this project first")?;
+    ensure!(
+        receipt(&bytes)?.is_file(),
+        "unrecognized snapshot, rebuild locally"
+    );
+    let g: Graph = serde_json::from_slice(&bytes)?;
+    ensure!(spec::identifier(&g.name), "invalid binary name");
+    let binary = root.join("build").join(&g.name);
+    let executable = fs::read(&binary)?;
+    ensure!(
+        Some(digest(&executable)) == g.binary,
+        "verified executable changed"
+    );
+    let suite = fs::read_to_string(cache.join("history").join(format!("{}.cases", g.suite)))?;
+    ensure!(
+        digest(suite.as_bytes()) == g.suite,
+        "verified suite changed"
+    );
+    let mut cases = String::new();
+    for line in suite.lines() {
+        let op = line.split_whitespace().next().context("invalid case")?;
+        if filter.is_none_or(|id| id == op || (id == "run" && op == "probe")) {
+            cases.push_str(line);
+            cases.push('\n');
+        }
+    }
+    ensure!(!cases.is_empty(), "no matching verification tasks");
+    let stage = tempfile::tempdir_in(root.join("build"))?;
+    let candidate = stage.path().join("candidate");
+    fs::write(&candidate, executable)?;
+    fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
+    native::check(stage.path(), &cases)?;
+    println!("Verified {} cases", cases.lines().count());
+    Ok(())
+}

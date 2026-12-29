@@ -2,7 +2,10 @@
 //! Keep a stable mapping through loops, recursion and error exits. Reserve
 //! each allocated nonvolatile register's old spill slot for its ABI save.
 use super::*;
-use crate::optimize::{FLAGS, effects};
+use crate::{
+    flow::{Flow, slots as members},
+    optimize::{FLAGS, effects},
+};
 
 const PRESERVED: [&str; 5] = ["rbx", "r12", "r13", "r14", "r15"];
 const VOLATILE: [&str; 4] = ["rdi", "rsi", "r8", "r9"];
@@ -16,14 +19,22 @@ pub(super) struct Allocation {
 impl Allocation {
     pub fn plan(code: &[Inst]) -> Self {
         let mut plan = Self::default();
+        // Leave ABI and runtime slots dedicated. Color scratch slots 9..15
+        // using liveness across all blocks, including loop back edges.
+        let mut conflicts = [0u32; ZERO];
+        let flow = Flow::new(code);
         let mut counts = [0usize; ZERO];
         let mut private = matches!(code.first(), Some(Run(_)));
-        for op in code {
+        for (i, op) in code.iter().enumerate() {
             // Do not put live state in a caller-saved register across an ABI call.
             if matches!(op, CallHelper { .. } | Resize(..)) {
                 private = false;
             }
             let (read, write) = effects(op);
+            let simultaneous = flow.after[i] | read | write;
+            for s in members(simultaneous) {
+                conflicts[s] |= simultaneous;
+            }
             for mut mask in [read, write] {
                 mask &= (1 << ZERO) - 1;
                 while mask != 0 {
@@ -37,6 +48,16 @@ impl Allocation {
         let mut preserved = PRESERVED.into_iter();
         let mut volatile = VOLATILE.into_iter();
         for s in slots {
+            if (9..INPUT).contains(&s)
+                && let Some(reg) = (9..INPUT).filter_map(|r| plan.regs[r]).find(|&reg| {
+                    (9..INPUT).all(|other| {
+                        plan.regs[other] != Some(reg) || conflicts[s] & (1 << other) == 0
+                    })
+                })
+            {
+                plan.regs[s] = Some(reg);
+                continue;
+            }
             // Incoming pointer arguments occupy the volatile registers until
             // Run initializes the runtime slots. Only temporaries may use them.
             if private
@@ -59,42 +80,11 @@ impl Allocation {
 // Backwards dataflow for the condition value. A jump can carry a comparison
 // into another block even if the next instruction replaces it.
 pub(super) fn flag_saves(code: &[Inst]) -> Vec<bool> {
-    use std::collections::HashMap;
-    let labels: HashMap<_, _> = code
+    let mut save: Vec<_> = Flow::new(code)
+        .after
         .iter()
-        .enumerate()
-        .filter_map(|(i, op)| {
-            if let Label(l) = op {
-                Some((l, i))
-            } else {
-                None
-            }
-        })
+        .map(|m| m & FLAGS != 0)
         .collect();
-    let mut live = vec![false; code.len() + 1];
-    let mut save = vec![false; code.len()];
-    loop {
-        let mut changed = false;
-        for (i, op) in code.iter().enumerate().rev() {
-            let next = live[i + 1];
-            let after = match op {
-                Jump(l) => live[labels[l]],
-                IfZero(_, l) | IfNonzero(_, l) | Branch(_, l) | CheckFinite(_, l) => {
-                    next || live[labels[l]]
-                }
-                Return | Leave | Resume | Finish => false,
-                _ => next,
-            };
-            let (uses, defs) = effects(op);
-            let before = uses & FLAGS != 0 || (after && defs & FLAGS == 0);
-            changed |= live[i] != before;
-            live[i] = before;
-            save[i] = after;
-        }
-        if !changed {
-            break;
-        }
-    }
     for i in 0..code.len().saturating_sub(1) {
         if effects(&code[i + 1]).0 & FLAGS != 0 && !save[i + 1] {
             save[i] = false;
@@ -115,6 +105,7 @@ mod tests {
                 code.push(Copy(i, Imm(1)));
             }
         }
+        code.extend((0..12).map(Push));
         code.push(Push(11));
         let private = Allocation::plan(&code);
         assert_eq!(private.regs.iter().flatten().count(), 9);
@@ -132,6 +123,30 @@ mod tests {
         );
         assert_eq!(external.save.lines().count(), 5);
         assert_eq!(external.restore.lines().count(), 5);
+    }
+
+    #[test]
+    fn scratch_register_reuse_requires_disjoint_lifetimes() {
+        let disjoint = [
+            Run(100),
+            Copy(9, Imm(2)),
+            Push(9),
+            Copy(10, Imm(3)),
+            Push(10),
+        ];
+        let p = Allocation::plan(&disjoint);
+        assert!(p.regs[9].is_some());
+        assert_eq!(p.regs[9], p.regs[10]);
+        let overlapping = [
+            Run(100),
+            Copy(9, Imm(2)),
+            Label("L".into()),
+            Push(9),
+            Copy(10, Imm(3)),
+            IfZero(10, "L".into()),
+        ];
+        let p = Allocation::plan(&overlapping);
+        assert_ne!(p.regs[9], p.regs[10]);
     }
 
     #[test]

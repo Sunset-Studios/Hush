@@ -106,6 +106,47 @@ The compiler zeroes omitted elements, checks indices and exposes `bins.length`.
 Each call has its own storage with a 4,080-byte limit across locals.
 Arrays stay inside the function. Input buffers can still vary in length.
 
+## Change a program safely
+
+Build a directory to work across multiple Markdown files. Public operation names
+are stable identities, so you can move an operation to another file. For a
+section-based project, keep the title in `Project.md` and start each additional
+file with a unique `## Section` heading. A single-file build has its own history.
+
+Try adding a file called `Checks.md` to a copy of `examples/totals` after
+building it once. The first line reserves the file for independent tests.
+hushc excludes these examples from the planning prompt.
+
+```md
+# Verification
+## add
+- 20 22 -> 42
+## sum
+- [2, 4] -> [2, 6]
+```
+
+```sh
+hushc build totals
+hushc inspect totals --graph
+hushc verify totals sum
+```
+
+The graph shows dependencies, changed components and their callers (`affected`),
+and which compiled units were reused (`reused`). Scalar and array operations
+compile separately. Typed functions and records have individual graph entries
+and share one native unit. Every native build links and runs the full suite.
+`verify` runs all checks or one operation against the last verified binary
+without rebuilding or contacting a model. Use `run` as the operation for
+typed programs, including output byte probes.
+
+Keep `.hush/` with your project. It stores the verified graph, previous
+examples and history locally. Removing an example leaves its check in force.
+Contradictory expected results, missing public operations, removed manifest
+invariants and failed checks block publication. Invariants are compared as
+text. Use executable checks for behavior that matters. For an intentional
+breaking change, start a new project directory with the revised specifications.
+`emit` writes a preview and never advances the verified graph.
+
 ## Assembly targets
 
 `hushc emit Math.md --target x86_64` generates assembly without linking or
@@ -128,9 +169,10 @@ The [runtime and linker](src/native.rs) are shared.
 
 Optimization is on by default. The shared pass folds integer constants,
 removes overwritten values and replaces short stack round trips with copies
-when safe. The x86-64 backend assigns frequently used integer slots to CPU
-registers, spills the rest to the stack and tracks when comparisons need
-saving across branches. ARM64 keeps its existing register mapping.
+when safe. A control-flow graph and integer static single assignment (SSA)
+analysis propagate constants through branches and loops when incoming values
+agree. The x86-64 backend uses liveness to share registers among scratch slots,
+spills excess values and tracks when comparisons need saving across branches. ARM64 keeps its existing register mapping.
 
 Use `--no-opt` with `build`, `test`, `run` or `emit` to disable these passes.
 Both paths run the same checks during native builds. Inspect each result

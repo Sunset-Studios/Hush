@@ -49,7 +49,13 @@ pub const NUMERIC: &str = include_str!("../prompts/numeric.md");
 pub const PROMPT: &str = include_str!("../prompts/pointers.md");
 
 impl crate::Compiler {
-    pub fn pointer_program(&self, docs: &Documents, prompt: &str) -> Result<crate::Program> {
+    pub fn pointer_program(
+        &self,
+        docs: &Documents,
+        prompt: &str,
+        graph: Option<&crate::semantic::Graph>,
+        previous: Option<&Source>,
+    ) -> Result<crate::Program> {
         let mut definitions = Documents::new();
         let tests = docs
             .values()
@@ -60,6 +66,15 @@ impl crate::Compiler {
             "give input and expected result arrays on one line"
         );
         for (name, text) in docs {
+            if !self.fresh
+                && let Some(graph) = graph
+                && graph.inputs.get(name) == Some(&self.inputs[name])
+                && let Some(code) = previous.and_then(|p| p.definitions.get(name))
+            {
+                self.event(format!("Reusing definition from {name}"));
+                definitions.insert(name.clone(), code.clone());
+                continue;
+            }
             self.event(format!("Generating definition from {name}"));
             let code = self.request(prompt, serde_json::Value::String(text.clone()))?;
             definitions.insert(name.clone(), code);

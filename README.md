@@ -18,6 +18,10 @@ generates native assembly.
 The resulting executable runs without a model. It supports numeric work,
 recursive data structures and parallel computation.
 
+Keep related specifications in one folder. hushc tracks dependencies and
+rechecks earlier examples on every native build. Use `hushc inspect FOLDER --graph`
+to see what changed or `hushc verify FOLDER` to retest the last verified binary.
+
 Start with [Tidepool](compiler/examples/tidepool/Project.md), a CPU path
 tracer with glass, reflective metal and indirect light. Its saved model
 responses let you render offline with Rust 1.89+ and a native C toolchain.

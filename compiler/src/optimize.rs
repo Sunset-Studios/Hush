@@ -99,7 +99,7 @@ fn local(i: &Inst) -> bool {
     )
 }
 
-fn fold(op: IntOp, x: u64, y: u64) -> Option<u64> {
+pub(crate) fn fold(op: IntOp, x: u64, y: u64) -> Option<u64> {
     use IntOp::*;
     Some(match op {
         Add => x.wrapping_add(y),
@@ -215,6 +215,7 @@ pub fn optimize(code: &[Inst]) -> Code {
         true
     });
     out.reverse();
+    crate::ssa::propagate(&mut out);
     out
 }
 
@@ -239,13 +240,14 @@ mod tests {
     }
 
     #[test]
-    fn values_do_not_cross_joins_calls_or_loads() {
-        for boundary in [
-            Label("Ljoin".into()),
-            Call("Lother".into()),
-            Load(0, 1, Bytes(8)),
-            Pop(0),
-        ] {
+    fn single_predecessor_propagates_but_calls_and_loads_kill_values() {
+        let single = [
+            Copy(0, Imm(1)),
+            Label("Lnext".into()),
+            Binary(IntOp::Add, 0, 0, Imm(2)),
+        ];
+        assert_eq!(optimize(&single).last(), Some(&Copy(0, Imm(3))));
+        for boundary in [Call("Lother".into()), Load(0, 1, Bytes(8)), Pop(0)] {
             let code = [Copy(0, Imm(1)), boundary, Binary(IntOp::Add, 0, 0, Imm(2))];
             assert_eq!(optimize(&code).last(), code.last());
         }

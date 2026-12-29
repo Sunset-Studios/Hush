@@ -263,3 +263,123 @@ fn scalar_ir_is_independent_of_selected_backend() {
         }
     }
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn semantic_edits_preserve_verified_behavior() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let helper = root.join("Arithmetic.md");
+    let checks = root.join("Checks.md");
+    let spec = root.join("Program.md");
+    let sum = "# Program totals\n- Use checked signed 64-bit integers.\n## sum = scan add\n- [1,2] -> [1,3]\n";
+    fs::write(&spec, sum).unwrap();
+    fs::write(&helper, "## add\n- 1 2 -> 3\n").unwrap();
+    fs::write(root.join("Other.md"), "## subtract\n- 3 1 -> 2\n").unwrap();
+    fs::write(&checks, "# Verification\n## sum\n- [2, 4] -> [2, 6]\n").unwrap();
+    let command = |action: &str, arg: &str| {
+        Command::new(env!("CARGO_BIN_EXE_hushc"))
+            .arg(action)
+            .arg(root)
+            .arg(arg)
+            .output()
+            .unwrap()
+    };
+    let build = || {
+        let out = invoke(root, "build");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&command("inspect", "--graph").stdout).unwrap()
+    };
+    let first = build();
+    assert_eq!(
+        first["nodes"]["sum"]["dependencies"],
+        serde_json::json!(["add"])
+    );
+    let moved = root.join("Moved.md");
+    fs::rename(&helper, &moved).unwrap();
+    fs::remove_file(&checks).unwrap();
+    let second = build();
+    assert_eq!(second["affected"], serde_json::json!([]));
+    assert_eq!(
+        second["reused"],
+        serde_json::json!(["add", "subtract", "sum"])
+    );
+    assert_eq!(second["nodes"]["add"]["source"], "Moved.md");
+    fs::write(&moved, "## add\n- 1 2 -> 3\n- 7 8 -> 15\n").unwrap();
+    let third = build();
+    assert_eq!(third["affected"], serde_json::json!(["add", "sum"]));
+    assert_eq!(third["reused"], serde_json::json!(["subtract"]));
+    assert_eq!(third["tasks"]["sum [2,4]"], "[2,6]");
+    let verify = || assert_eq!(command("verify", "sum").stdout, b"Verified 2 cases\n");
+    verify();
+    let snapshot = || fs::read(root.join(".hush/graph.json")).unwrap();
+    let baseline = snapshot();
+    fs::write(&checks, "# Verification\n## sum\n- [2, 4] -> [2, 5]\n").unwrap();
+    assert!(
+        String::from_utf8_lossy(&invoke(root, "build").stderr).contains("conflicting verification")
+    );
+    fs::write(&checks, "# Verification\n## sum\n- [2, 3] -> [2, 4]\n").unwrap();
+    assert!(invoke(root, "emit").status.success());
+    assert!(!invoke(root, "build").status.success());
+    fs::remove_file(&checks).unwrap();
+    fs::write(
+        &spec,
+        sum.replace("- Use checked signed 64-bit integers.\n", ""),
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8_lossy(&invoke(root, "build").stderr)
+            .contains("removed verified invariant")
+    );
+    fs::write(&spec, sum).unwrap();
+    fs::remove_file(root.join("Other.md")).unwrap();
+    assert!(
+        String::from_utf8_lossy(&invoke(root, "build").stderr)
+            .contains("removed or changed verified operation")
+    );
+    assert_eq!(baseline, snapshot());
+    verify();
+    assert!(!command("verify", "unknown").status.success());
+    fs::write(root.join("build/totals"), "tampered").unwrap();
+    assert!(!invoke(root, "verify").status.success());
+}
+
+#[test]
+fn section_files_share_a_typed_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fixture = Path::new("tests/fixtures/scenes/lagoon");
+    let text = fs::read_to_string(fixture.join("Project.md")).unwrap();
+    let split = text.find("## Find the nearest").unwrap();
+    fs::copy(fixture.join("hushc.lock"), root.join("hushc.lock")).unwrap();
+    fs::write(root.join("Project.md"), &text[..split]).unwrap();
+    fs::write(root.join("Scene.md"), &text[split..]).unwrap();
+    let out = invoke(root, "emit");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".hush/preview.json")).unwrap()).unwrap();
+    assert_eq!(
+        g["nodes"]["run"]["dependencies"],
+        serde_json::json!(["fn/run"])
+    );
+    assert!(g["nodes"].as_object().unwrap().values().any(|n| {
+        n["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == "fn/hit")
+    }));
+    fs::write(root.join("Duplicate.md"), &text[split..]).unwrap();
+    assert!(!invoke(root, "emit").status.success());
+}

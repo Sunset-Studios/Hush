@@ -1,4 +1,5 @@
 mod arrays;
+mod flow;
 mod grid;
 mod ir;
 mod model;
@@ -8,7 +9,9 @@ mod optimize;
 mod pointers;
 mod project;
 mod records;
+mod semantic;
 mod spec;
+mod ssa;
 mod structured;
 mod target;
 
@@ -36,6 +39,8 @@ struct Assembly {
 }
 
 struct Compiler {
+    inputs: spec::Documents,
+    verification: std::collections::BTreeMap<String, String>,
     target: target::Target,
     optimize: bool,
     model: Option<String>,
@@ -156,7 +161,7 @@ impl Compiler {
             .into())
     }
 
-    fn analyze(&self, docs: spec::Documents) -> Result<Program> {
+    fn analyze(&mut self, docs: spec::Documents) -> Result<Program> {
         let array_project = docs.values().any(|s| {
             s.split(|c: char| !c.is_alphanumeric()).any(|word| {
                 matches!(
@@ -240,6 +245,11 @@ impl Compiler {
 For temporary records declare top-level "structures":[{"id":"pair","fields":["left","right"]}] using the requested names in field order. Set "scratch":"pair" on the custom array operation to use a resizable table of these records. All fields are signed i64."#;
         }
         let key = hash((&docs, &prompt, self.bridge, env!("CARGO_PKG_VERSION")))?;
+        if pointer_project {
+            for (name, text) in &docs {
+                self.inputs.insert(name.clone(), hash((&prompt, text))?);
+            }
+        }
         let manifest = self.cache.join("manifest.json");
         let previous: Option<Program> = read_json(&manifest)?;
         let mut program = if !self.fresh
@@ -249,9 +259,22 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             self.event("Reusing manifest");
             cached
         } else {
+            // An emit may have replaced manifest.json with a preview. Only
+            // inherit examples from a verified native build when available.
+            let graph: Option<semantic::Graph> = read_json(&self.cache.join("graph.json"))?;
+            let previous = if let Some(g) = &graph {
+                Some(g.baseline(&self.cache)?)
+            } else {
+                previous
+            };
             self.event(format!("Analyzing {} documents", docs.len()));
             let mut p: Program = if self.bridge && pointer_project {
-                self.pointer_program(&docs, &prompt)?
+                self.pointer_program(
+                    &docs,
+                    &prompt,
+                    graph.as_ref(),
+                    previous.as_ref().and_then(|p| p.pointer.as_ref()),
+                )?
             } else if self.bridge && index_project {
                 self.index_program(&docs)?
             } else if self.bridge {
@@ -499,14 +522,14 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         unreachable!()
     }
 
-    fn build(&self, root: &Path) -> Result<PathBuf> {
+    fn build(&mut self, root: &Path) -> Result<PathBuf> {
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
-        let docs = if let Some(file) = &self.file {
+        let mut docs = if let Some(file) = &self.file {
             ensure!(
                 file.metadata()?.len() <= 65536,
                 "Markdown file exceeds 64 KiB"
@@ -527,6 +550,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             spec::documents(root)?
         };
+        self.verification = semantic::extract(&mut docs)?;
         if let Some(text) = docs.get("Task.md") {
             ensure!(docs.len() == 1, "use Task.md alone");
             return self.task(root, text, false);
@@ -555,11 +579,19 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             && text.lines().any(|line| line.starts_with("## "))
             && !text.starts_with("# Program ")
         {
-            ensure!(
-                docs.len() == 1,
-                "use only Project.md in a section-based project"
-            );
-            let (program, bytes) = self.project(root, text)?;
+            let mut project = text.clone();
+            for (name, body) in &docs {
+                if name == "Project.md" {
+                    continue;
+                }
+                ensure!(
+                    body.trim_start().starts_with("## "),
+                    "start {name} with a ## section heading"
+                );
+                project.push('\n');
+                project.push_str(body.trim_start());
+            }
+            let (program, bytes) = self.project(root, &project)?;
             (program, Some(bytes))
         } else {
             (self.analyze(docs)?, None)
@@ -574,6 +606,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         lockfile: Option<Vec<u8>>,
         checks: &str,
     ) -> Result<PathBuf> {
+        let (mut graph, retained) = semantic::Graph::plan(self, &program, checks)?;
         let output = directory(&root.join("build"))?;
         let stage = tempfile::tempdir_in(&output)?;
         let dir = stage.path();
@@ -581,28 +614,34 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let mut cases = String::new();
         for op in program.order()? {
             let tests = spec::cases(op);
-            self.operation(
-                op,
-                &program,
-                &program.dependencies(&[&op.id])?,
-                &program.invariants,
-                dir,
-                &tests,
-            )?;
+            if !graph.reuse(self, dir, &op.id)? {
+                self.operation(
+                    op,
+                    &program,
+                    &program.dependencies(&[&op.id])?,
+                    &program.invariants,
+                    dir,
+                    &tests,
+                )?;
+            }
             names.push(op.id.as_str());
             cases += &tests;
         }
         let mut kernels = vec![];
         for op in &program.arrays {
             let tests = op.cases()?;
-            self.kernel(op, &program, dir, &tests)?;
+            if !graph.reuse(self, dir, &op.id)? {
+                self.kernel(op, &program, dir, &tests)?;
+            }
             kernels.push(op.id.as_str());
             cases += &tests;
         }
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
             let (ir, runtime) = source.compile()?;
-            self.lower(dir, "run", &ir)?;
+            if !graph.reuse(self, dir, "run")? {
+                self.lower(dir, "run", &ir)?;
+            }
             for (input, expected) in &source.tests {
                 cases += &format!(
                     "run {} {}\n",
@@ -630,6 +669,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             }
         }
         cases.push_str(checks);
+        cases.push_str(&retained);
         let path = output.join(&program.name);
         if self.native {
             self.event(format!(
@@ -650,6 +690,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .chain(kernels)
             .chain(program.pointer.as_ref().map(|_| "run"))
         {
+            graph.record(dir, name)?;
             for extension in ["s", "ir"] {
                 let file = format!("{name}.{extension}");
                 fs::rename(dir.join(&file), self.cache.join(file))?;
@@ -673,8 +714,8 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             fs::rename(self.cache.join("pending"), self.cache.join("input"))?;
         }
+        graph.publish(self, dir, &path)?;
         if self.native {
-            fs::rename(dir.join("candidate"), &path)?;
             Ok(path)
         } else {
             Ok(self.cache.clone())
@@ -703,11 +744,11 @@ fn main() -> Result<()> {
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!(
-            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64 --no-opt\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly|--ir] Show definitions, IR or assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
+            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64 --no-opt\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc verify PROJECT [OP]    Check the last verified binary without rebuilding\n  hushc inspect PROJECT [--assembly|--ir|--graph] Show definitions, IR, assembly or dependencies\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
         );
         return Ok(());
     }
-    let usage = "hushc <export|build|emit|test|run|inspect|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
+    let usage = "hushc <export|build|emit|test|run|inspect|verify|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
     let [action, project, extra @ ..] = args.as_slice() else {
         bail!("{usage}")
     };
@@ -739,7 +780,23 @@ fn main() -> Result<()> {
         root
     };
     let cache = directory(&root.join(".hush"))?;
+    if action == "verify" {
+        ensure!(extra.len() <= 1, "use hushc verify PROJECT [OP]");
+        return semantic::verify(&root, &cache, extra.first());
+    }
     if action == "inspect" {
+        if extra == ["--graph"] {
+            let graph = cache.join("graph.json");
+            println!(
+                "{}",
+                fs::read_to_string(if graph.exists() {
+                    graph
+                } else {
+                    cache.join("preview.json")
+                })?
+            );
+            return Ok(());
+        }
         let manifest = fs::read_to_string(cache.join("manifest.json"))?;
         if extra == ["--assembly"] || extra == ["--ir"] {
             let ext = if extra == ["--ir"] { "ir" } else { "s" };
@@ -817,7 +874,9 @@ fn main() -> Result<()> {
     let changed_model = model
         .as_ref()
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
-    let compiler = Compiler {
+    let mut compiler = Compiler {
+        inputs: Default::default(),
+        verification: Default::default(),
         target,
         optimize,
         file,
