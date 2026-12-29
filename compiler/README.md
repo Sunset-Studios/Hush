@@ -70,3 +70,18 @@ planning. Describe one item in the first paragraph of **Discover**.
 
 Use `/hushc emit` to inspect assembly on other hosts. This skips execution.
 Only build trusted projects. Generated programs run locally without an OS sandbox.
+
+## Try a new integrator
+
+From the repo root, run the following with Node 22. Select the new folder
+in Hush, choose a model and send `/hushc rebuild`, then `/hushc export test.ppm`.
+
+```sh
+node --input-type=module -e "import {prepare} from './tools/tests/hushc_live_transport.mjs'; await prepare('experiment')"
+```
+
+Edit `Goal.md` to change the look. Hush sends that brief and `Interface.md`
+to the model. The local `library.json` supplies Tidepool’s geometry, camera,
+random samples, output and behavioral checks. The model supplies the entire
+radiance function. Up to five attempts are allowed. Inspect the render even
+after the checks pass. They test ray behavior, not physical accuracy.

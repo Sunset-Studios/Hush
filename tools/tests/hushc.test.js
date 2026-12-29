@@ -691,3 +691,37 @@ for (const native of [false, true]) {
     }
   );
 }
+
+test("kernel discovery keeps the library private and checks packed vector arguments", async (t) => {
+  const { gateway, run, project, input } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(path.join(project, "Goal.md"), "Scale the displacement between two points.");
+  await writeFile(path.join(project, "Interface.md"), "vec3 delta(vec3 a, float scale, vec3 b)");
+  const library = {
+    definitions: {
+      private: "float run(){vec3 v=delta(vec3(1,2,3),2,vec3(4,6,3));return dot(v,v);}",
+    },
+    tests: [[[], [100]]],
+  };
+  await writeFile(path.join(project, "library.json"), JSON.stringify(library));
+  if (process.platform === "darwin" && process.arch === "arm64")
+    input.messages[0].content = "/hushc build";
+  const signature = "vec3 delta(vec3 a,float scale,vec3 b)";
+  let calls = 0;
+  gateway.request = async (_, body) => {
+    assert.equal(body.model, "test");
+    assert.doesNotMatch(JSON.stringify(body.messages), /private|vec3\(4,6,3\)/);
+    calls++;
+    if (calls === 1)
+      return { choices: [{ message: { content: signature + "{return vec3(input[0]);}" } }] };
+    assert.match(body.messages[1].content, /public API/);
+    const text = "Here you go\n```glsl\n" + signature + "{vec3 v=b-a; v*=scale; return v;}\n```";
+    return { choices: [{ message: { content: [{ type: "text", text }] } }] };
+  };
+  await run();
+  await run();
+  assert.equal(calls, 2);
+  const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock")));
+  assert.equal(lock.failures.length, 1);
+  assert.equal(lock.answers.length, 2);
+});

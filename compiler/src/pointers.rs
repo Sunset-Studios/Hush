@@ -1,13 +1,14 @@
 //! Closed, typed model output. No model text is passed to a host compiler.
 //! Pointers originate only from zeroed arena slots, typed fields, or null.
 //! The arena never moves or frees individual objects during one invocation.
+mod vector;
 use crate::spec::Documents;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub definitions: Documents,
@@ -79,6 +80,7 @@ impl crate::Compiler {
 enum Ty {
     Int,
     Real,
+    Vec3,
     Ptr(usize),
     Null,
 }
@@ -112,6 +114,7 @@ struct Emitter {
     code: String,
     label: usize,
     nesting: usize,
+    loops: Vec<(usize, usize)>,
 }
 
 pub(crate) fn lex(text: &str) -> Result<Vec<String>> {
@@ -143,7 +146,7 @@ pub(crate) fn lex(text: &str) -> Result<Vec<String>> {
             .any(|p| s.starts_with(p))
             {
                 2
-            } else if "{}[](),;+-*/%!<>=.".contains(s.as_bytes()[0] as char) {
+            } else if "{}[](),;+-*/%!<>=.?:".contains(s.as_bytes()[0] as char) {
                 1
             } else {
                 s.bytes()
@@ -192,7 +195,10 @@ impl Emitter {
             .with_context(|| format!("unknown structure {name}"))
     }
     fn kind(&mut self) -> Result<Ty> {
-        if self.eat("int") {
+        if self.eat("vec3") {
+            return Ok(Vec3);
+        }
+        if self.eat("int") || self.eat("bool") {
             return Ok(Int);
         }
         if self.eat("double") || self.eat("float") {
@@ -212,6 +218,7 @@ impl Emitter {
         let mut fields = vec![];
         while !self.eat("}") {
             let ty = self.kind()?;
+            ensure!(ty != Vec3, "vector fields are unsupported");
             loop {
                 let name = self.id()?;
                 ensure!(
@@ -254,7 +261,19 @@ impl Emitter {
             ensure!(
                 !matches!(
                     name.as_str(),
-                    "alloc" | "min" | "max" | "abs" | "sqrt" | "byte" | "input" | "length" | "NULL"
+                    "pow"
+                        | "vec3"
+                        | "dot"
+                        | "normalize"
+                        | "alloc"
+                        | "min"
+                        | "max"
+                        | "abs"
+                        | "sqrt"
+                        | "byte"
+                        | "input"
+                        | "length"
+                        | "NULL"
                 ) && !self.functions.contains_key(&name)
                     && self.functions.len() < 32,
                 "duplicate, reserved or excess function {name}"
@@ -290,6 +309,10 @@ impl Emitter {
                 }
                 self.need(")")?;
             }
+            ensure!(
+                params.iter().map(|(_, ty)| ty.words()).sum::<usize>() <= 8,
+                "arguments exceed eight words"
+            );
             let start = self.pos;
             self.need("{")?;
             let mut depth = 1;
@@ -383,9 +406,16 @@ impl Emitter {
             "ldr x9, [x26, #{counter}]\n    add x9, x9, #1\n    str x9, [x26, #{counter}]"
         ));
         self.emit("stp x29, x30, [sp, #-16]!\n    mov x29, sp\n    sub sp, sp, #256");
-        for (i, (arg, ty)) in params.into_iter().enumerate() {
+        if params.iter().any(|p| p.1 == Vec3)
+            || self.tokens[self.pos..end].iter().any(|t| t == "vec3")
+        {
+            self.emit("sub sp, sp, #512");
+        }
+        let mut i = 0;
+        for (arg, ty) in params {
             let slot = self.declare(arg, ty)?;
-            self.emit(&format!("stur x{i}, [x29, #-{slot}]"));
+            self.transfer(true, i, slot, ty);
+            i += ty.words();
         }
         self.statement(result)?;
         ensure!(self.pos == end, "invalid body");
@@ -426,7 +456,11 @@ impl Emitter {
             };
             self.need(")")?;
             self.emit(&format!("cbz x0, Lbranch{end}"));
+            let next = self.next_label();
+            self.loops.push((next, end));
             self.statement(result)?;
+            self.loops.pop();
+            self.mark(next);
             self.code += &step;
             self.locals.truncate(before);
             self.emit(&format!("b Lbranch{top}"));
@@ -450,6 +484,16 @@ impl Emitter {
             } else {
                 self.mark(skip)
             }
+        } else if matches!(self.peek(), "break" | "continue") {
+            let (next, end) = *self.loops.last().context("outside loop")?;
+            let target = if self.eat("break") {
+                end
+            } else {
+                self.need("continue")?;
+                next
+            };
+            self.need(";")?;
+            self.emit(&format!("b Lbranch{target}"));
         } else if self.eat("return") {
             self.value(result)?;
             self.need(";")?;
@@ -462,8 +506,10 @@ impl Emitter {
         Ok(())
     }
     fn simple(&mut self, allow_declaration: bool) -> Result<()> {
-        if matches!(self.peek(), "struct" | "int" | "double" | "float")
-            || self.layouts.iter().any(|l| l.name == self.peek())
+        if matches!(
+            self.peek(),
+            "struct" | "int" | "double" | "float" | "vec3" | "bool"
+        ) || self.layouts.iter().any(|l| l.name == self.peek())
         {
             ensure!(allow_declaration, "unexpected declaration in loop step");
             let ty = self.kind()?;
@@ -472,10 +518,13 @@ impl Emitter {
                 if self.eat("=") {
                     self.value(ty)?
                 } else {
-                    self.emit("mov x0, #0")
+                    self.emit("mov x0, #0");
+                    if ty == Vec3 {
+                        self.emit("mov x1,#0\n    mov x2,#0");
+                    }
                 }
                 let slot = self.declare(name, ty)?;
-                self.emit(&format!("stur x0, [x29, #-{slot}]"));
+                self.transfer(true, 0, slot, ty);
                 if !self.eat(",") {
                     break;
                 }
@@ -492,17 +541,17 @@ impl Emitter {
             let (slot, ty) = self.local(&name)?;
             let op = self.peek().to_owned();
             self.pos += 1;
-            self.emit(&format!("ldur x0, [x29, #-{slot}]"));
-            self.push();
+            self.transfer(false, 0, slot, ty);
+            self.push_value(ty);
             let rhs = if op.ends_with('=') {
                 self.expr(0)?
             } else {
                 self.emit("mov x0, #1");
                 Int
             };
-            self.pop(9);
+            self.pop_left(ty);
             ensure!(self.binary(&op[..1], ty, rhs)? == ty, "invalid update");
-            self.emit(&format!("stur x0, [x29, #-{slot}]"));
+            self.transfer(true, 0, slot, ty);
         } else {
             let start = self.pos;
             self.expr(0)?;
@@ -517,13 +566,15 @@ impl Emitter {
     }
     fn condition(&mut self) -> Result<()> {
         let ty = self.expr(0)?;
-        self.truth(ty);
+        self.truth(ty)?;
         Ok(())
     }
-    fn truth(&mut self, ty: Ty) {
+    fn truth(&mut self, ty: Ty) -> Result<()> {
+        ensure!(ty != Vec3, "condition requires a scalar");
         if ty == Real {
             self.emit("fmov d0, x0\n    fcmp d0, #0.0\n    cset x0, ne");
         }
+        Ok(())
     }
     fn value(&mut self, expected: Ty) -> Result<()> {
         let actual = self.expr(0)?;
@@ -538,6 +589,9 @@ impl Emitter {
         Ok(())
     }
     fn call(&mut self, name: &str) -> Result<Ty> {
+        if matches!(name, "vec3" | "normalize" | "dot") {
+            return self.vector_call(name);
+        }
         if name == "byte" {
             let ty = self.expr(0)?;
             self.need(")")?;
@@ -565,11 +619,37 @@ impl Emitter {
             return Ok(Ptr(id));
         }
         if name == "abs" {
-            self.value(Int)?;
+            let arg = self.expr(0)?;
+            if arg == Real {
+                self.need(")")?;
+                self.emit("and x0, x0, #0x7fffffffffffffff");
+                return Ok(Real);
+            }
+            ensure!(arg == Int, "expected scalar");
             self.need(")")?;
             // Negating the minimum signed integer must fault even for abs.
             self.emit("negs x9, x0\n    b.vs Loverflow\n    csel x0, x9, x0, gt");
             return Ok(Int);
+        }
+        if name == "pow" {
+            self.value(Real)?;
+            self.need(",")?;
+            let power = self
+                .peek()
+                .parse::<f64>()
+                .context("pow expects a small integer literal")?;
+            ensure!(
+                (1.0..=16.0).contains(&power) && power.fract() == 0.0,
+                "pow exponent must be 1..16"
+            );
+            self.pos += 1;
+            self.need(")")?;
+            self.emit("fmov d0,x0\n    fmov d1,x0");
+            for _ in 1..power as usize {
+                self.emit("fmul d0,d0,d1");
+            }
+            self.finite();
+            return Ok(Real);
         }
         if name == "sqrt" {
             self.value(Real)?;
@@ -580,10 +660,10 @@ impl Emitter {
         }
         if matches!(name, "min" | "max") {
             let a = self.expr(0)?;
-            self.push();
+            self.push_value(a);
             self.need(",")?;
             let b = self.expr(0)?;
-            self.pop(9);
+            self.pop_left(a);
             self.need(")")?;
             return self.binary(name, a, b);
         }
@@ -597,10 +677,12 @@ impl Emitter {
                 self.need(",")?
             }
             self.value(*ty)?;
-            self.push();
+            for j in 0..ty.words() {
+                self.emit(&format!("str x{j}, [sp, #-16]!"));
+            }
         }
         self.need(")")?;
-        for i in (0..params.len()).rev() {
+        for i in (0..params.iter().map(|p| p.1.words()).sum::<usize>()).rev() {
             self.pop(i)
         }
         self.emit(&format!("bl Lfn_{name}"));
@@ -609,18 +691,30 @@ impl Emitter {
     fn atom(&mut self, assign: bool) -> Result<Ty> {
         if self.eat("!") {
             let t = self.expr(7)?;
-            self.truth(t);
+            self.truth(t)?;
             self.emit("cmp x0, #0\n    cset x0, eq");
             return Ok(Int);
         }
         if self.eat("-") {
             let ty = self.expr(7)?;
+            if ty == Vec3 {
+                for i in 0..3 {
+                    self.emit(&format!("eor x{i}, x{i}, #0x8000000000000000"));
+                }
+                return Ok(Vec3);
+            }
             if ty == Real {
                 self.emit("eor x0, x0, #0x8000000000000000");
                 return Ok(Real);
             }
             ensure!(ty == Int, "cannot negate pointer");
             self.emit("negs x0, x0\n    b.vs Loverflow");
+            return Ok(Int);
+        }
+        if matches!(self.peek(), "true" | "false") {
+            let v = usize::from(self.peek() == "true");
+            self.pos += 1;
+            self.emit(&format!("mov x0, #{v}"));
             return Ok(Int);
         }
         if self.eat("NULL") {
@@ -684,6 +778,9 @@ impl Emitter {
                 (self.peek().parse::<i64>()?, Int)
             };
             self.pos += 1;
+            if ty == Real {
+                self.eat("f");
+            }
             self.emit(&format!("mov x0, #{}", n & 65535));
             for shift in [16, 32, 48] {
                 let part = (n >> shift) & 65535;
@@ -705,13 +802,22 @@ impl Emitter {
                 let (slot, t) = self.local(&name)?;
                 if assign && self.eat("=") {
                     self.value(t)?;
-                    self.emit(&format!("stur x0, [x29, #-{slot}]"));
+                    self.transfer(true, 0, slot, t);
                     return Ok(t);
                 }
-                self.emit(&format!("ldur x0, [x29, #-{slot}]"));
+                self.transfer(false, 0, slot, t);
                 t
             }
         };
+        if ty == Vec3 && self.eat(".") {
+            match self.id()?.as_str() {
+                "x" | "r" => {}
+                "y" | "g" => self.emit("mov x0, x1"),
+                "z" | "b" => self.emit("mov x0, x2"),
+                _ => anyhow::bail!("invalid lane"),
+            };
+            return Ok(Real);
+        }
         while self.eat("->") {
             let Ptr(idx) = ty else {
                 anyhow::bail!("dereferencing a non-pointer")
@@ -769,22 +875,34 @@ impl Emitter {
             }
             self.pos += 1;
             if precedence <= 2 {
-                self.truth(ty);
+                self.truth(ty)?;
                 let done = self.next_label();
                 let branch = if op == "||" { "cbnz" } else { "cbz" };
                 self.emit(&format!("{branch} x0, Lbranch{done}"));
                 let right = self.expr(precedence + 1)?;
-                self.truth(right);
+                self.truth(right)?;
                 self.mark(done);
                 self.emit("cmp x0, #0\n    cset x0, ne");
             } else {
-                self.push();
+                self.push_value(ty);
                 let rhs = self.expr(precedence + 1)?;
-                self.pop(9);
+                self.pop_left(ty);
                 ty = self.binary(&op, ty, rhs)?;
                 continue;
             }
             ty = Int;
+        }
+        if level == 0 && self.eat("?") {
+            self.truth(ty)?;
+            let no = self.next_label();
+            let end = self.next_label();
+            self.emit(&format!("cbz x0, Lbranch{no}"));
+            ty = self.expr(0)?;
+            self.need(":")?;
+            self.emit(&format!("b Lbranch{end}"));
+            self.mark(no);
+            self.value(ty)?;
+            self.mark(end);
         }
         self.nesting -= 1;
         Ok(ty)
@@ -798,6 +916,9 @@ impl Emitter {
         );
     }
     fn binary(&mut self, op: &str, a: Ty, b: Ty) -> Result<Ty> {
+        if a == Vec3 || b == Vec3 {
+            return self.vector_op(op, a, b);
+        }
         let numeric = matches!(a, Int | Real) && matches!(b, Int | Real);
         let equality = matches!(op, "==" | "!=")
             && (a == b || matches!((a, b), (Ptr(_), Null) | (Null, Ptr(_))));
@@ -1132,7 +1253,7 @@ mod tests {
             .compile()
             .unwrap();
         assert!(asm.contains("negs x9, x0\n    b.vs Loverflow"));
-        assert!(source("int run() { return abs(0.5); }").compile().is_err());
+        assert!(source("int run() { return abs(NULL); }").compile().is_err());
     }
 
     #[test]

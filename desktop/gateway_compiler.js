@@ -91,8 +91,15 @@ export async function run_compiler(command, project, complete, on_event, signal)
             content: typeof event.input === "string" ? event.input : JSON.stringify(event.input),
           },
         ]);
-        const content = response?.choices?.[0]?.message?.content;
-        if (typeof content !== "string") throw new Error("hushc needs a text model response");
+        const message = response?.choices?.[0]?.message?.content;
+        const content = Array.isArray(message)
+          ? message
+              .filter((part) => part?.type === "text")
+              .map((part) => part.text)
+              .join("")
+          : message;
+        if (typeof content !== "string" || !content.trim())
+          throw new Error("hushc needs a text model response");
         signal.throwIfAborted();
         child.stdin.write(JSON.stringify(content) + "\n");
       } else throw new Error("Unknown hushc event");

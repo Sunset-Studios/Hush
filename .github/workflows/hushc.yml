@@ -121,3 +121,32 @@ jobs:
             ${{ env.SCENE_DIR }}/.hush/run.s
           include-hidden-files: true
           if-no-files-found: error
+
+  transport:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [qwen3.5-9b, qwen2.5-coder-7b]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: test "$(uname -m)" = arm64
+      - run: cargo build --locked --manifest-path compiler/Cargo.toml
+      - run: bash tools/tests/hushc_live_transport.sh "${{ matrix.model }}" "$RUNNER_TEMP/discovery"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transport-${{ matrix.model }}
+          path: ${{ runner.temp }}/discovery
+          include-hidden-files: true
+          if-no-files-found: warn

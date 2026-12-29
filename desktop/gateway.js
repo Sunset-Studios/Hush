@@ -655,6 +655,7 @@ export class Gateway {
         if (this.runs.has(run_id)) throw new Error("This session is already running.");
         const controller = new AbortController();
         const building = action === "build";
+        const compiler = action === "agent" ? compiler_command(input.messages) : null;
         if (
           building &&
           (!project ||
@@ -720,7 +721,7 @@ export class Gateway {
                   max_tokens: output,
                 },
                 this.router_key,
-                120000,
+                compiler ? 900000 : 120000,
                 signal,
                 "POST",
                 (label) => {
@@ -770,7 +771,7 @@ export class Gateway {
             const research = /^(openai|anthropic|gemini|chatgpt)\/[\w.-]+$/.test(input.model)
               ? () => this.research_route(input.model, signal)
               : null;
-            const command = compiler_command(input.messages);
+            const command = compiler;
             try {
               if (command) {
                 result = await run_compiler(command, project, complete, on_event, signal);

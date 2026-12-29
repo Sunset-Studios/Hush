@@ -23,7 +23,7 @@ open compiler/examples/tidepool/build/tidepool.ppm
 ```
 
 See the [quick start](compiler/README.md) for a fast preview or
-[ask Hush to discover an algorithm](compiler/README.md#discover-an-algorithm).
+[ask Hush to discover an algorithm](compiler/README.md#discover-an-algorithm). The [transport experiment](compiler/README.md#try-a-new-integrator) replaces Tidepool’s lighting from a visual brief.
 
 ## Run Hush
 

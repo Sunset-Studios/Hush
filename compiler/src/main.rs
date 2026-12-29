@@ -412,6 +412,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             return self.task(root, text, false);
         }
         if let Some(text) = docs.get("Goal.md") {
+            if let Some(api) = docs.get("Interface.md") {
+                ensure!(docs.len() == 2, "use Goal.md and Interface.md alone");
+                return self.kernel_search(root, text, api);
+            }
             ensure!(docs.len() == 1, "use Goal.md alone");
             return self.task(root, text, true);
         }
