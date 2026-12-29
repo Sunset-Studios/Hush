@@ -29,6 +29,12 @@ export function compiler_command(messages) {
     /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(args[0])
   )
     return [action, ...args];
+  if (action === "inspect" && args.length === 1 && args[0] === "--graph") return [action, ...args];
+  if (
+    action === "verify" &&
+    (!args.length || (args.length === 1 && /^[a-z][a-z0-9_]{0,47}$/.test(args[0])))
+  )
+    return [action, ...args];
   if (["build", "test", "emit", "rebuild"].includes(action) && !args.length) return [action];
   if (
     action === "run" &&
@@ -39,7 +45,7 @@ export function compiler_command(messages) {
   )
     return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
   throw new Error(
-    "Use /hushc build, export FILE, emit, test, rebuild or run OP LEFT RIGHT / run OP [1,2,3]."
+    "Use /hushc build, export FILE, emit, test, verify [OP], inspect --graph, rebuild or run OP LEFT RIGHT / run OP [1,2,3]."
   );
 }
 
@@ -49,8 +55,11 @@ export async function run_compiler(command, project, complete, on_event, signal)
   const bin = process.env.HUSHC_BIN || path.join(homedir(), ".cargo", "bin", "hushc");
   if (project === homedir()) throw new Error("Select a dedicated Markdown project first.");
   if (!path.isAbsolute(bin)) throw new Error("HUSHC_BIN must be an absolute path.");
-  const argv = [action, project, "--bridge"];
-  if (action === "export") argv.push(...args);
+  // Snapshot commands have plain CLI output. Never interpret project data
+  // as a model request, even if a cached graph looks like a bridge event.
+  const snapshot = action === "verify" || action === "inspect";
+  const argv = snapshot ? [action, project] : [action, project, "--bridge"];
+  if (snapshot || action === "export") argv.push(...args);
   else if (args.length) argv.push("--", ...args);
   const child = spawn(bin, argv, {
     cwd: homedir(),
@@ -79,6 +88,10 @@ export async function run_compiler(command, project, complete, on_event, signal)
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       signal.throwIfAborted();
+      if (snapshot) {
+        progress.push(line);
+        continue;
+      }
       const event = JSON.parse(line);
       if (event.event === "progress") {
         progress.push(event.label.trim());
@@ -118,6 +131,19 @@ export async function run_compiler(command, project, complete, on_event, signal)
       );
     if (error) throw error;
     if (code !== 0) throw new Error(diagnostics.trim() || "hushc failed");
+    if (action === "inspect") {
+      const graph = JSON.parse(progress.join("\n"));
+      progress.length = 0;
+      progress.push(
+        graph.binary ? "Last verified build" : "Unverified preview",
+        `Affected: ${graph.affected.join(", ") || "none"}`,
+        `Reused: ${graph.reused.join(", ") || "none"}`
+      );
+      for (const [id, node] of Object.entries(graph.nodes)) {
+        const deps = node.dependencies.length ? ` depends on ${node.dependencies.join(", ")}` : "";
+        progress.push(`${id} (${node.kind})${deps}`);
+      }
+    }
     return { choices: [{ message: { role: "assistant", content: progress.join("\n") } }] };
   } finally {
     if (child.exitCode === null && !child.killed) child.kill();

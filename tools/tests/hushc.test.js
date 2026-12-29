@@ -12,6 +12,12 @@ const can_build =
 test("only explicit compiler commands invoke hushc", () => {
   const command = (content) => compiler_command([{ role: "user", content }]);
   assert.equal(command("discuss /hushc build"), null);
+  assert.deepEqual(command("/hushc verify"), ["verify"]);
+  assert.deepEqual(command("/hushc verify sum"), ["verify", "sum"]);
+  assert.deepEqual(command("/hushc inspect --graph"), ["inspect", "--graph"]);
+  assert.throws(() => command("/hushc verify --bridge"));
+  assert.throws(() => command("/hushc verify sum other"));
+  assert.throws(() => command("/hushc inspect --graph --bridge"));
   assert.deepEqual(command("/hushc export scene.ppm"), ["export", "scene.ppm"]);
   for (const file of ["../x", "/tmp/x", "--out", ".hush", "a b"])
     assert.throws(() => command("/hushc export " + file));
@@ -118,6 +124,14 @@ test(
     const response = await run();
     assert.match(response.choices[0].message.content, /\n20$/);
     assert.equal(responses.length, 0);
+    gateway.request = async () => assert.fail("snapshot commands cannot call the model");
+    input.messages[0].content = "/hushc verify maximum";
+    assert.match((await run()).choices[0].message.content, /Verified 1 cases/);
+    input.messages[0].content = "/hushc inspect --graph";
+    assert.match(
+      (await run()).choices[0].message.content,
+      /Last verified build[\s\S]*maximum \(scalar\)/
+    );
   }
 );
 

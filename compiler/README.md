@@ -131,6 +131,9 @@ hushc inspect totals --graph
 hushc verify totals sum
 ```
 
+In Hush, use `/hushc inspect --graph` for a summary and `/hushc verify sum` to
+recheck one operation. Omit `sum` to run every check.
+
 The graph shows dependencies, changed components and their callers (`affected`),
 and which compiled units were reused (`reused`). Scalar and array operations
 compile separately. Typed functions and records have individual graph entries
