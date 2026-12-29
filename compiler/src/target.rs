@@ -44,6 +44,16 @@ impl Target {
             ),
         }
     }
+    pub fn unit(self, code: &[crate::ir::Inst], optimize: bool, name: &str) -> Result<String> {
+        match self {
+            Self::X86_64 => x86::emit_code(code, cfg!(target_os = "macos"), optimize, Some(name)),
+            Self::Arm64 => arm64::emit_code(
+                code,
+                !cfg!(all(target_os = "linux", target_arch = "aarch64")),
+                Some(name),
+            ),
+        }
+    }
     pub fn version(self) -> Result<String> {
         Ok(format!(
             "{self:?}:{}:{}:{}",

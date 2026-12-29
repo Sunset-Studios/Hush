@@ -14,6 +14,7 @@ mod spec;
 mod ssa;
 mod structured;
 mod target;
+mod units;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,8 @@ struct Assembly {
 }
 
 struct Compiler {
+    properties: semantic::Requests,
+    evolution: semantic::Evolution,
     inputs: spec::Documents,
     verification: std::collections::BTreeMap<String, String>,
     target: target::Target,
@@ -550,6 +553,8 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             spec::documents(root)?
         };
+        self.properties = semantic::extract_properties(&mut docs)?;
+        self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
         if let Some(text) = docs.get("Task.md") {
             ensure!(docs.len() == 1, "use Task.md alone");
@@ -636,12 +641,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             kernels.push(op.id.as_str());
             cases += &tests;
         }
+        let mut units = vec![];
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
             let (ir, runtime) = source.compile()?;
-            if !graph.reuse(self, dir, "run")? {
-                self.lower(dir, "run", &ir)?;
-            }
+            units = self.typed_units(dir, &ir, &mut graph)?;
             for (input, expected) in &source.tests {
                 cases += &format!(
                     "run {} {}\n",
@@ -676,12 +680,12 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link_program(dir, &names, &kernels, &records, program.pointer.is_some())?;
+            native::link_units(dir, &names, &kernels, &records, &units, &graph.aliases)?;
             native::check(dir, &cases)?;
         } else {
             fs::write(
                 dir.join("main.rs"),
-                native::runtime(&names, &kernels, &records),
+                native::runtime(&names, &kernels, &records, &graph.aliases),
             )?;
             fs::write(dir.join("cases"), cases)?;
         }
@@ -875,6 +879,8 @@ fn main() -> Result<()> {
         .as_ref()
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
     let mut compiler = Compiler {
+        properties: Default::default(),
+        evolution: Default::default(),
         inputs: Default::default(),
         verification: Default::default(),
         target,

@@ -268,7 +268,14 @@ pub fn cases(op: &Operation) -> String {
     for &(a, b, v, s) in &op.tests {
         add(a, b, v, s)
     }
-    if oracle(&op.id, 0, 0).is_some() {
+    rows += &oracle_cases(&op.id, &op.id);
+    rows
+}
+
+pub fn oracle_cases(original: &str, target: &str) -> String {
+    use std::fmt::Write;
+    let mut rows = String::new();
+    if oracle(original, 0, 0).is_some() {
         let mut seed = 123456789u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -283,8 +290,8 @@ pub fn cases(op: &Operation) -> String {
                 49..5000 => (next() >> 34, next() >> 34),
                 _ => (next(), next()),
             };
-            let (v, s) = oracle(&op.id, a, b).unwrap();
-            add(a, b, v, s);
+            let (v, s) = oracle(original, a, b).unwrap();
+            writeln!(rows, "{target} {a} {b} {v} {s}").unwrap();
         }
     }
     rows

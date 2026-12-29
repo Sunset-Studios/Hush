@@ -17,6 +17,23 @@ pub(super) struct Allocation {
     pub restore: String,
 }
 impl Allocation {
+    // Separately compiled functions must agree on the locations of live
+    // slots. Only the public entry saves/restores the host registers.
+    pub fn typed() -> Self {
+        let mut plan = Self::default();
+        for (s, reg) in [0, 9, 10, 1].into_iter().zip(VOLATILE) {
+            plan.regs[s] = Some(reg);
+        }
+        for (s, reg) in [FRAME, FUEL, DEPTH, STATS, ARENA]
+            .into_iter()
+            .zip(PRESERVED)
+        {
+            plan.regs[s] = Some(reg);
+            writeln!(plan.save, "mov {},{reg}", spill(s)).unwrap();
+            writeln!(plan.restore, "mov {reg},{}", spill(s)).unwrap();
+        }
+        plan
+    }
     pub fn plan(code: &[Inst]) -> Self {
         let mut plan = Self::default();
         // Leave ABI and runtime slots dedicated. Color scratch slots 9..15

@@ -136,8 +136,10 @@ recheck one operation. Omit `sum` to run every check.
 
 The graph shows dependencies, changed components and their callers (`affected`),
 and which compiled units were reused (`reused`). Scalar and array operations
-compile separately. Typed functions and records have individual graph entries
-and share one native unit. Every native build links and runs the full suite.
+compile separately. The typed frontend still checks the whole program, then
+optimizes and assembles one object per function plus a runtime entry object.
+A caller can be affected and still reuse its object if its IR is unchanged.
+Every native build links and runs the full suite.
 `verify` runs all checks or one operation against the last verified binary
 without rebuilding or contacting a model. Use `run` as the operation for
 typed programs, including output byte probes.
@@ -145,10 +147,56 @@ typed programs, including output byte probes.
 Keep `.hush/` with your project. It stores the verified graph, previous
 examples and history locally. Removing an example leaves its check in force.
 Contradictory expected results, missing public operations, removed manifest
-invariants and failed checks block publication. Invariants are compared as
-text. Use executable checks for behavior that matters. For an intentional
+invariants and failed checks block publication. General manifest invariants
+are compared as text. For an intentional
 breaking change, start a new project directory with the revised specifications.
 `emit` writes a preview and never advances the verified graph.
+
+## Protect behavior across edits
+
+Add a Markdown file starting with `# Properties` to test behavior beyond
+individual examples. For the totals example, try the following.
+
+```md
+# Properties
+## add
+- Swapping the inputs must not change the result.
+## sum
+- Preserve length.
+```
+
+Binary integer operations support commutativity and idempotence
+(`f(x, x) = x`). Arrays support length preservation, sorted output and
+permutations. Use `The result must be at least 0.` or `The result must be at most 100.`
+for inclusive integer bounds on successful results. Checks cover recorded
+inputs, an 81-pair integer grid and five sample arrays where applicable.
+Typed `run` and index bounds use recorded inputs only.
+
+With a model, hushc can translate other wording into these checks. Inspect
+`properties` in the graph to review that interpretation. Conflicting bounds
+are rejected before linking. A counterexample blocks publication. These are
+sampled tests, not proofs. Verified properties persist even if the file is removed.
+
+### Rename, split or merge
+
+For a public rename, change the operation in the specification and add a
+separate Markdown file like this one.
+
+```md
+# Evolution
+- sum -> prefix
+```
+
+The old command still works. Its examples and properties follow `prefix`.
+For a split, use `- sum -> prefix, helper`. The first target owns the old
+contract and both record their origins. For a merge, use `- left, right -> combined`.
+Both contracts must pass. Apply one transition per build. After a successful
+build the graph remembers aliases, so you can remove the migration file.
+
+hushc automatically recognizes unique private function and record renames
+when only the name changes. Use `fn/name` and `type/Name` for explicit
+private mappings. Record layouts, call signatures, counters and compiler
+settings can affect object reuse.
 
 ## Assembly targets
 

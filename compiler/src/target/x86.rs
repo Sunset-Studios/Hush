@@ -38,10 +38,22 @@ const RESTORE: &str = "push QWORD PTR [rbp-224]\npopfq";
 const ENTRY: &str = "push rbp\nmov rbp,rsp\nsub rsp,224";
 
 pub(super) fn lower(code: &[Inst], macho: bool, optimize: bool) -> Result<String> {
+    emit_code(code, macho, optimize, None)
+}
+
+pub(super) fn emit_code(
+    code: &[Inst],
+    macho: bool,
+    optimize: bool,
+    unit: Option<&str>,
+) -> Result<String> {
+    let overflow = unit.map_or_else(|| "Loverflow".into(), |u| format!("Ltrap_{u}_Loverflow"));
     let mut out = String::from(".intel_syntax noprefix\n.text\n");
     let prefix = if macho { "_" } else { "" };
     macro_rules! emit { ($($arg:tt)*) => {writeln!(out,$($arg)*)?} }
-    let plan = if optimize {
+    let plan = if optimize && unit.is_some() {
+        Allocation::typed()
+    } else if optimize {
         Allocation::plan(code)
     } else {
         Allocation::default()
@@ -263,12 +275,12 @@ pub(super) fn lower(code: &[Inst], macho: bool, optimize: bool) -> Result<String
                 emit!("{save}");
             }
             CheckProduct(hi, lo) => emit!(
-                "mov rax,{}\nsar rax,63\ncmp rax,{}\njne Loverflow",
+                "mov rax,{}\nsar rax,63\ncmp rax,{}\njne {overflow}",
                 reg(lo),
                 reg(hi)
             ),
             CheckDivision(a, b) => emit!(
-                "cmp {},-1\njne 1f\nmov rax,{}\nneg rax\njo Loverflow\n1:",
+                "cmp {},-1\njne 1f\nmov rax,{}\nneg rax\njo {overflow}\n1:",
                 reg(b),
                 reg(a)
             ),

@@ -53,8 +53,12 @@ fn cc(c: Cond) -> &'static str {
     }
 }
 pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
+    emit_code(code, macho, None)
+}
+pub(super) fn emit_code(code: &[Inst], macho: bool, unit: Option<&str>) -> Result<String> {
+    let overflow = unit.map_or_else(|| "Loverflow".into(), |u| format!("Ltrap_{u}_Loverflow"));
     let prefix = if macho { "_" } else { "" };
-    let mut out = String::from(".text\n");
+    let mut out = String::from(".text\n.p2align 2\n");
     macro_rules! emit { ($($arg:tt)*) => {{out.push_str("    ");writeln!(out,$($arg)*)?;}} }
     for op in code {
         match *op {
@@ -264,12 +268,12 @@ pub(super) fn lower(code: &[Inst], macho: bool) -> Result<String> {
             }
             CheckProduct(hi, lo) => {
                 emit!("cmp {}, {}, asr #63", reg(hi), reg(lo));
-                emit!("b.ne Loverflow");
+                emit!("b.ne {overflow}");
             }
             CheckDivision(a, b) => {
                 emit!("cmn {}, #1", reg(b));
                 emit!("ccmp {}, #1, #0, eq", reg(a));
-                emit!("b.vs Loverflow");
+                emit!("b.vs {overflow}");
             }
             Select(a, b, c, k) => emit!("csel {}, {}, {}, {}", reg(a), reg(b), reg(c), cc(k)),
             Bool(a, k) => emit!("cset {}, {}", reg(a), cc(k)),

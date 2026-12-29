@@ -869,8 +869,8 @@ test("recursive decomposition tests descendants first, repairs locally and repla
   assert.deepEqual(Object.keys(lock.bodies), ["delta", "near"]);
   assert.equal(lock.trace.length, prompts.length - 1);
   const assembly = await readFile(path.join(directory, "run.s"), "utf8");
-  assert.match(assembly, /(bl|call) Lfn_delta/);
-  assert.match(assembly, /(bl|call) Lfn_near/);
+  assert.match(assembly, /(bl|call) _hc_Lfn_delta/);
+  assert.match(assembly, /(bl|call) _hc_Lfn_near/);
   await run();
   if (native) assert.equal(events.filter((e) => e.label?.startsWith("Verified helper")).length, 4);
 });
@@ -934,12 +934,58 @@ test(
     const ir = (await cli("inspect", file, "--ir")).stdout;
     assert.match(ir, /Call\("Lfn_twice"\)/);
     for (const [target, pattern] of [
-      ["arm64", /bl Lfn_twice/],
-      ["x86_64", /call Lfn_twice/],
+      ["arm64", /bl _hc_Lfn_twice/],
+      ["x86_64", /call _hc_Lfn_twice/],
     ]) {
       await cli("emit", file, "--target", target);
       assert.equal((await cli("inspect", file, "--ir")).stdout, ir);
       assert.match((await cli("inspect", file, "--assembly")).stdout, pattern);
     }
+  }
+);
+
+test(
+  "typed object reuse, private rename and retained model-translated properties",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    input.messages[0].content = "/hushc build";
+    const props = path.join(project, "Laws.md");
+    await writeFile(props, "# Properties\n## run\n- A valid answer cannot fall below zero.\n");
+    const answers = [
+      "int run(){return plus(2);}",
+      "int plus(int x){return x+1;}",
+      '[{"min":0}]',
+      "int plus(int x){if(x==0){return 0;} return 1+x;}",
+      "int run(){return next(2);}",
+      "int next(int x){if(x==0){return 0;} return 1+x;}",
+    ];
+    gateway.request = async (_, body) => {
+      if (body.messages[0].content.includes("Translate this single"))
+        assert.match(body.messages[1].content, /below zero/);
+      else assert.doesNotMatch(body.messages[1].content, /below zero/);
+      assert.ok(answers.length, "unexpected model request");
+      return { choices: [{ message: { content: answers.shift() } }] };
+    };
+    const build = async (callee, detail) => {
+      await writeFile(
+        path.join(project, "Project.md"),
+        `# Example\n## Entry\nCall ${callee} with two. [] gives [3].\n## Helper\n${callee} adds one. ${detail}\n`
+      );
+      await run();
+      return JSON.parse(await readFile(path.join(project, ".hush/graph.json"), "utf8"));
+    };
+    const first = await build("plus", "");
+    await rm(props);
+    const second = await build("plus", "Zero stays zero.");
+    assert.equal(first.units["fn/run"], second.units["fn/run"]);
+    assert.notEqual(first.units["fn/plus"], second.units["fn/plus"]);
+    assert.ok(second.reused.includes("fn/run"));
+    assert.ok(second.affected.includes("fn/run"));
+    const third = await build("next", "Zero stays zero.");
+    assert.equal(third.aliases["fn/plus"], "fn/next");
+    assert.deepEqual(third.properties, first.properties);
+    assert.equal(answers.length, 0);
   }
 );

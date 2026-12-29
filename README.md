@@ -18,8 +18,9 @@ generates native assembly.
 The resulting executable runs without a model. It supports numeric work,
 recursive data structures and parallel computation.
 
-Keep related specifications in one folder. hushc tracks dependencies and
-rechecks earlier examples on every native build. Use `hushc inspect FOLDER --graph`
+Keep related specifications in one folder. hushc compiles functions separately
+and rechecks examples and [executable properties](compiler/README.md#protect-behavior-across-edits)
+on every native build. Use `hushc inspect FOLDER --graph`
 to see what changed or `hushc verify FOLDER` to retest the last verified binary.
 
 Start with [Tidepool](compiler/examples/tidepool/Project.md), a CPU path

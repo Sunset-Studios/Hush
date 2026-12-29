@@ -139,6 +139,14 @@ export async function run_compiler(command, project, complete, on_event, signal)
         `Affected: ${graph.affected.join(", ") || "none"}`,
         `Reused: ${graph.reused.join(", ") || "none"}`
       );
+      for (const [old, current] of Object.entries(graph.aliases ?? {})) {
+        progress.push(`${old} now maps to ${current}`);
+      }
+      for (const [id, properties] of Object.entries(graph.properties ?? {})) {
+        for (const [text, rules] of Object.entries(properties)) {
+          progress.push(`${id} — ${text} (${JSON.stringify(rules)})`);
+        }
+      }
       for (const [id, node] of Object.entries(graph.nodes)) {
         const deps = node.dependencies.length ? ` depends on ${node.dependencies.join(", ")}` : "";
         progress.push(`${id} (${node.kind})${deps}`);

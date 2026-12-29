@@ -10,10 +10,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod evolution;
+mod properties;
+pub use evolution::Evolution;
+pub use properties::{Requests, extract_properties};
 type Tasks = BTreeMap<String, String>;
 
 #[derive(Serialize, Deserialize)]
 struct Node {
+    #[serde(default)]
+    shape: String,
+    #[serde(default)]
+    origins: BTreeSet<String>,
     kind: String,
     source: String,
     fingerprint: String,
@@ -22,18 +30,23 @@ struct Node {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Graph {
+    #[serde(default)]
+    properties: properties::Properties,
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
     version: u32,
     manifest: String,
     pub inputs: spec::Documents,
     name: String,
-    configuration: String,
+    pub configuration: String,
     invariants: Vec<String>,
     nodes: BTreeMap<String, Node>,
     tasks: Tasks,
     affected: BTreeSet<String>,
-    reused: BTreeSet<String>,
+    pub reused: BTreeSet<String>,
     artifacts: BTreeMap<String, String>,
-    typed_unit: Option<String>,
+    #[serde(default)]
+    pub units: BTreeMap<String, String>,
     binary: Option<String>,
     suite: String,
 }
@@ -155,6 +168,8 @@ impl Graph {
             fields.remove("source");
         }
         let node = Node {
+            shape: String::new(),
+            origins: BTreeSet::from([id.to_string()]),
             kind: kind.into(),
             source: source.into(),
             fingerprint: hash((kind, value))?,
@@ -215,6 +230,14 @@ impl Graph {
                     deps.push(call);
                 }
             }
+            let symbol = id.split_once('/').unwrap().1;
+            let shape = hash((
+                function,
+                tokens
+                    .iter()
+                    .map(|t| if t == symbol { "@self" } else { t })
+                    .collect::<Vec<_>>(),
+            ))?;
             self.insert(
                 &id,
                 if function { "function" } else { "record" },
@@ -222,6 +245,7 @@ impl Graph {
                 tokens,
                 deps,
             )?;
+            self.nodes.get_mut(&id).unwrap().shape = shape;
         }
         let mut deps = vec!["fn/run".into()];
         if let Some(shared) = &source.shared {
@@ -286,7 +310,7 @@ impl Graph {
         }
         if let Some(source) = &p.pointer {
             g.typed(source)?;
-            g.typed_unit = Some(hash(source)?);
+
             for (input, out) in &source.tests {
                 put(
                     &mut g.tasks,
@@ -297,9 +321,6 @@ impl Graph {
         }
         g.rows(checks)?;
         let current: BTreeSet<_> = g.tasks.keys().cloned().collect();
-        for (key, out) in &c.verification {
-            put(&mut g.tasks, key.clone(), out.clone())?;
-        }
         let path = c.cache.join("graph.json");
         if path.try_exists()? {
             ensure!(path.symlink_metadata()?.is_file(), "unexpected graph path");
@@ -315,16 +336,10 @@ impl Graph {
                     "removed verified invariant: {rule}"
                 );
             }
-            for (id, node) in &old.nodes {
-                if !id.contains('/') {
-                    ensure!(
-                        g.nodes.get(id).is_some_and(|n| n.kind == node.kind),
-                        "removed or changed verified operation {id}"
-                    );
-                }
-            }
+            g.reconcile(&old, &c.evolution)?;
+            g.carry_properties(old.properties)?;
             for (key, out) in old.tasks {
-                put(&mut g.tasks, key, out)?;
+                g.inherit(&key, &out)?;
             }
             for (id, node) in &g.nodes {
                 if !old.nodes.get(id).is_some_and(|n| {
@@ -348,14 +363,18 @@ impl Graph {
                 g.affected.extend(g.nodes.keys().cloned());
             } else if c.native && receipt(&bytes)?.is_file() {
                 g.artifacts = old.artifacts;
-                if old.typed_unit != g.typed_unit {
-                    g.artifacts.remove("run");
-                }
             }
         } else {
+            g.reconcile(&Self::default(), &c.evolution)?;
             g.affected.extend(g.nodes.keys().cloned());
         }
+        for (key, out) in &c.verification {
+            g.inherit(key, out)?;
+        }
         let mut extra = String::new();
+        for (old, new) in &g.aliases {
+            extra += &spec::oracle_cases(old, new);
+        }
         for (key, out) in &g.tasks {
             if current.contains(key) {
                 continue;
@@ -376,6 +395,7 @@ impl Graph {
             );
             extra.push_str(&format!("{key} {out}\n"));
         }
+        extra += &g.property_cases(c)?;
         Ok((g, extra))
     }
 
@@ -471,7 +491,7 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
     let mut cases = String::new();
     for line in suite.lines() {
         let op = line.split_whitespace().next().context("invalid case")?;
-        if filter.is_none_or(|id| id == op || (id == "run" && op == "probe")) {
+        if filter.is_none_or(|id| g.resolve(id) == op || (id == "run" && op == "probe")) {
             cases.push_str(line);
             cases.push('\n');
         }

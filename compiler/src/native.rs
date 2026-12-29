@@ -32,7 +32,18 @@ pub fn assemble(dir: &Path, name: &str, code: &crate::ir::Code) -> Result<()> {
     target.assemble(dir, name)
 }
 
-pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
+pub fn runtime(
+    names: &[&str],
+    arrays: &[&str],
+    records: &str,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut redirects = String::new();
+    for (old, new) in aliases {
+        if crate::identifier(old) && crate::identifier(new) {
+            redirects += &format!("{old:?} => {new:?},\n");
+        }
+    }
     let mut arms = String::new();
     for name in names {
         assert!(super::identifier(name));
@@ -80,6 +91,7 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
                 }
             }"#
         } else {""})
+        .replace("/* aliases */", &redirects)
         .replace("/* operations */", &arms)
         .replace("/* arrays */", &kernels)
 }
@@ -95,12 +107,31 @@ pub fn link_program(
     records: &str,
     pointer: bool,
 ) -> Result<()> {
-    fs::write(dir.join("main.rs"), runtime(names, arrays, records))?;
+    let units = if pointer {
+        vec!["run".to_string()]
+    } else {
+        vec![]
+    };
+    link_units(dir, names, arrays, records, &units, &Default::default())
+}
+
+pub fn link_units(
+    dir: &Path,
+    names: &[&str],
+    arrays: &[&str],
+    records: &str,
+    units: &[String],
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    fs::write(
+        dir.join("main.rs"),
+        runtime(names, arrays, records, aliases),
+    )?;
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir)
         .args(["main.rs", "--edition=2024", "-o", "candidate"]);
-    if pointer {
-        cmd.arg("-Clink-arg=run.o");
+    for unit in units {
+        cmd.arg(format!("-Clink-arg={unit}.o"));
     }
     for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));

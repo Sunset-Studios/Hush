@@ -383,3 +383,111 @@ fn section_files_share_a_typed_graph() {
     fs::write(root.join("Duplicate.md"), &text[split..]).unwrap();
     assert!(!invoke(root, "emit").status.success());
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn split_merge_and_rename_transfer_contracts() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let edit = |ops: &str, changes: &str| {
+        fs::write(
+            root.join("Program.md"),
+            format!("# Program totals\n## add\n- 1 2 -> 3\n{ops}"),
+        )
+        .unwrap();
+        fs::write(root.join("Changes.md"), format!("# Evolution\n{changes}")).unwrap();
+        invoke(root, "build")
+    };
+    let build = |ops: &str, changes: &str| {
+        let out = edit(ops, changes);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(root.join(".hush/graph.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    fs::write(
+        root.join("Rules.md"),
+        "# Properties\n## sum\n- Preserve length\n## add\n- Commutative",
+    )
+    .unwrap();
+    build("## sum = scan add\n- [1,2,3] -> [1,3,6]", "");
+    fs::remove_file(root.join("Rules.md")).unwrap();
+    let renamed = "## prefix = scan add\n- [2,2] -> [2,4]";
+    let first = build(renamed, "- sum -> prefix");
+    assert_eq!(first["tasks"]["prefix [1,2,3]"], "[1,3,6]");
+    assert_eq!(
+        first["properties"]["prefix"]["Preserve length"][0],
+        "length"
+    );
+    let split =
+        "## running = scan add\n- [4,2] -> [4,6]\n## auxiliary = scan add\n- [5,2] -> [5,7]";
+    let second = build(split, "- prefix -> running, auxiliary");
+    assert_eq!(second["aliases"]["sum"], "running");
+    assert!(
+        second["nodes"]["auxiliary"]["origins"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("sum"))
+    );
+    let merged = "## combined = scan add\n- [] -> []";
+    let third = build(merged, "- running, auxiliary -> combined");
+    assert_eq!(third["tasks"]["combined [5,2]"], "[5,7]");
+    assert_eq!(third["tasks"]["combined [1,2,3]"], "[1,3,6]");
+    assert!(invoke(root, "build").status.success());
+    let bad = edit(
+        "## bad = adjacent add\n- [1,2] -> [1,3]",
+        "- combined -> bad",
+    );
+    assert!(!bad.status.success());
+    let out = Command::new(root.join("build/totals"))
+        .args(["sum", "[1,2,3]"])
+        .output()
+        .unwrap();
+    assert_eq!(out.stdout, b"[1, 3, 6]\n");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_hushc"))
+            .arg("verify")
+            .arg(root)
+            .arg("sum")
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn properties_detect_unwritten_counterexamples_and_bound_conflicts() {
+    let d = calculator();
+    let p = d.path();
+    let rules = p.join("Properties.md");
+    fs::write(
+        &rules,
+        "# Properties\n## add\n- The result must be at least 8.\n- The result must be at most 3.",
+    )
+    .unwrap();
+    assert!(String::from_utf8_lossy(&invoke(p, "emit").stderr).contains("conflicting bounds"));
+    fs::write(
+        &rules,
+        "# Properties\n## subtract\n- Swapping the inputs must not change the result.",
+    )
+    .unwrap();
+    let output = invoke(p, "build");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && err.contains("violates commutativity"),
+        "{err}"
+    );
+    assert!(!p.join(".hush/graph.json").exists());
+}
