@@ -1,3 +1,4 @@
+import { ember_test } from "./hushc_live_ember.mjs";
 import { grid_test } from "./hushc_live_grid.mjs";
 import { energy_test } from "./hushc_live_brief.mjs";
 import { tidepool_test } from "./hushc_live_tidepool.mjs";
@@ -41,6 +42,7 @@ async function run() {
       apiBase: endpoint + "/v1",
     });
   }
+  if (process.env.HUSHC_SCENE === "ember") return ember_test(gateway, model, root, native);
   if (process.env.HUSHC_SCENE === "moon") return grid_test(gateway, model, root, native);
   if (process.env.HUSHC_SCENE === "energy") return energy_test(gateway, model, root, native);
   if (process.env.HUSHC_SCENE === "tidepool") {

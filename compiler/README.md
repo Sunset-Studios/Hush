@@ -9,6 +9,35 @@ runs your examples before publishing a native Mac executable.
 *Last light on the lagoon* was rendered by the [Markdown CPU ray tracer](examples/lagoon/Project.md).
 It uses 74 triangles, a perspective camera and a second ray for the reflection.
 
+## Recursive planning
+
+On Apple Silicon, install Rust 1.89+, Xcode Command Line Tools and Hush.
+Run `cargo install --locked --path compiler --force` from the repository root.
+Open `compiler/briefs/ember` as your Hush project, connect a model and send
+`/hushc rebuild`. The only source is [Goal.md](briefs/ember/Goal.md).
+Try `/hushc emit` on other hosts for assembly without execution.
+
+The recursive planner starts with a single numeric entry point, `int run()`.
+The model proposes a helper interface, then writes its caller. It can
+delegate further work at each level. The compiler checks each caller against the new signatures before
+asking the model to expand those helpers. If a child cannot be implemented,
+its parent gets a chance to change the interface. Each node gets three attempts,
+with 48 planning requests total and a maximum of six edges below the root.
+Put optional implementation requirements under `## Details` before `## Examples`.
+The planner sees the overview and leaf implementations also receive the details.
+The same typed backend and input format as Task.md apply.
+
+Look in `.hush/hushc.lock` to see the resulting graph and repairs. Use
+`/hushc build` to reuse a matching lock. To render Ember with a camera height
+of 24, run this from the project directory after the native build.
+
+```sh
+./build/program --out ember.rgb '[24]'
+```
+
+The result is a 160 by 100 raw RGB image. The numeric example checks the
+pixel count. The independent CI test checks every channel at five heights.
+
 ## Plan a program from Task.md
 
 To try the general planner, put [Task.md](briefs/prism/Task.md) alone in an

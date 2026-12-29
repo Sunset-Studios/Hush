@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [moon, tidepool, lagoon, solstice]
+        scene: [ember, moon, tidepool, lagoon, solstice]
     env:
       HUSHC_BRIEFS: "1"
       HUSHC_SCENE: ${{ matrix.scene }}
@@ -51,6 +51,16 @@ jobs:
             ${{ runner.temp }}/prism.ppm
             compiler/briefs/prism/build/program
           if-no-files-found: error
+      - name: Isolate the recursive planning challenge
+        if: matrix.scene == 'ember'
+        run: |
+          mkdir "$RUNNER_TEMP/only-brief"
+          cp compiler/briefs/ember/Goal.md "$RUNNER_TEMP/only-brief/"
+          mv compiler/briefs "$RUNNER_TEMP/all-briefs"
+          mv compiler/examples "$RUNNER_TEMP/all-examples"
+          mkdir -p compiler/briefs/ember
+          cp "$RUNNER_TEMP/only-brief/Goal.md" compiler/briefs/ember/
+          echo "HUSHC_EVIDENCE=$RUNNER_TEMP/ember-evidence" >> "$GITHUB_ENV"
       - name: Install the gateway database
         env:
           npm_config_cache: ${{ runner.temp }}/hushc-npm
@@ -69,6 +79,13 @@ jobs:
       - name: Compile prose with local Qwen through Hush and run native checks
         run: bash tools/tests/hushc_live.sh
       - uses: actions/upload-artifact@v4
+        if: always() && matrix.scene == 'ember'
+        with:
+          name: ember-qwen-arm64
+          path: ${{ runner.temp }}/ember-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         if: always() && matrix.scene == 'tidepool'
         with:
           name: tidepool-live-arm64
@@ -85,7 +102,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
       - name: Render the locked example offline
-        if: matrix.scene != 'moon'
+        if: matrix.scene != 'moon' && matrix.scene != 'ember'
         run: |
           compiler/target/debug/hushc export compiler/examples/${{ matrix.scene }} sunset.ppm
           shasum -a 256 compiler/examples/${{ matrix.scene }}/build/sunset.ppm
@@ -93,7 +110,7 @@ jobs:
             cmp compiler/examples/tidepool/build/sunset.ppm "$HUSHC_EVIDENCE/direct/build/tidepool.ppm"
           fi
       - uses: actions/upload-artifact@v4
-        if: matrix.scene != 'moon'
+        if: matrix.scene != 'moon' && matrix.scene != 'ember'
         with:
           name: ${{ matrix.scene }}-arm64
           path: |

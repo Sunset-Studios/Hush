@@ -9,10 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod expand;
 const PLAN: &str = include_str!("../../prompts/task_plan.md");
 const BODY: &str = include_str!("../../prompts/task_body.md");
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contract {
     signature: String,
@@ -20,14 +21,14 @@ struct Contract {
     calls: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
     records: Vec<String>,
     functions: Vec<Contract>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Build {
     fingerprint: String,
     plan: Plan,
@@ -53,7 +54,7 @@ impl Contract {
         Ok(t[i - 1].clone())
     }
 
-    fn check(&self, answer: &str) -> Result<()> {
+    fn dependencies(&self, answer: &str) -> Result<Vec<String>> {
         let t = lex(answer)?;
         let signature = lex(&self.signature)?;
         ensure!(
@@ -74,13 +75,19 @@ impl Contract {
                 _ if s.starts_with(|c: char| c.is_ascii_alphabetic())
                     && t.get(i + 1).is_some_and(|v| v == "(") =>
                 {
-                    used.insert(s);
+                    used.insert(s.clone());
                 }
                 _ => {}
             }
         }
+        ensure!(depth == 0, "unclosed function");
+        Ok(used.into_iter().collect())
+    }
+
+    fn check(&self, answer: &str) -> Result<()> {
+        let used = self.dependencies(answer)?;
         ensure!(
-            depth == 0 && used == self.calls.iter().collect(),
+            used.iter().collect::<BTreeSet<_>>() == self.calls.iter().collect(),
             "expected calls {:?}, got {:?}",
             self.calls,
             used
@@ -166,11 +173,11 @@ impl Plan {
 }
 
 impl Compiler {
-    pub fn task(&self, root: &Path, text: &str) -> Result<PathBuf> {
+    pub fn task(&self, root: &Path, text: &str, recursive: bool) -> Result<PathBuf> {
         let normalized = text.replace("\r\n", "\n");
         let (goal, tail) = normalized
             .split_once("\n## Examples\n")
-            .context("Task.md requires ## Examples")?;
+            .context("document requires ## Examples")?;
         let project = Project::parse(&format!("## Examples\n{tail}"))?;
         ensure!(
             !goal.trim().is_empty()
@@ -194,7 +201,11 @@ impl Compiler {
                 .context("missing table header")?;
             brief += &format!("\n\nTable columns: {}", header.trim());
         }
-        let fingerprint = hash((PLAN, BODY, &brief))?;
+        let fingerprint = if recursive {
+            hash((expand::OUTER, expand::INNER, BODY, &brief))?
+        } else {
+            hash((PLAN, BODY, &brief))?
+        };
         let path = if self.bridge { &self.cache } else { root }.join("hushc.lock");
         let cached: Option<Build> = if self.fresh {
             None
@@ -206,6 +217,9 @@ impl Compiler {
         };
         let mut build = if let Some(b) = cached {
             b
+        } else if recursive {
+            ensure!(self.bridge, "open Goal.md in Hush and send /hushc build");
+            expand::plan(self, &brief, fingerprint)?
         } else {
             ensure!(self.bridge, "open Task.md in Hush and send /hushc build");
             self.event("Planning execution and types");

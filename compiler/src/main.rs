@@ -409,7 +409,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let docs = spec::documents(root)?;
         if let Some(text) = docs.get("Task.md") {
             ensure!(docs.len() == 1, "use Task.md alone");
-            return self.task(root, text);
+            return self.task(root, text, false);
+        }
+        if let Some(text) = docs.get("Goal.md") {
+            ensure!(docs.len() == 1, "use Goal.md alone");
+            return self.task(root, text, true);
         }
         if docs.len() == 1
             && let Some(task) = docs.get("Grid.md")

@@ -554,3 +554,44 @@ test("Task plans recursive records, repairs just the failing stage and caches of
   await assert.rejects(run, /invalid plan size/);
   assert.equal(await readFile(lock, "utf8"), saved);
 });
+
+test("Goal recursively expands helpers and rolls back failed interfaces", async (t) => {
+  const { project, gateway, run } = await setup(t);
+  await rm(path.join(project, "Math.md"));
+  await writeFile(
+    path.join(project, "Goal.md"),
+    "Return twice the first number.\n\n## Examples\n[3245] gives [6490]\n"
+  );
+  const answers = [
+    JSON.stringify({ signature: "int bad(int x)", purpose: "double x" }),
+    "int run(){return bad(input[0]);}",
+    ...Array(3).fill("invalid plan"),
+    JSON.stringify({
+      records: ["struct Value { int n; };"],
+      signature: "int twice(Value *v)",
+      purpose: "double v->n",
+    }),
+    "int run(){Value *v=alloc(Value); v->n=input[0]; return twice(v);}",
+    JSON.stringify({ signature: "int plus(int a, int b)", purpose: "add a and b" }),
+    "int twice(Value *v){return plus(v->n,v->n);}",
+    "{}",
+    "int plus(int a, int b){return a+b;}",
+  ];
+  const prompts = [];
+  gateway.request = async (_, body) => {
+    const q = body.messages[1].content;
+    assert.doesNotMatch(q, /3245|6490/);
+    assert.ok(answers.length, q);
+    prompts.push(q);
+    return { choices: [{ message: { content: answers.shift() } }] };
+  };
+  await run();
+  assert.match(prompts[5], /cannot implement bad/);
+  assert.match(prompts[7], /Current task: int twice/);
+  const lock = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+  assert.deepEqual(Object.keys(lock.bodies), ["plus", "run", "twice"]);
+  assert.equal(lock.plan.records.length, 1);
+  assert.equal(lock.repairs.length, 3);
+  await run();
+  assert.equal(prompts.length, 11);
+});

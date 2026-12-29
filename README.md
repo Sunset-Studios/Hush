@@ -13,6 +13,8 @@ robot icon shows a green check.
 
 [hushc](compiler/README.md) turns Markdown into native Apple Silicon programs.
 To let Hush plan a program from a short description, [start with a brief](compiler/README.md#start-with-a-brief).
+For recursive planning from a single file, open [Ember](compiler/briefs/ember/Goal.md)
+in Hush and follow the [Goal.md walkthrough](compiler/README.md#recursive-planning).
 For model-designed records, functions and control flow, try the
 [Prism perspective ray tracer](compiler/README.md#plan-a-program-from-taskmd).
 For a library-free example, [generate a small orthographic ray tracer](compiler/README.md#generate-a-grid-from-scratch).
