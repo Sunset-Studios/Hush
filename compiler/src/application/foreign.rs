@@ -11,6 +11,7 @@ use std::{
 use wait_timeout::ChildExt;
 mod abi;
 mod emit;
+mod layout;
 use crate::ir::{Foreign, Width, foreign::Scope};
 const RUNTIME: &str = include_str!("foreign/runtime.c.in");
 
@@ -24,6 +25,8 @@ struct Package {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Workflow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory: Option<layout::Selection>,
     calls: Vec<String>,
     cleanup: Vec<String>,
     success: i32,
@@ -72,6 +75,8 @@ pub(super) struct Lock {
     package_hash: String,
     #[serde(skip)]
     sdk: PathBuf,
+    #[serde(skip)]
+    header: String,
     #[serde(skip)]
     code: String,
     #[serde(skip)]
@@ -180,7 +185,11 @@ impl Example {
 
 fn source(locks: &[Lock]) -> String {
     let mut code = String::from(RUNTIME);
+    let mut headers = BTreeSet::new();
     for lock in locks {
+        if headers.insert(&lock.sdk) {
+            code += &format!("#include \"{}\"\n", lock.header);
+        }
         code += &lock.code;
     }
     code += "int hush_foreign(const char *name,size_t argc,const char *const *argv){\n";
@@ -194,6 +203,16 @@ fn source(locks: &[Lock]) -> String {
     code
 }
 fn build(dir: &Path, locks: &[Lock], probe: bool) -> Result<()> {
+    let mut paths = BTreeMap::new();
+    for lock in locks {
+        ensure!(
+            paths
+                .insert(&lock.header, &lock.sdk)
+                .is_none_or(|sdk| sdk == &lock.sdk),
+            "conflicting package header {}",
+            lock.header
+        );
+    }
     let mut code = source(locks);
     let mut cc = Command::new("cc");
     cc.current_dir(dir).args(["-std=c11", "-O2", "-Werror"]);
@@ -293,11 +312,17 @@ impl Compiler {
             let path = sdk.join("include").join(header);
             let api = abi::Api::load(&path)?;
             let docs = fs::read_to_string(&path)?;
-            let input = format!(
+            let mut input = format!(
                 "{request}\n\n{}",
                 docs.chars().take(4500).collect::<String>()
             );
-            let fingerprint = hash((FOREIGN, &input, package, RUNTIME))?;
+            let system = if let Some(choices) = api.memory_choices() {
+                input += &format!("\n{choices}\nRequest: {request}");
+                FOREIGN_MEMORY.as_str()
+            } else {
+                FOREIGN
+            };
+            let fingerprint = hash((system, &input, package, RUNTIME))?;
             let mut cached = previous
                 .iter()
                 .find(|l| l.name == name && l.fingerprint == fingerprint);
@@ -315,7 +340,7 @@ impl Compiler {
                         );
                         self.event(format!("Discovering {name} from {id}"));
                         structured::decode::<Workflow>(
-                            &self.request(FOREIGN, Value::String(prompt.clone()))?,
+                            &self.request(system, Value::String(prompt.clone()))?,
                         )?
                     };
                     if let Some(previous) = incomplete.take() {
@@ -338,7 +363,7 @@ impl Compiler {
                         if persistent {
                             scope.retain_root()?;
                         }
-                        let code = format!("#include \"{header}\"\n{}", scope.emit(name)?);
+                        let code = scope.emit(name)?;
                         let has_callback = scope.callback.is_some();
                         let import = api.import(name, &candidate).or_else(|| {
                             scope.numeric().then(|| Foreign {
@@ -349,6 +374,7 @@ impl Compiler {
                             })
                         });
                         let lock = Lock {
+                            header: header.into(),
                             declarations: api.declarations(&candidate),
                             import,
                             scope,

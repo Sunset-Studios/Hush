@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Scalar {
+    U8,
     I32,
     U32,
     Size,
@@ -15,6 +16,7 @@ pub enum Scalar {
 impl Scalar {
     pub fn parse(ty: &str) -> Option<Self> {
         match ty {
+            "unsigned char" | "uint8_t" => Some(Self::U8),
             "int" => Some(Self::I32),
             "unsigned int" => Some(Self::U32),
             "size_t" => Some(Self::Size),
@@ -25,6 +27,7 @@ impl Scalar {
     }
     pub fn c(self) -> &'static str {
         match self {
+            Self::U8 => "unsigned char",
             Self::I32 => "int",
             Self::U32 => "unsigned int",
             Self::Size => "size_t",
@@ -83,8 +86,48 @@ pub struct Callback {
     pub reply: i32,
 }
 
+/// Extents count elements, never bytes. Dynamic extents are read from the
+/// same live owner as the pointer. A field in an element uses its own offset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Extent {
+    Single,
+    Inline(usize),
+    Counted { field: String, offset: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    pub record: String,
+    pub size: usize,
+    pub alignment: usize,
+    pub field: String,
+    pub offset: usize,
+    pub extent: Extent,
+    pub stride: usize,
+    pub member: Option<String>,
+    pub member_offset: usize,
+    pub scalar: Scalar,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Access {
+    Load,
+    Store { input: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Memory {
+    pub owner: usize,
+    pub layout: Layout,
+    pub index: Option<usize>,
+    pub access: Access,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
     pub inputs: Vec<Type>,
     pub calls: Vec<Call>,
     pub callback: Option<Callback>,
@@ -97,10 +140,11 @@ impl Scope {
         anyhow::ensure!(
             self.numeric()
                 && self.calls[0].args.is_empty()
-                && self.calls.iter().any(|call| call
-                    .args
-                    .iter()
-                    .any(|a| matches!(a, Operand::Borrow { owner: 0, .. }))),
+                && (self.memory.as_ref().is_some_and(|m| m.owner == 0)
+                    || self.calls.iter().any(|call| call
+                        .args
+                        .iter()
+                        .any(|a| matches!(a, Operand::Borrow { owner: 0, .. })))),
             "application lifetime needs a zero-argument constructor and a numeric operation using its handle"
         );
         let root = self
@@ -124,6 +168,6 @@ impl Scope {
         self.callback.is_none()
             && self.inputs.len() <= 8
             && self.inputs.iter().all(|ty| matches!(ty, Type::Number(_)))
-            && matches!(self.calls[self.output].result, Type::Number(_))
+            && (self.memory.is_some() || matches!(self.calls[self.output].result, Type::Number(_)))
     }
 }

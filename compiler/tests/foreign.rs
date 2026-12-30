@@ -60,11 +60,11 @@ void stop_engine(Engine *engine) {
 }
 "#;
 
-fn inventory(home: &Path) {
+fn inventory(home: &Path, header: &str, source: &str) {
     let cache = Path::new(&std::env::var_os("HOME").unwrap()).join(".cache/hushc/archives");
     fs::create_dir_all(&cache).unwrap();
     let mut files = json!({});
-    for (name, contents) in [("test.h", HEADER), ("test.c", SOURCE)] {
+    for (name, contents) in [("test.h", header), ("test.c", source)] {
         let mut archive = tempfile::NamedTempFile::new_in(&cache).unwrap();
         archive.write_all(contents.as_bytes()).unwrap();
         let out = Command::new("shasum")
@@ -92,7 +92,7 @@ fn inventory(home: &Path) {
 fn foreign_resource_lifetimes_survive_native_lowering() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    inventory(home);
+    inventory(home, HEADER, SOURCE);
     let project = home.join("app");
     fs::create_dir(&project).unwrap();
     fs::write(
@@ -181,5 +181,154 @@ fn foreign_resource_lifetimes_survive_native_lowering() {
         run(&["--call", "scale", "-1", "2"], "Aa", false);
         run(&["--call", "scale", "99", "2"], "ABba", false);
         run(&["--call", "scale", "1.5", "2"], "", false);
+    }
+}
+
+const TABLE_HEADER: &str = r#"
+#ifndef TEST_TABLE_H
+#define TEST_TABLE_H
+#include <stddef.h>
+typedef struct { unsigned char tag; double value; } Row;
+typedef struct { unsigned char flags[3]; size_t count; Row *rows; } Table;
+Table *new_table(void);
+double total(const Table *table);
+void free_table(Table *table);
+#endif
+"#;
+const TABLE_SOURCE: &str = r#"
+#include "test.h"
+#include <stdio.h>
+#include <stdlib.h>
+Table *new_table(void) {
+    Table *t=calloc(1,sizeof(Table));
+    t->flags[2]=255;
+    t->count=2;
+    if(!getenv("TEST_NULL")){
+        t->rows=calloc(2,sizeof(Row));
+        t->rows[0].value=1;
+        t->rows[1].value=2;
+    }
+    return t;
+}
+double total(const Table *t) { return t->rows[0].value+t->rows[1].value; }
+void free_table(Table *t) {
+    if(getenv("TEST_TRACE")) fputc('F',stderr);
+    free(t->rows);
+    free(t);
+}
+"#;
+#[test]
+fn native_record_memory_is_bounded_and_shared_between_ticks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    inventory(dir, TABLE_HEADER, TABLE_SOURCE);
+    let app = dir.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("Canvas.md"),
+        "Store 4 plus the item index and show the new total.",
+    )
+    .unwrap();
+    fs::write(
+        app.join("Foreign.md"),
+        r#"## adjust
+Use fixture to write a row value then return the total.
+Lifetime: application
+- ["0","4"] => 6
+- ["1","5"] => 6
+- ["2","4"] => error
+- ["-1","4"] => error
+- ["0.5","4"] => error
+
+## lookup
+Read the row value from fixture.
+- ["1"] => 2
+- ["2"] => error
+
+## flag
+Read a flag byte from fixture.
+- ["0"] => 0
+- ["2"] => 255
+- ["3"] => error
+"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .args(["build", app.to_str().unwrap(), "--bridge"])
+        .env("HUSHC_SOURCES", dir.join("inventory.json"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for reply in [
+        json!({"calls":["new_table","total"],"cleanup":["free_table"],"success":0,"callback_return":0,"memory":{"write":"rows.value"}}),
+        json!({"calls":["new_table"],"cleanup":["free_table"],"success":0,"callback_return":0,"memory":{"read":"rows.value"}}),
+        json!({"calls":["new_table"],"cleanup":["free_table"],"success":0,"callback_return":0,"memory":{"read":"flags"}}),
+        json!({"width":64,"height":64,"count":2,"background":"000000","init":{"level":0},"update":{"level":"adjust(i,4+i)"},"actions":{},"draw":[{"x":"i","y":0,"w":1,"h":"level","color":"ffffff"}]}),
+    ] {
+        writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            json!(reply.to_string())
+        )
+        .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let graph: Value =
+        serde_json::from_slice(&fs::read(app.join(".hush/graph.json")).unwrap()).unwrap();
+    let memory = &graph["scopes"]["adjust"]["memory"];
+    let layout = &memory["layout"];
+    assert_eq!(layout["offset"], 16);
+    assert_eq!(layout["alignment"], 8);
+    assert_eq!(layout["stride"], 16);
+    assert_eq!(layout["size"], 24);
+    assert_eq!(layout["member_offset"], 8);
+    assert_eq!(layout["extent"]["Counted"]["offset"], 8);
+    assert_eq!(memory["access"]["Store"]["input"], 1);
+    assert_eq!(graph["scopes"]["lookup"]["memory"]["access"], "Load");
+    for id in ["foreign/lookup", "foreign/adjust"] {
+        assert!(
+            graph["nodes"][id]["dependencies"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("layout/fixture/Table/rows.value"))
+        );
+    }
+    let exe = app.join("build/program");
+    for (ticks, expected) in [("1", json!([[6.0], [9.0]])), ("2", json!([[9.0], [9.0]]))] {
+        let out = Command::new(&exe)
+            .args(["--state", ticks])
+            .env("TEST_TRACE", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stderr, b"F");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["rows"],
+            expected
+        );
+    }
+    for (index, null) in [("2", false), ("0", true)] {
+        let mut cmd = Command::new(&exe);
+        if null {
+            cmd.env("TEST_NULL", "1");
+        }
+        let out = cmd
+            .args(["--call", "adjust", index, "4"])
+            .env("TEST_TRACE", "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            out.stdout.is_empty() && out.stderr.ends_with(b"F"),
+            "{out:?}"
+        );
     }
 }

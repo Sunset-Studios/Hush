@@ -42,6 +42,7 @@ impl Scalar {
             Self::F32 => format!("!isfinite({x}) || fabs({x})>FLT_MAX"),
             _ => {
                 let (lo, hi) = match self {
+                    Self::U8 => ("0", "255"),
                     Self::I32 => ("INT_MIN", "INT_MAX"),
                     Self::U32 => ("0", "UINT_MAX"),
                     _ => ("0", "9007199254740991.0"),
@@ -108,6 +109,11 @@ impl Scope {
                 }
                 Type::BorrowedBytes => unreachable!("bytes are input-only"),
             }
+            if let Some(memory) = &self.memory
+                && memory.owner == i
+            {
+                steps += &memory.emit(self.output);
+            }
         }
         let out = format!("v{}", self.output);
         if let Some(cb) = &self.callback {
@@ -126,7 +132,7 @@ impl Scope {
             } else {
                 steps += &format!("printf(\"%.17g\\n\",(double){out});\n");
             }
-        } else {
+        } else if self.memory.is_none() {
             steps +=
                 &format!("quote(&events,{out}); if(events.failed) goto done; puts(events.text);\n");
         }
@@ -145,7 +151,8 @@ impl Scope {
     }
 
     pub(super) fn emit(&self, name: &str) -> Result<String> {
-        let mut code = self.storage(name);
+        let mut code =
+            String::from("#include <stdint.h>\n#include <stddef.h>\n") + &self.storage(name);
         if let Some(cb) = &self.callback {
             code += &cb.prototype.callback(name, cb.reply)?;
         }

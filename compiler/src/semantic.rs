@@ -347,6 +347,23 @@ impl Graph {
                         }
                         deps.push(id);
                     }
+                    if let Some(memory) = &f.scope.memory {
+                        let l = &memory.layout;
+                        let id = format!(
+                            "layout/{}/{}/{}{}",
+                            f.package,
+                            l.record,
+                            l.field,
+                            l.member
+                                .as_ref()
+                                .map(|s| format!(".{s}"))
+                                .unwrap_or_default()
+                        );
+                        if !g.nodes.contains_key(&id) {
+                            g.insert(&id, "layout", "Foreign.md", l, vec![package.clone()])?;
+                        }
+                        deps.push(id);
+                    }
                     g.insert(
                         &format!("foreign/{}", f.name),
                         "foreign",

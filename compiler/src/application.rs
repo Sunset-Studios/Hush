@@ -15,6 +15,10 @@ mod discovery;
 mod foreign;
 pub use foreign::Example as ForeignExample;
 pub const FOREIGN: &str = include_str!("../prompts/foreign.md");
+pub static FOREIGN_MEMORY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    FOREIGN.replace("exactly these keys", "these required keys")
+        + include_str!("../prompts/foreign_memory.md")
+});
 pub const DISCOVER: &str = include_str!("../prompts/discover_binding.md");
 mod packages;
 mod spatial;

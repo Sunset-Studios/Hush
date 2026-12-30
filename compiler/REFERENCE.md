@@ -670,14 +670,14 @@ The compiler rejects ambiguous ownership such as two live handles of one type.
 
 For a reusable native context, add `Lifetime: application` on its own line
 inside the relevant section of `Foreign.md`. The first call must construct an
-owned handle without arguments. A later call must use it, and the operation
+owned handle without arguments. A later call or field access must use it, and the operation
 must have numeric inputs and output. The executable creates the handle on first
 use, serializes calls to that operation and releases it on normal process exit.
 Other handles remain local to each call. Each command process or live reload
 starts fresh. Only opt in when the library permits reuse. An operation that
 mutates its context must handle its own recovery after errors.
 
-Numeric expressions accept up to eight inputs. The adapter checks `int`,
+Numeric expressions accept up to eight inputs. The adapter checks `unsigned char`, `int`,
 `unsigned int`, `size_t`, `float` and `double` before calling C. Integer inputs
 must be integral and in range. The numeric interface limits `size_t` to
 0 through 2⁵³ − 1. Nonfinite results fail the call.
@@ -689,3 +689,49 @@ the adapter borrows the argument bytes and supplies their length. Command
 arguments cannot contain embedded NULs. Native pointers never become numeric
 canvas values. These checks rely on the library honoring its C contracts and
 the selected cleanup functions having the intended semantics.
+
+### Native records and buffers
+
+Describe the operation in `Foreign.md`. For example, suppose an approved
+package named `fixture` creates a table with two rows whose initial values
+are 1 and 2. Its public header exposes a pointer to the rows and an element
+count. The [native test](tests/foreign.rs) contains this small example library.
+
+```md
+## adjust
+Use fixture to create a table, write the value field of the row at the
+requested index in its rows array, then return the total of the updated
+table. Free the table.
+Lifetime: application
+
+- ["0","4"] => 6
+- ["1","5"] => 6
+- ["2","4"] => error
+```
+
+Each verification example runs in a separate process with a fresh table.
+Inside one running canvas, `adjust(i,4+i)` for items 0 and 1 produces totals
+of 6 and 9 on the first tick and 9 and 9 on the second. Each operation has
+its own owner. Separate commands do not share a table.
+
+The model selects public names. The C compiler measures record size, alignment,
+field offsets and element stride on the build host. Inspect the measurements in
+`hushc inspect PROJECT --graph` under `scopes.adjust.memory.layout`. Each
+selected field has a graph dependency such as `layout/fixture/Table/rows.value`.
+The IR includes the owner, index and typed load or store. The native adapter
+checks bounds before access and performs cleanup on checked failures.
+
+- The owner must be a pointer to a public C typedef struct. One operation can
+  access one numeric field, an inline array, or a counted pointer. An element
+  can itself be a record with a numeric member.
+- A pointer needs a matching `size_t` field such as `rows_count`, `rows_len`
+  or `rows_length`. A single pointer can also use `count`, `len` or `length`.
+  Use only libraries where this value is the number of live elements.
+  The compiler cannot independently verify the allocation behind a C pointer.
+- After ordinary numeric arguments, arrays take a zero-based index and writes
+  take the new value. A write returns the stored value or the result of a
+  final numeric call that borrows the updated record. Indexes must be integral.
+  Null buffers, invalid indexes and values outside the field type fail.
+- Opaque handles remain callable. Direct access excludes bitfields, unions,
+  flexible arrays, pointer chains and writes through const views. The compiler
+  does not expose addresses to canvas expressions.

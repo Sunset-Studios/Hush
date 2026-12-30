@@ -146,6 +146,7 @@ impl Compiler {
                 application::BINDINGS.as_str(),
                 application::DISCOVER,
                 application::FOREIGN,
+                application::FOREIGN_MEMORY.as_str(),
                 application::CANVAS,
                 application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),

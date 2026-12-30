@@ -6,11 +6,13 @@ use crate::ir::foreign::*;
 use crate::ir::Prototype as Function;
 #[derive(Default)]
 pub(super) struct Api {
+    records: layout::Records,
+    header: Option<PathBuf>,
     functions: BTreeMap<String, Function>,
     callbacks: BTreeMap<String, Function>,
 }
 
-fn split_name(text: &str) -> Option<(String, String)> {
+pub(super) fn split_name(text: &str) -> Option<(String, String)> {
     let s = text.trim();
     let at = s.rfind(|c: char| c.is_whitespace() || c == '*')? + 1;
     let name = &s[at..];
@@ -22,7 +24,7 @@ fn split_name(text: &str) -> Option<(String, String)> {
     (ident(name) && !ty.is_empty()).then(|| (ty, name.into()))
 }
 
-fn ident(s: &str) -> bool {
+pub(super) fn ident(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
@@ -38,16 +40,56 @@ impl Api {
         let mut public = String::new();
         for line in text.lines() {
             if line.starts_with('#') {
-                local = line.split('"').nth(1).is_some_and(|p| Path::new(p) == path);
+                if line.starts_with("# ")
+                    && let Some(file) = line.split('"').nth(1)
+                {
+                    local = Path::new(file) == path;
+                }
             } else if local {
                 public.push_str(line);
                 public.push(' ');
             }
         }
-        Self::parse(&public)
+        let mut api = Self::parse(&public)?;
+        api.header = Some(path.into());
+        Ok(api)
+    }
+    pub(super) fn memory_choices(&self) -> Option<String> {
+        let records: BTreeSet<_> = self
+            .functions
+            .values()
+            .filter_map(|f| f.result.strip_suffix('*'))
+            .collect();
+        let fields: Vec<_> = records
+            .into_iter()
+            .flat_map(|record| layout::paths(&self.records, record))
+            .take(64)
+            .collect();
+        if fields.is_empty() {
+            return None;
+        }
+        let (calls, cleanup): (Vec<_>, Vec<_>) = self
+            .functions
+            .iter()
+            .take(128)
+            .partition(|(_, f)| f.result != "void");
+        let names = |entries: Vec<(&String, &Function)>| {
+            entries
+                .into_iter()
+                .map(|(n, _)| n.clone())
+                .collect::<Vec<_>>()
+        };
+        Some(format!(
+            "Allowed calls: {:?}. Cleanup candidates: {:?}. Field paths for memory only: {fields:?}.",
+            names(calls),
+            names(cleanup)
+        ))
     }
     fn parse(text: &str) -> Result<Self> {
-        let mut api = Self::default();
+        let mut api = Self {
+            records: layout::records(text),
+            ..Self::default()
+        };
         let mut aliases = BTreeMap::<String, String>::new();
         for decl in text.split(';') {
             let decl = decl.trim().trim_start_matches("extern ");
@@ -317,7 +359,46 @@ impl Api {
                 result,
             });
         }
-        scope.output = pending.context("workflow needs a single result")?.0;
+        if let Some(selection) = &plan.memory {
+            let last = scope
+                .calls
+                .len()
+                .checked_sub(1)
+                .context("missing record constructor")?;
+            let owner = if let Some((output, Type::Number(_))) = pending {
+                ensure!(
+                    matches!(selection, layout::Selection::Write(_))
+                        && output == last
+                        && scope.callback.is_none(),
+                    "only a write can feed a final numeric consumer"
+                );
+                let owner = last.checked_sub(1).context("missing record constructor")?;
+                ensure!(
+                    scope.calls[last]
+                        .args
+                        .iter()
+                        .any(|a| matches!(a,Operand::Borrow{owner:id,..} if *id==owner)),
+                    "consumer must borrow the written record"
+                );
+                owner
+            } else {
+                last
+            };
+            scope.output = last;
+            let Type::Owned(ty) = &scope.calls[owner].result else {
+                anyhow::bail!("expected an owned record")
+            };
+            let layout = selection.measure(
+                self.header
+                    .as_deref()
+                    .context("field access requires a native header")?,
+                &self.records,
+                ty.trim_end_matches('*'),
+            )?;
+            scope.memory = Some(selection.bind(&mut scope, owner, layout)?);
+        } else {
+            scope.output = pending.context("workflow needs a single result")?.0;
+        }
         if scope.callback.is_some() {
             ensure!(
                 scope.calls[scope.output].args.contains(&Operand::Callback),
@@ -363,6 +444,7 @@ mod tests {
     use super::*;
     fn workflow(calls: &[&str], cleanup: &[&str]) -> Workflow {
         Workflow {
+            memory: None,
             calls: calls.iter().map(|s| s.to_string()).collect(),
             cleanup: cleanup.iter().map(|s| s.to_string()).collect(),
             success: 0,

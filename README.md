@@ -21,7 +21,8 @@ in `Canvas.md` or `Application.md`, query nearby records and run the result
 in a terminal or SDL2 window. Describe [saving, loading and PNG export](compiler/REFERENCE.md#native-libraries-and-dependencies)
 in `Features.md`. Use [Foreign.md](compiler/REFERENCE.md#discover-c-library-operations)
 to add commands or call numeric operations from trusted C libraries in canvas expressions.
-hushc can manage native handles for a single call or the life of the app.
+hushc can read and update [native records and buffers](compiler/REFERENCE.md#native-records-and-buffers)
+and manage their owners for a single call or the life of the app.
 hushc packages the selected libraries in the executable.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
