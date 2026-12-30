@@ -1,3 +1,4 @@
+mod application;
 mod arrays;
 mod flow;
 mod grid;
@@ -42,6 +43,7 @@ struct Assembly {
 }
 
 struct Compiler {
+    application: Option<application::Plan>,
     properties: semantic::Requests,
     evolution: semantic::Evolution,
     inputs: spec::Documents,
@@ -140,6 +142,7 @@ impl Compiler {
         let json_plan = env::var("HUSHC_JSON_MODE").as_deref() == Ok("1")
             && [
                 prose::CASES,
+                application::PROMPT,
                 include_str!("../prompts/kernel_plan.md"),
                 include_str!("../prompts/task_plan.md"),
                 include_str!("../prompts/expand.md"),
@@ -559,6 +562,13 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.properties = semantic::extract_properties(&mut docs)?;
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
+        if let Some(brief) = docs.get("Application.md") {
+            ensure!(
+                docs.len() == 1,
+                "use Application.md alone with optional verification files"
+            );
+            return self.application(root, brief);
+        }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
             start::validate_examples(name, brief)?;
             return self.prose(root, brief);
@@ -665,7 +675,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                     serde_json::to_string(expected)?
                 );
             }
-            runtime
+            if let Some(plan) = &self.application {
+                runtime + &plan.runtime()?
+            } else {
+                runtime
+            }
         } else {
             program.record_code()
         };
@@ -896,6 +910,7 @@ fn main() -> Result<()> {
         .as_ref()
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
     let mut compiler = Compiler {
+        application: None,
         properties: Default::default(),
         evolution: Default::default(),
         inputs: Default::default(),

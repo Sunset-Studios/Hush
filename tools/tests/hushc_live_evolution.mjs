@@ -1,6 +1,6 @@
 // Run only against a live local model. No generated definitions enter either baseline.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdirSync,
@@ -17,7 +17,7 @@ import { Gateway } from "../../desktop/gateway.js";
 const { HUSHC_EVOLUTION: scene, HUSHC_EVIDENCE: out, RUNNER_TEMP: temp } = process.env;
 assert.equal(process.platform, "darwin");
 assert.equal(process.arch, "arm64");
-assert.ok(["tidepool", "switchback", "english"].includes(scene));
+assert.ok(["tidepool", "switchback", "english", "fireflies"].includes(scene));
 const project = mkdtempSync(path.join(tmpdir(), "evolve-"));
 const file = (name) => path.join(project, name);
 const text = (name) => readFileSync(file(name), "utf8");
@@ -468,7 +468,123 @@ async function rental() {
     "model examples, 49 independent checks"
   );
 }
-if (scene === "english") {
+async function fireflies() {
+  const original = readFileSync(
+    path.join(temp, "offline-examples/fireflies/Application.md"),
+    "utf8"
+  );
+  const gravity =
+    original +
+    "\nAdd gravitational attraction between particles within four pixels. The acceleration is 12 divided by the square of the distance. Particles still pass through one another.\n";
+  const dense =
+    gravity +
+    "Increase the population to 100000 particles. Replace pass-through behavior with perfectly elastic collisions between touching particles.\n";
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, a + " versus " + b);
+  const simulate = (mode, row) =>
+    JSON.parse(execFileSync(binary, [mode, JSON.stringify(row)], { encoding: "utf8" }));
+  let player;
+  let terminal = "";
+  const waitFor = async (pattern) => {
+    for (let i = 0; i < 150; i++) {
+      if (pattern.test(terminal)) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.fail(terminal.slice(-800));
+  };
+  try {
+    for (const [name, brief] of [
+      ["drift", original],
+      ["gravity", gravity],
+      ["elastic", dense],
+    ]) {
+      revision = name;
+      writeFileSync(file("Application.md"), brief);
+      if (!turns.length) assert.deepEqual(readdirSync(project), ["Application.md"]);
+      copyFileSync(file("Application.md"), path.join(out, name + ".md"));
+      const start = turns.length;
+      await command("/hushc build");
+      assert.equal(turns.length, start + 1);
+      assert.equal(turns[start].input, brief.trim());
+      const lock = JSON.parse(text(".hush/hushc.lock"));
+      const arch = execFileSync("file", [binary], { encoding: "utf8" });
+      assert.match(arch, /Mach-O 64-bit executable arm64/);
+      const plan = lock.plan;
+      assert.deepEqual(
+        [plan.width, plan.height, plan.radius, plan.population, plan.range],
+        [1600, 900, 1, name === "elastic" ? 100000 : 256, name === "drift" ? 0 : 4]
+      );
+      assert.equal(plan.color.toUpperCase().replace("#", ""), "FFD166");
+      const far = simulate("--pair", [10, 10, 6, 3, 80, 60, 0, 0]);
+      near(far[0], 10.1);
+      near(far[1], 10.05);
+      near(far[2], 6);
+      const wall = simulate("--pair", [1, 10, -1, 0, 80, 60, 0, 0]);
+      near(wall[2], 1);
+      for (const d of [2, 3, 4, 5]) {
+        const row = simulate("--pair", [20, 20, 0, 0, 20 + d, 20, 0, 0]);
+        near(row[2], name === "drift" || d > 4 ? 0 : 12 / (d * d * 60));
+        near(row[2] + row[6], 0);
+      }
+      const impact = simulate("--isolated", [20, 20, 3, 2, 22, 20, -1, -3]);
+      near(impact[2], name === "elastic" ? -1 : 3);
+      if (name === "elastic") {
+        for (let i = 0; i < 32; i++) {
+          const theta = i * 0.15;
+          const x = Math.cos(theta),
+            y = Math.sin(theta);
+          const v = [x * 3 - y, y * 3 + x, -x, -y];
+          const result = simulate("--isolated", [
+            20,
+            20,
+            v[0],
+            v[1],
+            20 + 1.999 * x,
+            20 + 1.999 * y,
+            v[2],
+            v[3],
+          ]);
+          near(result[2] + result[6], v[0] + v[2]);
+          near(result[3] + result[7], v[1] + v[3]);
+          near(result[2] * x + result[3] * y, -1);
+          near(result[2] ** 2 + result[3] ** 2 + result[6] ** 2 + result[7] ** 2, 11);
+        }
+        console.log("32 isolated elastic collisions conserved momentum and energy");
+      }
+      const frame = path.join(out, name + ".ppm");
+      const stats = execFileSync(binary, ["--frames", name === "elastic" ? "240" : "60", frame], {
+        encoding: "utf8",
+        timeout: 120000,
+      });
+      const image = readFileSync(frame);
+      assert.equal(image.length, 1600 * 900 * 3 + Buffer.byteLength("P6\n1600 900\n255\n"));
+      assert.ok(image.includes(Buffer.from([255, 209, 102])));
+      await command("/hushc verify");
+      assert.equal(turns.length, start + 1);
+      if (!player) {
+        player = spawn(binary, ["--live"]);
+        player.stderr.on("data", (chunk) => {
+          terminal = (terminal + chunk).slice(-40000);
+        });
+        await waitFor(/256 bodies \| tick [1-9]/);
+        player.stdin.write("pause\npush\n");
+      } else {
+        terminal = "";
+        player.stdin.write("reload\n");
+        await waitFor(/Resumed 256 bodies at tick [1-9]/);
+        console.log(terminal.match(/Resumed .+/)[0]);
+        await waitFor(new RegExp(plan.population + " bodies \\| tick"));
+      }
+      evidence(name, { plan, arch, stats, sha256: sha(readFileSync(binary)), frame: sha(image) });
+      console.log("VERIFIED", name, arch.trim(), stats.trim());
+    }
+  } finally {
+    if (player) {
+      player.stdin.end("quit\n");
+    }
+  }
+}
+if (scene === "fireflies") await fireflies();
+else if (scene === "english") {
   await english();
   await rental();
 } else if (tide) await tidepool();

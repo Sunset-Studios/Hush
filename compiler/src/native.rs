@@ -72,6 +72,9 @@ pub fn runtime(
         "const REAL_INPUT: bool = false;\nconst REAL_OUTPUT: bool = false;\nfn export(_: &[i64],_:&str)->Result<(),String>{Err(\"this project does not emit bytes\".into())}\n"
     };
     include_str!("runtime.rs.in")
+        .replace("/* application commands */", if records.contains("mod application {") {
+            r#"if args.is_empty() || args[0].starts_with("--") && args[0] != "--hush-check" { return application::start(&args); }"#
+        } else {""})
         .replace("/* numeric defaults */", defaults)
         .replace(
             "/* record store */",
@@ -130,6 +133,9 @@ pub fn link_units(
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir)
         .args(["main.rs", "--edition=2024", "-o", "candidate"]);
+    if records.contains("mod application {") {
+        cmd.arg("-Copt-level=3");
+    }
     for unit in units {
         cmd.arg(format!("-Clink-arg={unit}.o"));
     }

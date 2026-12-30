@@ -1,0 +1,311 @@
+
+mod application {
+use super::{Outcome,Output,check};
+use std::{io::{self,BufRead,Write},time::{Duration,Instant}};
+const SIZE:(usize,usize)=/* canvas */;
+const N:usize=/* population */;
+const R:f64=/* radius */;
+const RANGE:f64=/* range */;
+const CONTACT:bool=/* contact */;
+const COLOR:[u8;3]=/* color */;
+const DT:f64=1.0/60.0;
+
+#[derive(Clone,Copy,Default,Debug)]
+struct Body { x:f64,y:f64,vx:f64,vy:f64 }
+
+/// The application frontend emits one arithmetic-only function. It cannot
+/// allocate records or access the output stream. Keep its counters on stack.
+fn evaluate(args:[f64;4])->Result<f64,String>{
+    unsafe extern "C" {
+        fn hush_run(data:*const i64,len:usize,arena:*mut i64,end:*mut i64,counters:*mut usize,table:*const f64,output:*mut Output)->Outcome;
+    }
+    let mut stats=[0usize;2];
+    let mut output=Output{data:std::ptr::null_mut(),length:0,capacity:0,worker:0,workers:1,root:0,base:0};
+    let null=std::ptr::null_mut();
+    let value=check(unsafe{hush_run(args.as_ptr().cast(),4,null,null,stats.as_mut_ptr(),std::ptr::null(),&mut output)})?;
+    let v=f64::from_bits(value as u64);
+    if !v.is_finite(){return Err("nonfinite application result".into())}
+    Ok(v)
+}
+
+struct World{
+    bodies:Vec<Body>,
+    heads:Vec<usize>,
+    scratch:Vec<Body>,
+    cols:usize,
+    side:f64,
+    pixels:Vec<u8>,
+    tick:u64,
+}
+
+impl World {
+    fn new(n:usize)->Self{
+        let side=RANGE.max(2.0*R).max(2.0);
+        let cols=(SIZE.0 as f64/side).ceil() as usize+2;
+        let rows=(SIZE.1 as f64/side).ceil() as usize+2;
+        let mut seed=1977u32;
+        let mut random=||{ seed=seed.wrapping_mul(1664525).wrapping_add(1013904223); seed as f64/4294967296.0 };
+        let bodies=(0..n).map(|_|Body{x:R+random()*(SIZE.0 as f64-2.0*R),y:R+random()*(SIZE.1 as f64-2.0*R),vx:random()*40.0-20.0,vy:random()*40.0-20.0}).collect();
+        Self{bodies,heads:vec![usize::MAX;rows*cols],scratch:vec![Body::default();n],cols,side,pixels:vec![0;SIZE.0*SIZE.1*3],tick:0}
+    }
+
+    fn axis(x:&mut f64,v:&mut f64,size:usize)->Result<(),String>{
+        let hi=size as f64-R;
+        let next=evaluate([0.0,*x,*v,DT])?;
+        *x=next.clamp(R,hi);
+        if (next<=R && *v<0.0)||(next>=hi && *v>0.0){*v = -*v;}
+        Ok(())
+    }
+
+    fn interact(a:&mut Body,b:&mut Body,gravity:bool)->Result<(),String>{
+        let dx=b.x-a.x;
+        let dy=b.y-a.y;
+        let r2=dx*dx+dy*dy;
+        let contact=CONTACT && r2<=4.0*R*R;
+        let attract=gravity && RANGE>0.0 && r2<=RANGE*RANGE;
+        if (!contact && !attract) || r2==0.0{return Ok(())}
+        let d=r2.sqrt();
+        let (nx,ny)=(dx/d,dy/d);
+        let mut dv=if attract {evaluate([1.0,d.max(2.0*R),0.0,0.0])?*DT} else {0.0};
+        if contact {
+            let closing=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;
+            if closing>0.0 {dv-=evaluate([2.0,closing,0.0,0.0])?;}
+        }
+        a.vx+=nx*dv; a.vy+=ny*dv;
+        b.vx-=nx*dv; b.vy-=ny*dv;
+        Ok(())
+    }
+
+    /// Counting sort places neighboring bodies in contiguous rows. Inspect
+    /// the preceding three cells above and one to the left, plus earlier
+    /// entries in the current cell. Each pair gets a single symmetric update.
+    fn neighbors(&mut self)->Result<(),String>{
+        let cols=self.cols;
+        let scale=1.0/self.side;
+        let key=|a:&Body|(1+(a.y*scale) as usize)*cols+1+(a.x*scale) as usize;
+        self.heads.fill(0);
+        for p in &self.bodies {self.heads[key(p)]+=1;}
+        let mut offset=0;
+        for count in &mut self.heads{
+            offset+=*count;
+            *count=offset;
+        }
+        for p in self.bodies.iter().rev(){
+            let end=&mut self.heads[key(p)];
+            *end-=1;
+            self.scratch[*end]=*p;
+        }
+        std::mem::swap(&mut self.scratch,&mut self.bodies);
+        let mut budget=self.bodies.len()*256;
+        for i in 0..self.bodies.len(){
+            let (before,after)=self.bodies.split_at_mut(i);
+            let a=&mut after[0];
+            let c=key(a);
+            let above=self.heads[c-cols-1]..self.heads[c-cols+2];
+            let left=self.heads[c-1]..i;
+            for range in [above,left] {
+                budget=budget.checked_sub(range.len()).ok_or("neighborhood too dense for this frame")?;
+                for b in &mut before[range] {Self::interact(a,b,true)?;}
+            }
+        }
+        Ok(())
+    }
+    fn step(&mut self)->Result<(),String>{
+        if RANGE>0.0 || CONTACT {self.neighbors()?;}
+        self.advance()
+    }
+    fn advance(&mut self)->Result<(),String>{
+        for p in &mut self.bodies{
+            Self::axis(&mut p.x,&mut p.vx,SIZE.0)?;
+            Self::axis(&mut p.y,&mut p.vy,SIZE.1)?;
+        }
+        self.tick+=1;
+        Ok(())
+    }
+
+    fn draw(&mut self){
+        self.pixels.fill(9);
+        let r=R.floor() as isize;
+        for p in &self.bodies{
+            let (x,y)=(p.x as isize,p.y as isize);
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx*dx+dy*dy>r*r {continue}
+                    let (i,j)=((x+dx) as usize,(y+dy) as usize);
+                    if i<SIZE.0 && j<SIZE.1 {
+                        let k=3*(j*SIZE.0+i);
+                        self.pixels[k..k+3].copy_from_slice(&COLOR);
+                    }
+                }
+            }
+        }
+    }
+
+    fn render(&mut self,frames:usize,path:Option<&str>)->Result<(),String>{
+        let start=Instant::now();
+        for _ in 0..frames { self.step()?; self.draw(); std::hint::black_box(&self.pixels); }
+        let elapsed=start.elapsed().as_secs_f64();
+        println!("population={N} frames={frames} fps={:.2} ms={:.3} range={RANGE} contact={CONTACT}",frames as f64/elapsed,elapsed*1000.0/frames as f64);
+        if let Some(path)=path{
+            let mut file=std::fs::File::create_new(path).map_err(|e|e.to_string())?;
+            write!(file,"P6\n{} {}\n255\n",SIZE.0,SIZE.1).and_then(|_|file.write_all(&self.pixels)).map_err(|e|e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+fn pair(input:&str,gravity:bool)->Result<(),String>{
+    let nums=super::parse_array(input,true)?;
+    if nums.len()!=8{return Err("expected two sets of x,y,vx,vy".into())}
+    let mut w=World::new(2);
+    for (p,v) in w.bodies.iter_mut().zip(nums.chunks_exact(4)){
+        let n=|i:usize|f64::from_bits(v[i] as u64);
+        *p=Body{x:n(0),y:n(1),vx:n(2),vy:n(3)};
+        if !(R..=SIZE.0 as f64-R).contains(&p.x)||!(R..=SIZE.1 as f64-R).contains(&p.y){return Err("position outside canvas".into())}
+    }
+    let (a,b)=w.bodies.split_at_mut(1);
+    World::interact(&mut a[0],&mut b[0],gravity)?;
+    w.advance()?;
+    println!("{:?}",w.bodies.iter().flat_map(|p|[p.x,p.y,p.vx,p.vy]).collect::<Vec<_>>());
+    Ok(())
+}
+
+fn snapshot(w:&World)->Result<(),String>{
+    let mut out=io::BufWriter::new(io::stdout().lock());
+    for v in [w.tick,w.bodies.len() as u64] {
+        out.write_all(&v.to_le_bytes()).map_err(|e|e.to_string())?;
+    }
+    for p in &w.bodies {
+        for v in [p.x,p.y,p.vx,p.vy]{
+            out.write_all(&v.to_le_bytes()).map_err(|e|e.to_string())?;
+        }
+    }
+    out.flush().map_err(|e|e.to_string())
+}
+
+fn restore(w:&mut World)->Result<(),String>{
+    use std::io::Read;
+    let mut input=io::stdin().lock();
+    let mut word=||{
+        let mut b=[0u8;8];
+        input.read_exact(&mut b).map_err(|e|e.to_string())?;
+        Ok::<_,String>(u64::from_le_bytes(b))
+    };
+    w.tick=word()?;
+    let n=word()?;
+    if n>250000 || w.tick>i64::MAX as u64{return Err("invalid snapshot".into())}
+    for i in 0..n as usize{
+        let mut num=||{
+            let v=f64::from_bits(word()?);
+            if v.is_finite(){Ok(v)}else{Err("nonfinite state".to_string())}
+        };
+        let p=Body{x:num()?.clamp(R,SIZE.0 as f64-R),y:num()?.clamp(R,SIZE.1 as f64-R),vx:num()?,vy:num()?};
+        if i<N {w.bodies[i]=p;}
+    }
+    eprintln!("Resumed {} bodies at tick {}",N.min(n as usize),w.tick);
+    Ok(())
+}
+
+fn commands()->std::sync::mpsc::Receiver<String>{
+    let (tx,rx)=std::sync::mpsc::sync_channel(16);
+    std::thread::spawn(move||{
+        for line in io::stdin().lock().lines().map_while(Result::ok){
+            if tx.send(line).is_err(){return}
+        }
+        let _=tx.send("quit".into());
+    });
+    rx
+}
+
+/// The supervisor restarts the published executable only on request. The
+/// state travels over pipes, with no disk checkpoint or code loaded in place.
+fn live()->Result<(),String>{
+    use std::process::{Command,Stdio};
+    let rx=commands();
+    let path=std::env::current_exe().map_err(|e|e.to_string())?;
+    let mut state=vec![];
+    loop {
+        let mut child=Command::new(&path).arg("--session").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e|e.to_string())?;
+        let mut pipe=child.stdin.take().unwrap();
+        let mut send=||->Result<(),String>{
+            writeln!(pipe,"{}",if state.is_empty(){"start"}else{"restore"}).map_err(|e|e.to_string())?;
+            pipe.write_all(&state).map_err(|e|e.to_string())?;
+            loop{
+                if child.try_wait().map_err(|e|e.to_string())?.is_some(){break}
+                if let Ok(line)=rx.recv_timeout(Duration::from_millis(50)){
+                    writeln!(pipe,"{line}").map_err(|e|e.to_string())?;
+                    if matches!(line.trim(),"reload"|"quit"){break}
+                }
+            }
+            Ok(())
+        };
+        let result=send();
+        drop(pipe);
+        let output=child.wait_with_output().map_err(|e|e.to_string())?;
+        result?;
+        if !output.status.success(){return Err("application stopped".into())}
+        state=output.stdout;
+        if state.is_empty(){return Ok(())}
+    }
+}
+
+fn session()->Result<(),String>{
+    let mut w=World::new(N);
+    let mut mode=String::new();
+    io::stdin().read_line(&mut mode).map_err(|e|e.to_string())?;
+    if mode.trim()=="restore"{restore(&mut w)?;}
+    let rx=commands();
+    let mut paused=false;
+    let mut last=Instant::now();
+    let mut display=Instant::now();
+    let mut elapsed=Duration::ZERO;
+    eprint!("\x1b[2J");
+    loop {
+        while let Ok(line)=rx.try_recv(){
+            match line.trim(){
+                "quit"=>return Ok(()),
+                "reload"=>return snapshot(&w),
+                "pause"=>paused=!paused,
+                "reset"=>w=World::new(N),
+                "push"=>for p in &mut w.bodies{p.vx+=15.0},
+                _=>{}
+            }
+        }
+        let now=Instant::now();
+        if !paused {elapsed+=(now-last).min(Duration::from_millis(100));}
+        last=now;
+        while elapsed>=Duration::from_secs_f64(DT){
+            w.step()?;
+            elapsed-=Duration::from_secs_f64(DT);
+        }
+        if display.elapsed()>=Duration::from_millis(33){
+            let mut cells=[[0u32;80];24];
+            for p in &w.bodies{
+                cells[(p.y*24.0/SIZE.1 as f64) as usize][(p.x*80.0/SIZE.0 as f64) as usize]+=1;
+            }
+            let mut view=format!("\x1b[H{N} bodies | tick {} | pause / push / reset / reload / quit + Enter\x1b[K\n\x1b[38;2;{};{};{}m",w.tick,COLOR[0],COLOR[1],COLOR[2]);
+            for row in cells{
+                for n in row {view.push(if n==0{' '}else{b" .:-+*#%@"[((n as usize*1920*4/N).max(1)).min(8)] as char});}
+                view.push('\n');
+            }
+            eprint!("{view}\x1b[0m");
+            display=now;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub fn start(args:&[String])->Result<(),String>{
+    match args {
+        []=>live(),
+        [flag] if flag=="--live"=>live(),
+        [flag] if flag=="--session"=>session(),
+        [flag,values] if flag=="--pair"||flag=="--isolated"=>pair(values,flag=="--pair"),
+        [flag,n,rest @ ..] if flag=="--frames" && rest.len()<=1=>{
+            let frames=n.parse::<usize>().ok().filter(|n|(1..=36000).contains(n)).ok_or("expected 1–36000 frames")?;
+            World::new(N).render(frames,rest.first().map(String::as_str))
+        }
+        _=>Err("use --live, --frames N [frame.ppm] or --pair '[x,y,vx,vy,x,y,vx,vy]'".into())
+    }
+}
+}
