@@ -150,6 +150,9 @@ impl Compiler {
                 application::FOREIGN,
                 application::FOREIGN_MEMORY.as_str(),
                 application::CANVAS,
+                application::batch::SESSION,
+                application::batch::RECORDS,
+                application::batch::POOL,
                 application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
                 include_str!("../prompts/task_plan.md"),
@@ -772,7 +775,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         }
         if self.native && self.application.is_some() {
             fs::rename(dir.join("native.c"), self.cache.join("native.c"))?;
-            for file in ["codec.c", "foreign.c"] {
+            for file in ["codec.c", "foreign.c", "batch.c"] {
                 if dir.join(file).exists() {
                     fs::rename(dir.join(file), self.cache.join(file))?;
                 } else if self.cache.join(file).is_file() {

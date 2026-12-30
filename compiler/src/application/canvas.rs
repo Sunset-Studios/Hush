@@ -52,7 +52,7 @@ pub struct Plan {
     pub(super) space: Option<spatial::Space>,
 }
 
-fn color(s: &str) -> Result<[u8; 3]> {
+pub(super) fn color(s: &str) -> Result<[u8; 3]> {
     let s = s.strip_prefix('#').unwrap_or(s);
     ensure!(
         s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()),

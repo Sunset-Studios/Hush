@@ -14,6 +14,7 @@ mod canvas;
 mod discovery;
 mod foreign;
 pub use foreign::Example as ForeignExample;
+pub(crate) use foreign::batch;
 pub const FOREIGN: &str = include_str!("../prompts/foreign.md");
 pub static FOREIGN_MEMORY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     FOREIGN.replace("exactly these keys", "these required keys")
@@ -32,7 +33,11 @@ fn template(implementation: &str) -> String {
 
 impl Plan {
     pub fn runtime(&self) -> Result<String> {
-        Ok(self.plan.runtime()?.replace(
+        let batch=match &self.batch{
+            Some(b)=>b.runtime()?,
+            None=>"const POOL:Option<(usize,usize,[u8;3])>=None; const PANEL:Option<[usize;4]>=None; fn batch(_: &mut [Row])->Result<(),String>{Ok(())}".into(),
+        };
+        Ok(self.plan.runtime()?.replace("/* batch */", &batch).replace(
             "/* window */",
             &bindings::emit(
                 self.bindings.as_ref(),
@@ -46,6 +51,8 @@ impl Plan {
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) batch: Option<batch::Lock>,
     plan: canvas::Plan,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bindings: Option<bindings::Lock>,
@@ -95,6 +102,12 @@ impl Compiler {
                 .map(serde_json::from_value::<Plan>)
                 .transpose()?
         };
+        let batch = if canvas && foreign.is_none() {
+            self.batch(brief, saved.as_ref().and_then(|s| s.batch.as_ref()))?
+        } else {
+            None
+        };
+        let features = features.or_else(|| batch.as_ref().map(|_| brief));
         let locks = if let Some(text) = foreign {
             self.foreign(text, saved.as_ref().map_or(&[], |s| s.foreign.as_slice()))?
         } else {
@@ -130,13 +143,24 @@ impl Compiler {
             );
             &extended
         };
-        let fingerprint = if canvas {
+        let fingerprint = if let Some(batch) = &batch {
+            hash((prompt, brief, batch))?
+        } else if canvas {
             hash((prompt, brief))?
         } else {
             hash((prompt, EXCHANGE, brief))?
         };
         let cached = saved.filter(|s| s.fingerprint == fingerprint);
-        let mut snapshot = if let Some(saved) = cached {
+        let mut snapshot = if let Some(b) = &batch {
+            Plan {
+                fingerprint,
+                plan: b.canvas()?,
+                batch: None,
+                bindings: cached.and_then(|c| c.bindings),
+                discovery: None,
+                foreign: vec![],
+            }
+        } else if let Some(saved) = cached {
             self.event("Reusing application");
             saved
         } else {
@@ -144,6 +168,7 @@ impl Compiler {
             self.event("Planning the 2D application");
             let mut reply = self.request(prompt, Value::String(brief.into()))?;
             Plan {
+                batch: None,
                 bindings: None,
                 discovery: None,
                 foreign: vec![],
@@ -227,6 +252,7 @@ impl Compiler {
         } else {
             None
         };
+        snapshot.batch = batch;
         snapshot.foreign = locks;
         snapshot.plan.imports = imports;
         let source = snapshot.plan.source()?;

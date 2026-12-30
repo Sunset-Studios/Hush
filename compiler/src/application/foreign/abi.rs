@@ -6,9 +6,10 @@ use crate::ir::foreign::*;
 use crate::ir::Prototype as Function;
 #[derive(Default)]
 pub(super) struct Api {
-    records: layout::Records,
+    pub(super) records: layout::Records,
+    pub(super) handles: BTreeMap<String, String>,
     header: Option<PathBuf>,
-    functions: BTreeMap<String, Function>,
+    pub(super) functions: BTreeMap<String, Function>,
     callbacks: BTreeMap<String, Function>,
 }
 
@@ -90,6 +91,18 @@ impl Api {
             records: layout::records(text),
             ..Self::default()
         };
+        for part in text.split(';') {
+            if let Some((ty, name)) = part
+                .trim()
+                .strip_prefix("typedef struct ")
+                .and_then(split_name)
+                && let Some(record) = ty.strip_suffix('*')
+                && ident(record)
+                && api.records.contains_key(record)
+            {
+                api.handles.insert(name, record.to_string());
+            }
+        }
         let mut aliases = BTreeMap::<String, String>::new();
         for decl in text.split(';') {
             let decl = decl.trim().trim_start_matches("extern ");

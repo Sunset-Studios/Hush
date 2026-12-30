@@ -320,6 +320,9 @@ impl Plan {
         } else {
             foreign::link(&self.foreign, dir, &mut link, &mut notices)?;
         }
+        if let Some(b) = &self.batch {
+            b.link(dir, &mut link, &mut notices)?;
+        }
         fs::write(dir.join("notices.txt"), notices)?;
         fs::write(dir.join("headers.c"), &includes)?;
         let headers = Command::new("cc")

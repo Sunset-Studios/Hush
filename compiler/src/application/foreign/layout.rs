@@ -71,13 +71,13 @@ pub(super) fn records(text: &str) -> Records {
     records
 }
 
-struct Field {
-    name: String,
-    ty: String,
-    array: bool,
+pub(super) struct Field {
+    pub(super) name: String,
+    pub(super) ty: String,
+    pub(super) array: bool,
 }
 
-fn fields(records: &Records, record: &str) -> Result<Vec<Field>> {
+pub(super) fn fields(records: &Records, record: &str) -> Result<Vec<Field>> {
     let body = records
         .get(record)
         .with_context(|| format!("missing public layout for {record}"))?;

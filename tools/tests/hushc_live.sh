@@ -32,7 +32,9 @@ run_route() {
     if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
     if curl -fs http://127.0.0.1:18085/health >/dev/null; then
       export HUSH_CONTEXT_TOKENS=4096 HUSHC_BIN="$PWD/compiler/target/debug/hushc"
-      if [[ -n ${HUSHC_EVOLUTION:-} ]]; then
+      if [[ ${HUSHC_EVOLUTION:-} == sandbox ]]; then
+        HUSHC_BRIEF="$RUNNER_TEMP/offline-examples/sandbox/Canvas.md" node tools/tests/hushc_live_sandbox.mjs
+      elif [[ -n ${HUSHC_EVOLUTION:-} ]]; then
         node tools/tests/hushc_live_evolution.mjs
       else
         node tools/tests/hushc_live.mjs "$@"

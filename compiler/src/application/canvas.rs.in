@@ -1,5 +1,6 @@
 
     /* descriptors */
+    /* batch */
     /* grid */
     #[derive(Clone, Copy)]
     enum Op {
@@ -123,7 +124,9 @@
             Ok(())
         }
         fn advance(&mut self, mask: usize) -> Result<(), String> {
-            if let Some(grid) = &mut self.grid {
+            if POOL.is_some(){
+                batch(&mut self.rows)?;
+            } else if let Some(grid) = &mut self.grid {
                 grid.apply(&mut self.rows, self.tick, mask)?;
             } else {
                 for (i, row) in self.rows.iter_mut().enumerate() {
@@ -147,6 +150,11 @@
                 .ok()
                 .filter(|v| v.is_finite() && words.next().is_none())
                 .ok_or("expected one finite argument")?;
+            if let Some((slot,_,_))=POOL{
+                let (i,row)=self.rows.iter_mut().enumerate().find(|(_,r)|r[slot]==0.).ok_or("collection full")?;
+                *row=Self::callback(ops,row,i,self.tick,value)?;
+                return Ok(());
+            }
             self.apply(ops, value)
         }
 
@@ -158,6 +166,12 @@
                     p.copy_from_slice(&BACKGROUND);
                 }
             }
+            if let Some([x,y,w,h])=PANEL{
+                for line in y..y+h{
+                    let base=3*(line*SIZE.0+x);
+                    for pixel in self.pixels[base..base+3*w].chunks_exact_mut(3){pixel.copy_from_slice(&[82,100,124]);}
+                }
+            }
             let mut budget = 64_000_000usize;
             // A single fixed-color circle layer is order independent.
             let grid = if SHAPES.is_empty() && CIRCLES.len() == 1 {
@@ -167,7 +181,9 @@
             };
             let rows = Self::ordered(&self.rows, grid);
             for (i, row) in rows.iter().enumerate() {
+                if POOL.is_some_and(|(slot,_,_)|row[slot]==0.){continue;}
                 for &(a, b, r, color) in CIRCLES {
+                    let color=match POOL{Some((_,signal,on)) if row[signal]!=0.=>on,_=>color};
                     let x = row[a] as i32;
                     let y = row[b] as i32;
                     let r = r as i32;

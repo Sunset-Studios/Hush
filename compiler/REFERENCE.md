@@ -779,3 +779,31 @@ Use `hushc inspect PROJECT --ir` to see `MemoryEntry`, `ForeignLoad`,
 `ForeignStore` and `ForeignCall`. Each kernel compiles as a separate cached
 unit. The C adapter handles construction, locking and release. The ARM64
 and x86-64 backends generate the loop and field accesses.
+
+### Discover a native session for a collection
+
+The [sandbox](examples/sandbox/Canvas.md) starts from one English brief. The
+trusted inventory pins upstream source and build options. The model reads
+public declarations and chooses the lifecycle calls, record fields, commands,
+rendering and persistence. From the repository root, run
+
+```sh
+export HUSHC_SOURCES="$PWD/tools/tests/hushc_sandbox_sources.json"
+hushc build compiler/examples/sandbox --model MODEL
+cd compiler/examples/sandbox
+./build/program --window
+```
+
+Type `drop 320` and press Enter. Wait for contact, then drop a second disk.
+Use `save scene.sqlite`, `reset` and `load scene.sqlite`. Press Space to pause.
+The build requires a running model provider. Only use reviewed libraries
+whose lifecycle matches the requested operations.
+
+For this mode name a trusted package directly in Canvas.md. hushc supports
+a global session with zero-argument start, update and shutdown calls, numeric
+configuration and constructors taking a two-component floating record followed
+by floating parameters. Each tick rebuilds the library session from occupied
+rows, advances it once, copies selected fields back and releases the session.
+Hidden solver state does not survive the tick. The collection starts empty and
+can hold up to 32 items plus an optional fixed instance. Use a smaller capacity
+when required by the library. Save files contain numeric state, never pointers.

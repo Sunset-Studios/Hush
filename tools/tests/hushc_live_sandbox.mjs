@@ -1,0 +1,132 @@
+// The only project input is the user's brief. The assertions below never enter prompts.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Gateway } from "../../desktop/gateway.js";
+
+const out = process.env.HUSHC_EVIDENCE;
+mkdirSync(out, { recursive: true });
+const project = mkdtempSync(path.join(tmpdir(), "sandbox-"));
+const file = (name) => path.join(project, name);
+console.log("Project", project);
+const binary = file("build/program");
+const gateway = new Gateway(file(".gateway-cache"));
+const model = "qwen2.5-coder-3b";
+gateway.url = "http://127.0.0.1:18085";
+gateway.router_key = "local";
+gateway.state = "ready";
+assert.ok(
+  (await (await fetch(gateway.url + "/v1/models")).json()).data.some((entry) => entry.id === model)
+);
+const turns = [];
+const request = gateway.request.bind(gateway);
+gateway.request = async (...args) => {
+  const answer = await request(...args);
+  if (args[0] === "/v1/chat/completions") {
+    const response = answer.choices[0].message.content;
+    turns.push({ messages: args[1].messages, response });
+    writeFileSync(path.join(out, "turns.json"), JSON.stringify(turns, null, 2));
+    console.log("Qwen", turns.length, response);
+  }
+  return answer;
+};
+async function command(content) {
+  return gateway.invoke(
+    "agent",
+    { project, model, messages: [{ role: "user", content }] },
+    (event) => {
+      if (event.state === "status") console.log(event.label);
+    },
+    project
+  );
+}
+process.env.HUSHC_SOURCES = path.resolve("tools/tests/hushc_sandbox_sources.json");
+copyFileSync(process.env.HUSHC_BRIEF || "compiler/examples/sandbox/Canvas.md", file("Canvas.md"));
+assert.deepEqual(readdirSync(project), ["Canvas.md"]);
+const result = await command("/hushc build");
+assert.ok(turns.length >= 4 && result.turn_usage.output > 0);
+const calls = turns.length;
+await command("/hushc verify");
+assert.equal(turns.length, calls);
+for (const name of ["Canvas.md", ".hush/hushc.lock", ".hush/graph.json", ".hush/batch.c"]) {
+  copyFileSync(file(name), path.join(out, path.basename(name)));
+}
+const lock = JSON.parse(readFileSync(file(".hush/hushc.lock")));
+const graph = JSON.parse(readFileSync(file(".hush/graph.json")));
+assert.equal(lock.batch.package, "physac");
+for (const symbol of [
+  "CreatePhysicsBodyCircle",
+  "CreatePhysicsBodyRectangle",
+  "UpdatePhysics",
+  "ClosePhysics",
+]) {
+  assert.ok(graph.nodes["extern/physac/" + symbol], symbol);
+}
+const opts = { cwd: project, timeout: 30000, maxBuffer: 96 * 1024 * 1024 };
+const run = (...args) => execFileSync(binary, args, opts);
+const scene = (...actions) => JSON.parse(run("--do", ...actions));
+const active = ({ fields, rows }) =>
+  rows
+    .map((row) => Object.fromEntries(fields.map((key, i) => [key, row[i]])))
+    .filter((r) => r.occupied);
+const start = scene("drop 320");
+assert.equal(start.rows.length, 8);
+assert.equal(active(start).length, 1);
+const [first] = active(start);
+assert.equal(first.position_x, 320);
+assert.equal(first.position_y, 30);
+const falling = scene("drop 320", "step 6");
+const [moving] = active(falling);
+assert.ok(moving.position_y > 30 && moving.position_y < 330 && !moving.isGrounded);
+const grounded = scene("drop 320", "step 100");
+const [contact] = active(grounded);
+console.log({ first, moving, contact });
+assert.ok(Math.abs(contact.position_y - 330) < 5 && contact.isGrounded);
+const stacked = active(scene("drop 320", "step 100", "drop 320", "step 100"));
+console.log("Stack", stacked);
+assert.equal(stacked.length, 2);
+assert.ok(Math.abs(stacked[0].position_y - 330) < 5);
+assert.ok(Math.abs(stacked[1].position_y - 310) < 5);
+const saved = scene("drop 200", "step 8", "drop 400", "step 4", "save test.sqlite");
+assert.deepEqual(scene("load test.sqlite"), saved);
+assert.deepEqual(
+  scene("load test.sqlite", "step 24"),
+  scene("drop 200", "step 8", "drop 400", "step 28")
+);
+const drops = Array.from({ length: 8 }, (_, i) => "drop " + (40 + i * 80));
+assert.equal(active(scene(...drops, "step 100")).length, 8);
+const overflow = spawnSync(binary, ["--do", ...drops, "drop 123"], opts);
+assert.ok(overflow.status && overflow.stderr.toString().includes("collection full"));
+const pixel = (rgb, x, y) => rgb.subarray((y * 640 + x) * 3, (y * 640 + x) * 3 + 3);
+for (const [count, item, tag] of [
+  [6, moving, "fall"],
+  [100, contact, "contact"],
+]) {
+  const rgb = run("--rgb", String(count), "drop 320").subarray(-640 * 360 * 3);
+  const [r, g, b] = pixel(rgb, Math.floor(item.position_x), Math.floor(item.position_y));
+  assert.ok(r > 190 && b < 150 && (tag === "contact" ? g < 100 : g > 130), tag);
+  assert.notDeepEqual(pixel(rgb, 320, 350), pixel(rgb, 320, 5));
+  writeFileSync(
+    path.join(out, tag + ".ppm"),
+    Buffer.concat([Buffer.from("P6\n640 360\n255\n"), rgb])
+  );
+}
+execFileSync(binary, ["--window", "3"], {
+  ...opts,
+  env: { ...process.env, SDL_VIDEODRIVER: "dummy" },
+});
+const stats = run("--budget", "240", "60", ...drops).toString();
+console.log("PASS", model, calls, stats);
+writeFileSync(
+  path.join(out, "result.json"),
+  JSON.stringify({ model, calls, stats, falling, grounded, stacked, saved }, null, 2)
+);

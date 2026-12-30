@@ -238,13 +238,15 @@ mod application {
 
             [flag] if flag == "--window" => window(None),
             [flag, n] if flag == "--window" => window(Some(frames(n)?)),
-            [flag, n, fps] if flag == "--budget" => {
+            [flag, n, fps, actions @ ..] if flag == "--budget" => {
                 let target = fps
                     .parse::<f64>()
                     .ok()
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .ok_or("expected positive FPS")?;
-                World::create()?.render(frames(n)?, None, Some(target))
+                let mut world=World::create()?;
+                for action in actions {world.action(action)?;}
+                world.render(frames(n)?,None,Some(target))
             }
             [flag, n, actions @ ..] if flag == "--rgb" => {
                 let frames = frames(n)?;

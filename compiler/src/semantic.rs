@@ -265,6 +265,12 @@ impl Graph {
             self.nodes.get_mut(&id).unwrap().shape = shape;
         }
         let mut deps = vec!["fn/run".into()];
+        deps.extend(
+            self.nodes
+                .iter()
+                .filter(|(_, n)| n.kind == "batch")
+                .map(|(id, _)| id.clone()),
+        );
         if let Some(shared) = &source.shared {
             deps.push(format!("fn/{shared}"));
         }
@@ -327,6 +333,24 @@ impl Graph {
         }
         if let Some(source) = &p.pointer {
             if let Some(app) = &c.application {
+                if let Some(b) = &app.batch {
+                    let package = format!("package/{}", b.package);
+                    g.insert(&package, "package", "Canvas.md", &b.pin, vec![])?;
+                    let mut deps = vec![];
+                    for (symbol, prototype) in &b.declarations {
+                        let id = format!("extern/{}/{symbol}", b.package);
+                        g.insert(&id, "extern", "Canvas.md", prototype, vec![package.clone()])?;
+                        g.declarations.insert(id.clone(), prototype.clone());
+                        deps.push(id);
+                    }
+                    g.insert(
+                        &format!("batch/{}", b.package),
+                        "batch",
+                        "Canvas.md",
+                        b,
+                        deps,
+                    )?;
+                }
                 for f in app.foreign_nodes() {
                     let package = format!("package/{}", f.package);
                     if !g.nodes.contains_key(&package) {

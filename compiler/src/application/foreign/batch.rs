@@ -1,0 +1,540 @@
+//! A synchronous batch owns its C handles for a single tick. Persistent
+//! numeric columns can be saved, restored and replayed without C pointers.
+use super::*;
+use crate::ir::Prototype;
+use abi::Api;
+use serde::de::DeserializeOwned;
+
+pub(crate) const SESSION: &str = include_str!("../../../prompts/session.md");
+pub(crate) const RECORDS: &str = include_str!("../../../prompts/records.md");
+pub(crate) const POOL: &str = include_str!("../../../prompts/pool.md");
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Session {
+    begin: String,
+    end: String,
+    advance: String,
+    create: String,
+    fixed: Option<String>,
+    configure: BTreeMap<String, Vec<f64>>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Columns {
+    axes: [String; 2],
+    state: Vec<String>,
+    signal: String,
+    args: Vec<f64>,
+    fixed_args: Vec<f64>,
+    fixed_set: BTreeMap<String, Value>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Pool {
+    width: usize,
+    height: usize,
+    capacity: usize,
+    command: String,
+    spawn: [Value; 2],
+    radius: f64,
+    background: String,
+    color: String,
+    highlight: String,
+    panel: Option<[usize; 4]>,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Lock {
+    fingerprint: String,
+    pub(crate) package: String,
+    pub(crate) pin: String,
+    session: Session,
+    columns: Columns,
+    pool: Pool,
+    #[serde(skip)]
+    pub(crate) declarations: BTreeMap<String, Prototype>,
+    #[serde(skip)]
+    sdk: PathBuf,
+    #[serde(skip)]
+    source: String,
+}
+
+fn paths(api: &Api, record: &str) -> Result<BTreeMap<String, String>> {
+    let mut fields = BTreeMap::new();
+    for field in layout::fields(&api.records, record)? {
+        if field.array {
+            continue;
+        }
+        if api.records.contains_key(&field.ty) {
+            for member in layout::fields(&api.records, &field.ty)? {
+                if !member.array && matches!(member.ty.as_str(), "float" | "double") {
+                    fields.insert(format!("{}.{}", field.name, member.name), member.ty);
+                }
+            }
+        } else if matches!(field.ty.as_str(), "float" | "double" | "bool" | "_Bool") {
+            fields.insert(field.name, field.ty);
+        }
+    }
+    Ok(fields)
+}
+
+fn constructor(api: &Api, f: &Prototype) -> Result<(String, usize)> {
+    let (ty, _) = f.args.first().context("expected a vector parameter")?;
+    let fields = layout::fields(&api.records, ty)?;
+    ensure!(
+        fields.len() == 2
+            && fields
+                .iter()
+                .all(|f| !f.array && matches!(f.ty.as_str(), "float" | "double"))
+            && f.args[1..]
+                .iter()
+                .all(|(ty, _)| matches!(ty.as_str(), "float" | "double")),
+        "expected a numeric pair followed by floating arguments"
+    );
+    Ok((ty.clone(), f.args.len() - 1))
+}
+fn number(x: f64) -> Result<String> {
+    ensure!(
+        x.is_finite() && x.abs() <= f32::MAX as f64,
+        "invalid numeric constant"
+    );
+    Ok(format!("{x:?}"))
+}
+fn args(v: &[f64]) -> Result<String> {
+    Ok(v.iter()
+        .map(|n| number(*n))
+        .collect::<Result<Vec<_>>>()?
+        .join(","))
+}
+impl Session {
+    fn declarations(&self, api: &Api) -> Result<BTreeMap<String, Prototype>> {
+        let mut selected = BTreeMap::new();
+        for name in [&self.begin, &self.end, &self.advance, &self.create]
+            .into_iter()
+            .chain(&self.fixed)
+            .chain(self.configure.keys())
+        {
+            selected.insert(
+                name.clone(),
+                api.functions
+                    .get(name)
+                    .with_context(|| format!("unknown function {name}"))?
+                    .clone(),
+            );
+        }
+        let stages = [&self.begin, &self.advance, &self.end];
+        ensure!(
+            stages.into_iter().collect::<BTreeSet<_>>().len() == 3,
+            "select distinct lifecycle functions"
+        );
+        for name in stages {
+            let f = &selected[name];
+            ensure!(
+                f.result == "void" && f.args.is_empty(),
+                "expected void {name}(void)"
+            );
+        }
+        for (name, values) in &self.configure {
+            let f = &selected[name];
+            ensure!(
+                f.result == "void"
+                    && !values.is_empty()
+                    && f.args.len() == values.len()
+                    && f.args
+                        .iter()
+                        .all(|(ty, _)| matches!(ty.as_str(), "float" | "double")),
+                "invalid configuration call {name}"
+            );
+            args(values)?;
+        }
+        let ty = &selected[&self.create].result;
+        ensure!(
+            api.handles.contains_key(ty),
+            "expected a public record handle from {}",
+            self.create
+        );
+        for name in [&self.create].into_iter().chain(&self.fixed) {
+            ensure!(
+                &selected[name].result == ty,
+                "constructors must return the same record"
+            );
+            constructor(api, &selected[name])?;
+        }
+        Ok(selected)
+    }
+}
+impl Columns {
+    fn validate(&self, api: &Api, s: &Session, fields: &BTreeMap<String, String>) -> Result<()> {
+        let mut used = BTreeSet::new();
+        ensure!(self.state.len() <= 12, "too many carried fields");
+        for path in self.axes.iter().chain(&self.state) {
+            ensure!(
+                used.insert(path)
+                    && fields
+                        .get(path)
+                        .is_some_and(|t| matches!(t.as_str(), "float" | "double")),
+                "expected unique numeric state path {path}"
+            );
+        }
+        ensure!(
+            fields.contains_key(&self.signal) && used.insert(&self.signal),
+            "select a separate signal field"
+        );
+        let (_, n) = constructor(api, &api.functions[&s.create])?;
+        ensure!(
+            self.args.len() == n,
+            "expected {n} extra constructor arguments"
+        );
+        args(&self.args)?;
+        if let Some(name) = &s.fixed {
+            let (_, n) = constructor(api, &api.functions[name])?;
+            ensure!(
+                self.fixed_args.len() == n + 2,
+                "expected {} fixed arguments",
+                n + 2
+            );
+            args(&self.fixed_args)?;
+        } else {
+            ensure!(
+                self.fixed_args.is_empty() && self.fixed_set.is_empty(),
+                "no fixed constructor"
+            );
+        }
+        for (path, v) in &self.fixed_set {
+            ensure!(fields.contains_key(path), "unknown field {path}");
+            literal(v)?;
+        }
+        Ok(())
+    }
+}
+fn literal(v: &Value) -> Result<String> {
+    if let Some(b) = v.as_bool() {
+        Ok(u8::from(b).to_string())
+    } else {
+        number(v.as_f64().context("expected numeric constant")?)
+    }
+}
+
+impl Pool {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=32).contains(&self.capacity)
+                && (32..=4096).contains(&self.width)
+                && (32..=4096).contains(&self.height)
+                && (1.0..=64.).contains(&self.radius),
+            "invalid collection dimensions"
+        );
+        ensure!(
+            self.spawn.iter().filter(|v| **v == "value").count() == 1
+                && self
+                    .spawn
+                    .iter()
+                    .all(|v| v == "value" || v.as_f64().is_some_and(|n| n.is_finite())),
+            "use one value argument and one numeric coordinate"
+        );
+        ensure!(
+            identifier(&self.command)
+                && !matches!(
+                    self.command.as_str(),
+                    "step" | "reset" | "pause" | "quit" | "reload" | "save" | "load" | "screenshot"
+                ),
+            "invalid command"
+        );
+        for color in [&self.background, &self.color, &self.highlight] {
+            canvas::color(color)?;
+        }
+        if let Some([x, y, w, h]) = self.panel {
+            ensure!(
+                x < self.width && y < self.height && w <= self.width - x && h <= self.height - y,
+                "invalid background panel"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Compiler {
+    fn select_batch<T: DeserializeOwned>(
+        &self,
+        system: &str,
+        question: String,
+        check: impl Fn(&T) -> Result<()>,
+    ) -> Result<T> {
+        let mut input = question.clone();
+        for attempt in 0..3 {
+            let reply = self.request(system, Value::String(input))?;
+            let result = structured::decode::<T>(&reply).and_then(|v| {
+                check(&v)?;
+                Ok(v)
+            });
+            match result {
+                Ok(v) => return Ok(v),
+                Err(e) if attempt < 2 => {
+                    input = format!("{question}\nRejected: {reply}\n{e:#}. Return corrected JSON.")
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+    pub(crate) fn batch(&self, brief: &str, saved: Option<&Lock>) -> Result<Option<Lock>> {
+        let Some(path) = std::env::var_os("HUSHC_SOURCES").map(PathBuf::from) else {
+            ensure!(
+                saved.is_none(),
+                "set HUSHC_SOURCES to replay this application"
+            );
+            return Ok(None);
+        };
+        ensure!(path.is_absolute(), "use an absolute HUSHC_SOURCES path");
+        let inventory: BTreeMap<String, Package> =
+            read_json(&path)?.context("missing source inventory")?;
+        let mut matches = inventory.iter().filter(|(id, _)| {
+            brief
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w.eq_ignore_ascii_case(id))
+        });
+        let Some((package, p)) = matches.next() else {
+            ensure!(saved.is_none(), "missing batch package");
+            return Ok(None);
+        };
+        ensure!(matches.next().is_none(), "name one batch package");
+        let (sdk, header) = p.prepare()?;
+        let pin = hash(p)?;
+        let fingerprint = hash((brief, &pin, SESSION, RECORDS, POOL))?;
+        let saved = saved.filter(|l| l.fingerprint == fingerprint);
+        let path = sdk.join("include").join(header);
+        let api = Api::load(&path)?;
+        let docs = fs::read_to_string(&path)?;
+        let mut functions = String::new();
+        for (name, f) in &api.functions {
+            if f.result != "void" && !api.handles.contains_key(&f.result) {
+                continue;
+            }
+            if f.args
+                .iter()
+                .any(|(ty, _)| api.handles.contains_key(ty) || ty.contains('*'))
+            {
+                continue;
+            }
+            let doc = docs
+                .lines()
+                .find(|line| line.contains(&format!("{name}(")))
+                .and_then(|l| l.split_once("//"))
+                .map_or("", |(_, d)| d.trim());
+            functions += &format!(
+                "{} {name}({}) {doc}\n",
+                f.result,
+                f.args
+                    .iter()
+                    .map(|(t, a)| format!("{t} {a}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        let session = if let Some(l) = saved {
+            l.session.clone()
+        } else {
+            ensure!(
+                self.bridge,
+                "use --model NAME or Hush to discover a batch API"
+            );
+            self.event("Discovering native collection operations");
+            self.select_batch(
+                SESSION,
+                format!("{brief}\nPublic declarations:\n{functions}"),
+                |s: &Session| s.declarations(&api).map(|_| ()),
+            )?
+        };
+        let declarations = session.declarations(&api)?;
+        let record = &api.handles[&declarations[&session.create].result];
+        let fields = paths(&api, record)?;
+        let columns = if let Some(l) = saved {
+            l.columns.clone()
+        } else {
+            let mut description = String::new();
+            for name in [&session.create].into_iter().chain(&session.fixed) {
+                description += &format!(
+                    "{name} arguments: coordinate pair then {:?}\n",
+                    declarations[name].args[1..]
+                        .iter()
+                        .map(|a| &a.1)
+                        .collect::<Vec<_>>()
+                );
+            }
+            let q = format!("{brief}\n{description}Available record paths: {fields:?}");
+            self.select_batch(RECORDS, q, |c: &Columns| {
+                c.validate(&api, &session, &fields)
+            })?
+        };
+        columns.validate(&api, &session, &fields)?;
+        let pool = if let Some(l) = saved {
+            l.pool.clone()
+        } else {
+            self.select_batch(POOL, brief.into(), Pool::validate)?
+        };
+        pool.validate()?;
+        let mut lock = Lock {
+            fingerprint,
+            pin,
+            package: package.clone(),
+            session,
+            columns,
+            pool,
+            declarations,
+            sdk,
+            source: String::new(),
+        };
+        lock.source = lock.emit(&api, header)?;
+        Ok(Some(lock))
+    }
+}
+
+impl Lock {
+    fn names(&self) -> Vec<String> {
+        self.columns
+            .axes
+            .iter()
+            .chain(&self.columns.state)
+            .chain([&self.columns.signal])
+            .map(|s| s.replace('.', "_"))
+            .collect()
+    }
+    fn index(&self, path: &str) -> usize {
+        let mut names = self.names();
+        names.push("occupied".into());
+        names.sort();
+        names
+            .iter()
+            .position(|n| *n == path.replace('.', "_"))
+            .unwrap()
+    }
+    pub(crate) fn canvas(&self) -> Result<canvas::Plan> {
+        use canvas::{Expr, Plan};
+        let p = &self.pool;
+        let names = self.names();
+        let mut init = canvas::Assignments::new();
+        for name in names.iter().cloned().chain(["occupied".into()]) {
+            ensure!(
+                init.insert(name, Expr::Number(0.into())).is_none(),
+                "ambiguous record column"
+            );
+        }
+        let mut spawn = canvas::Assignments::from([("occupied".into(), Expr::Number(1.into()))]);
+        for (name, value) in names.iter().zip(&p.spawn) {
+            spawn.insert(
+                name.clone(),
+                Expr::Text(if value == "value" {
+                    "value".into()
+                } else {
+                    literal(value)?
+                }),
+            );
+        }
+        Ok(Plan {
+            imports: Default::default(),
+            width: p.width,
+            height: p.height,
+            count: p.capacity,
+            background: p.background.clone(),
+            init,
+            update: Default::default(),
+            actions: BTreeMap::from([(p.command.clone(), spawn)]),
+            draw: vec![],
+            circles: vec![canvas::Circle {
+                x: names[0].clone(),
+                y: names[1].clone(),
+                radius: p.radius,
+                color: p.color.clone(),
+            }],
+            space: None,
+        })
+    }
+
+    pub(crate) fn runtime(&self) -> Result<String> {
+        Ok(format!(
+            r#"
+            unsafe extern "C" {{fn hc_batch(data:*mut f64,count:usize)->i32;}}
+            fn batch(rows:&mut [Row])->Result<(),String>{{
+                if unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len())}}!=0{{return Err("native batch failed".into());}}
+                Ok(())
+            }}
+            const POOL:Option<(usize,usize,[u8;3])>=Some(({}, {}, {:?}));
+            const PANEL:Option<[usize;4]>={:?};
+        "#,
+            self.index("occupied"),
+            self.index(&self.columns.signal),
+            canvas::color(&self.pool.highlight)?,
+            self.pool.panel
+        ))
+    }
+
+    fn emit(&self, api: &Api, header: &str) -> Result<String> {
+        let s = &self.session;
+        let c = &self.columns;
+        let create = &self.declarations[&s.create];
+        let ty = &create.result;
+        let stride = self.names().len() + 1;
+        let capacity = self.pool.capacity;
+        let mut code = format!(
+            "#include <math.h>\n#include <stddef.h>\n#include <float.h>\n#include \"{header}\"\nint hc_batch(double *data,size_t n){{\nif(n>{capacity}) return 1;\n{ty} handles[{capacity}]={{0}};\nint status=1;\n{}();\n",
+            s.begin
+        );
+        for (name, v) in &s.configure {
+            code += &format!("{name}({});\n", args(v)?);
+        }
+        if let Some(name) = &s.fixed {
+            let (pair, _) = constructor(api, &self.declarations[name])?;
+            let a = &c.fixed_args;
+            let rest = args(&a[2..])?;
+            let comma = if rest.is_empty() { "" } else { "," };
+            code += &format!(
+                "{ty} fixed={name}(({pair}){{{}}}{comma}{rest}); if(!fixed) goto done;\n",
+                args(&a[..2])?
+            );
+            for (field, value) in &c.fixed_set {
+                code += &format!("fixed->{field}={};\n", literal(value)?);
+            }
+        }
+        let (pair, _) = constructor(api, create)?;
+        let rest = args(&c.args)?;
+        let comma = if rest.is_empty() { "" } else { "," };
+        code += &format!(
+            "for(size_t i=0;i<n;i++){{double *r=data+i*{stride};if(!r[{}])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h;\n",
+            self.index("occupied"),
+            s.create,
+            self.index(&c.axes[0]),
+            self.index(&c.axes[1])
+        );
+        for field in &c.state {
+            code += &format!("h->{field}=r[{}];\n", self.index(field));
+        }
+        code += &format!(
+            "}}\n{}();\nfor(size_t i=0;i<n;i++){{{ty} h=handles[i];if(!h)continue;double *r=data+i*{stride};\n",
+            s.advance
+        );
+        for field in c.axes.iter().chain(&c.state).chain([&c.signal]) {
+            code += &format!(
+                "r[{0}]=h->{field};if(!isfinite(r[{0}]))goto done;\n",
+                self.index(field)
+            );
+        }
+        Ok(code + &format!("}}\nstatus=0;done:{}();return status;}}\n", s.end))
+    }
+    pub(crate) fn link(
+        &self,
+        dir: &Path,
+        links: &mut Vec<String>,
+        notices: &mut String,
+    ) -> Result<()> {
+        fs::write(dir.join("batch.c"), &self.source)?;
+        native::command(
+            Command::new("cc")
+                .current_dir(dir)
+                .args(["-std=gnu11", "-O2", "-Werror", "-I"])
+                .arg(self.sdk.join("include"))
+                .args(["-c", "batch.c", "-o", "batch.o"]),
+        )?;
+        links.push("batch.o".into());
+        packages::link(&self.sdk, &["dependency".into()], links, notices)
+    }
+}

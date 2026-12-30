@@ -55,6 +55,16 @@ if test "$1" = sources; then
     exit 0
 fi
 
+if test "$1" = single; then
+    fetch_source "$2" "$3"
+    cp "$archive" "include/$4"
+    cp "$archive" "notices/$4"
+    shift 4
+    cc -std=gnu11 -O2 -fPIC -x c "$@" -c "$archive" -o dependency.o
+    ar rcs lib/libdependency.a dependency.o
+    exit 0
+fi
+
 if test "$1" = header; then
     fetch_source "$2" "$3"
     cp "$archive" include/dependency.h

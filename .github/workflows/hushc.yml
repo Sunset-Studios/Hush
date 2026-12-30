@@ -201,17 +201,17 @@ jobs:
 
   evolution:
     if: >-
-      (github.ref_name == 'experimental/hushc-phase3' && contains(github.event.head_commit.message, '[live-app]')) ||
+      (github.ref_name == 'experimental/hushc-phase3' && (contains(github.event.head_commit.message, '[live-app]') || contains(github.event.head_commit.message, '[live-sandbox]'))) ||
       (github.ref_name == 'experimental/hushc-onboarding' && contains(github.event.head_commit.message, '[live-english]')) ||
       github.ref_name == 'experimental/hushc-phase2' && (contains(github.event.head_commit.message, '[live-phase2]') || contains(github.event.head_commit.message, '[live-switchback]') || contains(github.event.head_commit.message, '[live-tidepool]'))
     strategy:
       fail-fast: false
       matrix:
-        project: ${{ fromJSON(github.ref_name == 'experimental/hushc-phase3' && '["fireflies"]' || github.ref_name == 'experimental/hushc-onboarding' && '["english"]' || contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
-    runs-on: ${{ (matrix.project == 'english' || matrix.project == 'switchback') && 'macos-15' || 'macos-26' }}
+        project: ${{ fromJSON(contains(github.event.head_commit.message, '[live-sandbox]') && '["sandbox"]' || github.ref_name == 'experimental/hushc-phase3' && '["fireflies"]' || github.ref_name == 'experimental/hushc-onboarding' && '["english"]' || contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
+    runs-on: ${{ (matrix.project == 'sandbox' || matrix.project == 'english' || matrix.project == 'switchback') && 'macos-15' || 'macos-26' }}
     timeout-minutes: 75
     env:
-      HUSHC_JSON_MODE: ${{ matrix.project == 'fireflies' && '1' || '0' }}
+      HUSHC_JSON_MODE: ${{ (matrix.project == 'fireflies' || matrix.project == 'sandbox') && '1' || '0' }}
       HUSHC_EVOLUTION: ${{ matrix.project }}
     steps:
       - uses: actions/checkout@v4
@@ -238,6 +238,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.project == 'fireflies' && 'phase3' || 'phase2' }}-${{ matrix.project }}-arm64
+          name: ${{ (matrix.project == 'fireflies' || matrix.project == 'sandbox') && 'phase3' || 'phase2' }}-${{ matrix.project }}-arm64
           path: ${{ runner.temp }}/evolution
           if-no-files-found: warn

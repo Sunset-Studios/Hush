@@ -10,6 +10,7 @@ use std::{
 };
 use wait_timeout::ChildExt;
 mod abi;
+pub(crate) mod batch;
 mod emit;
 mod layout;
 use crate::ir::{Foreign, Width, foreign::Scope};
@@ -20,6 +21,8 @@ const RUNTIME: &str = include_str!("foreign/runtime.c.in");
 struct Package {
     base: String,
     files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    defines: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -114,6 +117,21 @@ impl Package {
             args.extend([file.as_str(), digest.as_str()]);
         }
         let header = header.context("no public header")?;
+        if !self.defines.is_empty() {
+            ensure!(
+                self.files.len() == 1 && self.defines.iter().all(|d| abi::ident(d)),
+                "expected a single header with build defines"
+            );
+            let url = format!("{}{header}", self.base);
+            let flags = self
+                .defines
+                .iter()
+                .map(|s| format!("-D{s}"))
+                .collect::<Vec<_>>();
+            let mut args = vec!["single", &url, &self.files[header], header];
+            args.extend(flags.iter().map(String::as_str));
+            return Ok((packages::prepare(&hash(self)?, &args)?, header));
+        }
         ensure!(self.files.keys().any(|f| f.ends_with(".c")), "no C source");
         Ok((packages::prepare(&hash(self)?, &args)?, header))
     }
