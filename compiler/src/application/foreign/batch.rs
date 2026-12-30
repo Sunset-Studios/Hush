@@ -4,8 +4,10 @@ use super::*;
 use crate::ir::Prototype;
 use abi::Api;
 use serde::de::DeserializeOwned;
+use serde_json::json;
 
 pub(crate) const SESSION: &str = include_str!("../../../prompts/session.md");
+pub(crate) const ARGUMENTS: &str = include_str!("../../../prompts/arguments.md");
 pub(crate) const RECORDS: &str = include_str!("../../../prompts/records.md");
 pub(crate) const POOL: &str = include_str!("../../../prompts/pool.md");
 
@@ -253,16 +255,124 @@ impl Pool {
     }
 }
 
+fn object(properties: Value) -> Value {
+    let keys = properties.as_object().unwrap().keys().collect::<Vec<_>>();
+    json!({"type":"object","properties":properties,"required":keys,"additionalProperties":false})
+}
+
+fn list(items: Value, min: usize, max: usize) -> Value {
+    json!({"type":"array","items":items,"minItems":min,"maxItems":max})
+}
+
+fn session_schema(api: &Api) -> Result<Value> {
+    let mut stages = vec![];
+    let mut create = vec![];
+    let mut config = serde_json::Map::new();
+    for (name, f) in &api.functions {
+        if f.result == "void" && f.args.is_empty() {
+            stages.push(name);
+        } else if api.handles.contains_key(&f.result) && constructor(api, f).is_ok() {
+            create.push(name);
+        } else if f.result == "void"
+            && f.args
+                .iter()
+                .all(|(t, _)| matches!(t.as_str(), "float" | "double"))
+        {
+            config.insert(
+                name.clone(),
+                list(json!({"type":"number"}), f.args.len(), f.args.len()),
+            );
+        }
+    }
+    ensure!(
+        stages.len() >= 3 && !create.is_empty(),
+        "no compatible session and record constructors"
+    );
+    let stage = json!({"enum":stages});
+    Ok(object(json!({"begin":stage,"advance":stage,"end":stage,
+        "create":{"enum":create},"fixed":{"anyOf":[{"enum":create},{"type":"null"}]},
+        "configure":{"type":"object","properties":config,"additionalProperties":false}
+    })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    axes: String,
+    state: String,
+    signal: String,
+    disable: Option<String>,
+}
+
+type Pairs = BTreeMap<String, Vec<String>>;
+fn columns(api: &Api, record: &str, docs: &str) -> Result<(Pairs, Vec<String>, String)> {
+    let mut pairs = BTreeMap::new();
+    let mut flags = vec![];
+    let mut description = String::new();
+    for f in layout::fields(&api.records, record)? {
+        if f.array {
+            continue;
+        }
+        let kind = if matches!(f.ty.as_str(), "_Bool" | "bool") {
+            flags.push(f.name.clone());
+            "flag"
+        } else if api.records.contains_key(&f.ty) {
+            let fields = layout::fields(&api.records, &f.ty)?;
+            if fields.len() != 2
+                || !fields
+                    .iter()
+                    .all(|x| !x.array && matches!(x.ty.as_str(), "float" | "double"))
+            {
+                continue;
+            }
+            pairs.insert(
+                f.name.clone(),
+                fields
+                    .iter()
+                    .map(|m| format!("{}.{}", f.name, m.name))
+                    .collect(),
+            );
+            "vector"
+        } else {
+            continue;
+        };
+        let doc = docs
+            .lines()
+            .find(|l| l.contains(&format!(" {};", f.name)))
+            .and_then(|line| line.split_once("//"))
+            .map_or("", |(_, comment)| comment.trim());
+        description += &format!("{kind} {}: {doc}\n", f.name);
+    }
+    ensure!(
+        pairs.len() >= 2 && !flags.is_empty(),
+        "expected a record with coordinate and state vectors and a status flag"
+    );
+    Ok((pairs, flags, description))
+}
+
+fn pool_schema() -> Value {
+    let color = json!({"type":"string","pattern":"^[A-Fa-f0-9]{6}$"});
+    let int = json!({"type":"integer"});
+    object(
+        json!({"width":int,"height":int,"radius":{"type":"number"},"capacity":int,
+          "command":{"type":"string","pattern":"^[a-z]{1,24}$"},
+          "spawn":list(json!({"anyOf":[{"const":"value"},{"type":"number"}]}),2,2),
+          "background":color,"highlight":color,"color":color,
+          "panel":{"anyOf":[list(int,4,4),{"type":"null"}]}
+        }),
+    )
+}
+
 impl Compiler {
     fn select_batch<T: DeserializeOwned>(
         &self,
         system: &str,
         question: String,
+        schema: Value,
         check: impl Fn(&T) -> Result<()>,
     ) -> Result<T> {
         let mut input = question.clone();
         for attempt in 0..3 {
-            let reply = self.request(system, Value::String(input))?;
+            let reply = self.request_schema(system, Value::String(input), Some(&schema))?;
             let result = structured::decode::<T>(&reply).and_then(|v| {
                 check(&v)?;
                 Ok(v)
@@ -300,7 +410,7 @@ impl Compiler {
         ensure!(matches.next().is_none(), "name one batch package");
         let (sdk, header) = p.prepare()?;
         let pin = hash(p)?;
-        let fingerprint = hash((brief, &pin, SESSION, RECORDS, POOL))?;
+        let fingerprint = hash((brief, &pin, SESSION, RECORDS, ARGUMENTS, POOL))?;
         let saved = saved.filter(|l| l.fingerprint == fingerprint);
         let path = sdk.join("include").join(header);
         let api = Api::load(&path)?;
@@ -342,37 +452,114 @@ impl Compiler {
             self.select_batch(
                 SESSION,
                 format!("{brief}\nPublic declarations:\n{functions}"),
+                session_schema(&api)?,
                 |s: &Session| s.declarations(&api).map(|_| ()),
             )?
         };
         let declarations = session.declarations(&api)?;
         let record = &api.handles[&declarations[&session.create].result];
         let fields = paths(&api, record)?;
-        let columns = if let Some(l) = saved {
-            l.columns.clone()
-        } else {
-            let mut description = String::new();
-            for name in [&session.create].into_iter().chain(&session.fixed) {
-                description += &format!(
-                    "{name} arguments: coordinate pair then {:?}\n",
-                    declarations[name].args[1..]
-                        .iter()
-                        .map(|a| &a.1)
-                        .collect::<Vec<_>>()
-                );
-            }
-            let q = format!("{brief}\n{description}Available record paths: {fields:?}");
-            self.select_batch(RECORDS, q, |c: &Columns| {
-                c.validate(&api, &session, &fields)
-            })?
-        };
-        columns.validate(&api, &session, &fields)?;
         let pool = if let Some(l) = saved {
             l.pool.clone()
         } else {
-            self.select_batch(POOL, brief.into(), Pool::validate)?
+            self.select_batch(POOL, brief.into(), pool_schema(), Pool::validate)?
         };
         pool.validate()?;
+        let columns = if let Some(l) = saved {
+            l.columns.clone()
+        } else {
+            let (pairs, flags, description) = columns(&api, record, &docs)?;
+            let pair = json!({"enum":pairs.keys().collect::<Vec<_>>()});
+            let flag = json!({"enum":flags});
+            let disable = if session.fixed.is_some() {
+                flag.clone()
+            } else {
+                json!({"type":"null"})
+            };
+            let schema = object(json!({"axes":pair,"state":pair,"signal":flag,"disable":disable}));
+            let m = self.select_batch(
+                RECORDS,
+                format!("{brief}\n{record} fields:\n{description}"),
+                schema,
+                |m: &Mapping| {
+                    ensure!(
+                        pairs.contains_key(&m.axes)
+                            && pairs.contains_key(&m.state)
+                            && m.axes != m.state,
+                        "choose different coordinate and state vectors"
+                    );
+                    ensure!(
+                        flags.contains(&m.signal)
+                            && m.disable.is_some() == session.fixed.is_some()
+                            && m.disable
+                                .as_ref()
+                                .is_none_or(|f| flags.contains(f) && *f != m.signal),
+                        "select distinct control and status flags"
+                    );
+                    Ok(())
+                },
+            )?;
+            let arguments = |name: &str, fixed: bool| -> Result<Vec<f64>> {
+                let mut names = vec![];
+                if fixed {
+                    names.extend(["center_x", "center_y"]);
+                }
+                names.extend(
+                    declarations[name].args[1..]
+                        .iter()
+                        .map(|(_, key)| key.as_str()),
+                );
+                if names.is_empty() {
+                    return Ok(vec![]);
+                }
+                let properties = names
+                    .iter()
+                    .map(|n| (n.to_string(), json!({"type":"number"})))
+                    .collect::<serde_json::Map<_, _>>();
+                let context = if fixed {
+                    format!(
+                        "Fixed item for panel [left, top, width, height] = {:?}. Use its center.",
+                        pool.panel
+                    )
+                } else {
+                    format!(
+                        "Interactive item with drawing radius {}. Its coordinates are provided separately.",
+                        pool.radius
+                    )
+                };
+                let values = self.select_batch(
+                    ARGUMENTS,
+                    format!("{brief}\n{context}\n{name} parameters: {names:?}"),
+                    object(Value::Object(properties)),
+                    |v: &BTreeMap<String, f64>| {
+                        ensure!(
+                            v.len() == names.len() && names.iter().all(|n| v.contains_key(*n)),
+                            "supply exactly {names:?}"
+                        );
+                        Ok(())
+                    },
+                )?;
+                Ok(names.iter().map(|n| values[*n]).collect())
+            };
+            Columns {
+                axes: pairs[&m.axes].clone().try_into().unwrap(),
+                state: pairs[&m.state].clone(),
+                signal: m.signal,
+                args: arguments(&session.create, false)?,
+                fixed_args: session
+                    .fixed
+                    .as_ref()
+                    .map(|name| arguments(name, true))
+                    .transpose()?
+                    .unwrap_or_default(),
+                fixed_set: m
+                    .disable
+                    .into_iter()
+                    .map(|f| (f, Value::Bool(false)))
+                    .collect(),
+            }
+        };
+        columns.validate(&api, &session, &fields)?;
         let mut lock = Lock {
             fingerprint,
             pin,

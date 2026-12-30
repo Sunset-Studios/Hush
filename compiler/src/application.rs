@@ -33,9 +33,13 @@ fn template(implementation: &str) -> String {
 
 impl Plan {
     pub fn runtime(&self) -> Result<String> {
-        let batch=match &self.batch{
-            Some(b)=>b.runtime()?,
-            None=>"const POOL:Option<(usize,usize,[u8;3])>=None; const PANEL:Option<[usize;4]>=None; fn batch(_: &mut [Row])->Result<(),String>{Ok(())}".into(),
+        let batch = match &self.batch {
+            Some(batch) => batch.runtime()?,
+            None => String::from(
+                "const POOL:Option<(usize,usize,[u8;3])>=None;
+                 const PANEL:Option<[usize;4]>=None;
+                 fn batch(_: &mut [Row])->Result<(),String>{Ok(())}",
+            ),
         };
         Ok(self.plan.runtime()?.replace("/* batch */", &batch).replace(
             "/* window */",

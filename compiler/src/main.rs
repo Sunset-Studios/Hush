@@ -137,6 +137,9 @@ impl Compiler {
     }
 
     fn request(&self, system: &str, input: Value) -> Result<String> {
+        self.request_schema(system, input, None)
+    }
+    fn request_schema(&self, system: &str, input: Value, schema: Option<&Value>) -> Result<String> {
         ensure!(
             !self.offline,
             "cached program changed. Supply --model NAME to regenerate"
@@ -151,6 +154,7 @@ impl Compiler {
                 application::FOREIGN_MEMORY.as_str(),
                 application::CANVAS,
                 application::batch::SESSION,
+                application::batch::ARGUMENTS,
                 application::batch::RECORDS,
                 application::batch::POOL,
                 application::EXCHANGE,
@@ -161,6 +165,11 @@ impl Compiler {
                 include_str!("../prompts/refine.md"),
             ]
             .contains(&system);
+        let json_plan = if json_plan {
+            schema.cloned().unwrap_or(Value::Bool(true))
+        } else {
+            Value::Bool(false)
+        };
         if let Some(name) = &self.model {
             return model::complete(name, system, input, json_plan);
         }

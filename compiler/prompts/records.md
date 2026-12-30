@@ -1,8 +1,6 @@
-Map a library record to a persistent canvas item. Return one JSON object.
-axes: two exact field paths for drawing horizontal and vertical coordinates.
-state: array of exact field paths for quantities that change and must be carried forward between updates. Exclude coordinates, read-only outputs, forces and constant properties.
-signal: one exact field path whose nonzero value triggers the requested highlight.
-args: flat list of numeric constructor arguments AFTER the first coordinate pair. Use positive nonzero sizes and density.
-fixed_args: flat numeric constructor arguments INCLUDING center coordinates for the stationary background item. Use [] if none.
-fixed_set: object mapping field paths to numeric or boolean constants to keep the background item stationary. Disable dynamics on it but keep interaction. Use {} if none.
-Use only listed paths. Never return code, pointers or nested arrays.
+Choose exact field names from the public record. Return one JSON object with four strings.
+axes: name of the vector holding the item's current coordinates.
+state: name of the other vector to restore to continue motion after saving and loading.
+signal: boolean status field reported by the library when the highlight should appear.
+disable: boolean control field to turn OFF to disable updates on a fixed item while allowing interactions. Use null when no fixed item is requested.
+Use the field documentation. Never invent a field, code or value.

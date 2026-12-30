@@ -747,7 +747,12 @@ export class Gateway {
                   messages: payload,
                   tools,
                   stream,
-                  response_format: compiler && json_plan ? { type: "json_object" } : undefined,
+                  response_format:
+                    compiler && json_plan
+                      ? typeof json_plan === "object"
+                        ? { type: "json_schema", json_schema: { name: "plan", schema: json_plan } }
+                        : { type: "json_object" }
+                      : undefined,
                   stream_options: stream ? { include_usage: true } : undefined,
                   max_tokens: output,
                 },

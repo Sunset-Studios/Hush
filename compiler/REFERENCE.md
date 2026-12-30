@@ -788,6 +788,7 @@ public declarations and chooses the lifecycle calls, record fields, commands,
 rendering and persistence. From the repository root, run
 
 ```sh
+export HUSHC_JSON_MODE=1  # requires a provider supporting JSON Schema
 export HUSHC_SOURCES="$PWD/tools/tests/hushc_sandbox_sources.json"
 hushc build compiler/examples/sandbox --model MODEL
 cd compiler/examples/sandbox
