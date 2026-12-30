@@ -74,13 +74,42 @@ pub(super) fn emit_code(code: &[Inst], macho: bool, unit: Option<&str>) -> Resul
                     )?;
                 }
             }
-            Run(fuel) => {
+
+            ForeignLoad(s) => {
+                use foreign::Scalar::*;
+                emit!(
+                    "{}",
+                    match s {
+                        U8 => "ldrb w0, [x9]",
+                        I32 => "ldrsw x0, [x9]",
+                        U32 => "ldr w0, [x9]",
+                        F32 => "ldr s0, [x9]\nfcvt d0, s0\nfmov x0, d0",
+                        Size | F64 => "ldr x0, [x9]",
+                    }
+                );
+            }
+            ForeignStore(s) => {
+                use foreign::Scalar::*;
+                emit!(
+                    "{}",
+                    match s {
+                        U8 => "strb w0, [x9]",
+                        I32 | U32 => "str w0, [x9]",
+                        F32 => "fmov d0, x0\nfcvt s0, d0\nstr s0, [x9]",
+                        Size | F64 => "str x0, [x9]",
+                    }
+                );
+            }
+            Run(_) | MemoryEntry(_) => {
+                let symbol = match op {
+                    MemoryEntry(name) => format!("hc_kernel_{name}"),
+                    _ => "hush_run".into(),
+                };
                 writeln!(
                     out,
-                    ".globl {prefix}hush_run\n.p2align 2\n{prefix}hush_run:"
+                    ".globl {prefix}{symbol}\n.p2align 2\n{prefix}{symbol}:"
                 )?;
-                write!(
-                    out,
+                out.push_str(
                     "    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -88,18 +117,16 @@ pub(super) fn emit_code(code: &[Inst], macho: bool, unit: Option<&str>) -> Resul
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    mov x27, x5
-    mov x28, x6
     mov x19, x0
     mov x20, x1
-    mov x21, x2
-    mov x22, x3
-    mov x23, #{fuel}
-    mov x24, #128
     mov x25, sp
-    mov x26, x4
-"
-                )?;
+",
+                );
+                if let Run(fuel) = op {
+                    emit!(
+                        "mov x27, x5\n    mov x28, x6\n    mov x21, x2\n    mov x22, x3\n    mov x23, #{fuel}\n    mov x24, #128\n    mov x26, x4"
+                    );
+                }
             }
             Finish => out.push_str(
                 "    mov sp, x25

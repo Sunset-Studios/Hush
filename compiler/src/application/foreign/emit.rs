@@ -132,6 +132,13 @@ impl Scope {
             } else {
                 steps += &format!("printf(\"%.17g\\n\",(double){out});\n");
             }
+        } else if self.kernel.is_some() {
+            let args = (0..self.inputs.len())
+                .map(|i| format!("input{i},"))
+                .collect::<String>();
+            steps += &format!(
+                "extern uint64_t hc_kernel_{name}(void*,const double*);\ndouble params[]={{ {args}0 }};\nuint64_t bits=hc_kernel_{name}(v0,params);\nmemcpy(&result,&bits,sizeof(result));\n"
+            );
         } else if self.memory.is_none() {
             steps +=
                 &format!("quote(&events,{out}); if(events.failed) goto done; puts(events.text);\n");

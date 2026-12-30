@@ -27,6 +27,8 @@ struct Package {
 struct Workflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory: Option<layout::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kernel: Option<crate::ir::foreign::Transform>,
     calls: Vec<String>,
     cleanup: Vec<String>,
     success: i32,
@@ -223,6 +225,18 @@ fn build(dir: &Path, locks: &[Lock], probe: bool) -> Result<()> {
     if probe {
         code += "int main(int argc,char **argv){return hush_foreign(argv[1],argc-2,(const char *const *)(argv+2));}\n";
         for lock in locks {
+            if let Some(k) = &lock.scope.kernel {
+                let path = format!("kernel_{}.s", lock.name);
+                let asm = crate::target::Target::select("host", true)?.unit(
+                    &k.code(&lock.name)?,
+                    true,
+                    &lock.name,
+                )?;
+                fs::write(dir.join(&path), asm)?;
+                cc.arg(path);
+            }
+        }
+        for lock in locks {
             cc.arg(lock.sdk.join("lib/libdependency.a"));
         }
         cc.args(["-lm", "-o", "probe"]);
@@ -375,7 +389,7 @@ impl Compiler {
                         });
                         let lock = Lock {
                             header: header.into(),
-                            declarations: api.declarations(&candidate),
+                            declarations: api.declarations(&candidate, &scope),
                             import,
                             scope,
                             package_hash: hash(package)?,

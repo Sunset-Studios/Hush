@@ -146,14 +146,14 @@ pub fn link_units(
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir)
         .args(["main.rs", "--edition=2024", "-o", "candidate"]);
+    for unit in units {
+        cmd.arg(format!("-Clink-arg={unit}.o"));
+    }
     if records.contains("mod application {") {
         cmd.arg("-Copt-level=3");
         for arg in libraries {
             cmd.arg(format!("-Clink-arg={arg}"));
         }
-    }
-    for unit in units {
-        cmd.arg(format!("-Clink-arg={unit}.o"));
     }
     for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));

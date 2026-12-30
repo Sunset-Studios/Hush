@@ -47,6 +47,7 @@ calls, release owned handles and collect rows from synchronous callbacks.
 [Resource lifetimes](REFERENCE.md#foreign-values-and-resource-lifetimes) default
 to one call. An operation can reuse a native handle across frames and
 [read or update fields in its buffers](REFERENCE.md#native-records-and-buffers).
+It can also [combine fields and reduce an entire buffer](REFERENCE.md#compute-across-native-buffers) in one native loop.
 hushc measures the layout from the C header and checks indexes at runtime.
 In `Canvas.md`, you can also [use a discovered function](REFERENCE.md#use-a-function-in-a-canvas)
 in an expression like `16 * curve(progress)`. Run `hushc verify my-app curve`

@@ -192,6 +192,7 @@ typedef struct { unsigned char tag; double value; } Row;
 typedef struct { unsigned char flags[3]; size_t count; Row *rows; } Table;
 Table *new_table(void);
 double total(const Table *table);
+float amplify(float x);
 void free_table(Table *table);
 #endif
 "#;
@@ -207,9 +208,13 @@ Table *new_table(void) {
         t->rows=calloc(2,sizeof(Row));
         t->rows[0].value=1;
         t->rows[1].value=2;
+        if(getenv("TEST_BAD")) t->rows[1].value=1e300;
+        if(getenv("TEST_EMPTY")) t->count=0;
+        if(getenv("TEST_HUGE")) t->count=(size_t)-1;
     }
     return t;
 }
+float amplify(float x) { return x*2; }
 double total(const Table *t) { return t->rows[0].value+t->rows[1].value; }
 void free_table(Table *t) {
     if(getenv("TEST_TRACE")) fputc('F',stderr);
@@ -250,6 +255,15 @@ Read a flag byte from fixture.
 - ["0"] => 0
 - ["2"] => 255
 - ["3"] => error
+
+## transform
+Use fixture to tag, amplify and accumulate rows.
+Lifetime: application
+- ["2"] => 16
+- ["0"] => 8
+- ["-1"] => error
+- ["0.5"] => error
+- ["255"] => error
 "#,
     )
     .unwrap();
@@ -265,7 +279,12 @@ Read a flag byte from fixture.
         json!({"calls":["new_table","total"],"cleanup":["free_table"],"success":0,"callback_return":0,"memory":{"write":"rows.value"}}),
         json!({"calls":["new_table"],"cleanup":["free_table"],"success":0,"callback_return":0,"memory":{"read":"rows.value"}}),
         json!({"calls":["new_table"],"cleanup":["free_table"],"success":0,"callback_return":0,"memory":{"read":"flags"}}),
-        json!({"width":64,"height":64,"count":2,"background":"000000","init":{"level":0},"update":{"level":"adjust(i,4+i)"},"actions":{},"draw":[{"x":"i","y":0,"w":1,"h":"level","color":"ffffff"}]}),
+        json!({"calls":["new_table"],"cleanup":["free_table"],"success":0,"callback_return":0,
+            "kernel":{"over":"rows.value","params":["base"],"updates":[
+                {"field":"rows.tag","expr":"base+i"},
+                {"field":"rows.value","expr":"amplify(rows.value + rows.tag)"}
+            ],"result":"acc + rows.value"}}),
+        json!({"width":64,"height":64,"count":2,"background":"000000","init":{"level":0,"sum":0},"update":{"level":"adjust(i,4+i)","sum":"transform(2)"},"actions":{},"draw":[{"x":"i","y":0,"w":1,"h":"level","color":"ffffff"}]}),
     ] {
         writeln!(
             child.stdin.as_mut().unwrap(),
@@ -283,6 +302,20 @@ Read a flag byte from fixture.
     );
     let graph: Value =
         serde_json::from_slice(&fs::read(app.join(".hush/graph.json")).unwrap()).unwrap();
+    let deps = graph["nodes"]["foreign/transform"]["dependencies"]
+        .as_array()
+        .unwrap();
+    assert!(deps.contains(&json!("layout/fixture/Table/rows.tag")));
+    assert!(deps.contains(&json!("extern/fixture/amplify")));
+    let ir = fs::read_to_string(app.join(".hush/run.ir")).unwrap();
+    for op in [
+        "MemoryEntry",
+        "ForeignLoad(U8)",
+        "ForeignStore(F64)",
+        "amplify",
+    ] {
+        assert!(ir.contains(op), "{op}");
+    }
     let memory = &graph["scopes"]["adjust"]["memory"];
     let layout = &memory["layout"];
     assert_eq!(layout["offset"], 16);
@@ -302,18 +335,42 @@ Read a flag byte from fixture.
         );
     }
     let exe = app.join("build/program");
-    for (ticks, expected) in [("1", json!([[6.0], [9.0]])), ("2", json!([[9.0], [9.0]]))] {
+    for (ticks, expected) in [
+        ("1", json!([[6.0, 16.0], [9.0, 42.0]])),
+        ("2", json!([[9.0, 94.0], [9.0, 198.0]])),
+    ] {
         let out = Command::new(&exe)
             .args(["--state", ticks])
             .env("TEST_TRACE", "1")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
-        assert_eq!(out.stderr, b"F");
+        assert_eq!(out.stderr, b"FF");
         assert_eq!(
             serde_json::from_slice::<Value>(&out.stdout).unwrap()["rows"],
             expected
         );
+    }
+    for (var, base, expected) in [
+        ("TEST_NULL", "2", None),
+        ("TEST_EMPTY", "2", Some("0")),
+        ("TEST_HUGE", "2", None),
+        ("TEST_BAD", "2", None),
+        ("TEST_TRACE", "2", Some("16")),
+    ] {
+        let out = Command::new(&exe)
+            .args(["--call", "transform", base])
+            .env("TEST_TRACE", "1")
+            .env(var, "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), expected.is_some(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            expected.unwrap_or("")
+        );
+        assert!(out.stderr.ends_with(b"F"));
+        assert_eq!(out.stderr.iter().filter(|&&b| b == b'F').count(), 1);
     }
     for (index, null) in [("2", false), ("0", true)] {
         let mut cmd = Command::new(&exe);

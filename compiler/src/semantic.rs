@@ -347,8 +347,13 @@ impl Graph {
                         }
                         deps.push(id);
                     }
-                    if let Some(memory) = &f.scope.memory {
-                        let l = &memory.layout;
+                    for l in f
+                        .scope
+                        .memory
+                        .iter()
+                        .map(|m| &m.layout)
+                        .chain(f.scope.kernel.iter().flat_map(|k| k.fields.values()))
+                    {
                         let id = format!(
                             "layout/{}/{}/{}{}",
                             f.package,

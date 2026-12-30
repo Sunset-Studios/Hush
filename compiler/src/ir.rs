@@ -107,6 +107,10 @@ pub enum Inst {
     Scalar(String),
     Array(String),
     Run(u64),
+    MemoryEntry(String),
+    /// The checked address is in slot 9. Slot 0 carries the extended word or f64 bits.
+    ForeignLoad(foreign::Scalar),
+    ForeignStore(foreign::Scalar),
     Finish,
     Return,
     // Internal calls share the runtime state. External helpers return status.
@@ -117,7 +121,10 @@ pub enum Inst {
     IfNonzero(Slot, String),
     Call(String),
     ForeignCall(Foreign),
-    CallHelper { name: String, nested: bool },
+    CallHelper {
+        name: String,
+        nested: bool,
+    },
     Resize(Slot, usize),
     Enter(usize),
     Leave,

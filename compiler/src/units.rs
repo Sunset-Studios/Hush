@@ -113,10 +113,18 @@ impl Compiler {
         let cache = env::var_os("HOME")
             .map(|home| directory(&PathBuf::from(home).join(".hushc-objects")))
             .transpose()?;
-        for (i, (id, mut body)) in split(code).into_iter().enumerate() {
-            let name = id
-                .strip_prefix("fn/")
-                .map_or("entry".into(), |s| format!("fn_{s}"));
+        let mut bodies = split(code);
+        for (name, scope) in &graph.scopes {
+            if let Some(k) = &scope.kernel {
+                bodies.push((format!("kernel/{name}"), k.code(name)?));
+            }
+        }
+        for (i, (id, mut body)) in bodies.into_iter().enumerate() {
+            let name = if id == "run" {
+                "entry".into()
+            } else {
+                id.replace('/', "_")
+            };
             normalize(&mut body, &name);
             let key = hash((&graph.configuration, &id, format!("{body:?}")))?;
             let file = cache.as_ref().map(|base| base.join(format!("{key}.unit")));

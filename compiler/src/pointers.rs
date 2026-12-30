@@ -2,6 +2,7 @@
 //! Pointers originate only from zeroed arena slots, typed fields, or null.
 //! The arena never moves or frees individual objects during one invocation.
 mod local_array;
+mod memory;
 mod vector;
 use crate::ir::{Inst::*, Offset::*, Value::*, *};
 use crate::spec::Documents;
@@ -119,6 +120,7 @@ struct Layout {
 
 #[derive(Default)]
 struct Emitter {
+    memory: Option<BTreeMap<String, Code>>,
     imports: BTreeMap<String, Foreign>,
     tokens: Vec<String>,
     pos: usize,
@@ -836,6 +838,13 @@ impl Emitter {
             self.emit(Unary(UnaryOp::NegFlags, 0, 0));
             self.emit(Branch(Cond::Overflow, "Loverflow".into()));
             return Ok(Int);
+        }
+        if self.memory.is_some()
+            && self
+                .peek()
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        {
+            return self.memory_atom();
         }
         if matches!(self.peek(), "true" | "false") {
             let v = usize::from(self.peek() == "true");

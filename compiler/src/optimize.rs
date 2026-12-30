@@ -63,6 +63,9 @@ pub fn effects(inst: &Inst) -> (Mask, Mask) {
         CallHelper { .. } => (bit(0) | bit(1) | bit(4), bit(0) | bit(1) | bit(4)),
         Enter(_) | Leave => (bit(FRAME), bit(FRAME)),
         Return => (bit(0) | bit(1) | bit(4), 0),
+        MemoryEntry(_) => (0, bit(INPUT) | bit(LENGTH)),
+        ForeignLoad(_) => (bit(9), bit(0)),
+        ForeignStore(_) => (bit(9) | bit(0), 0),
         Finish => (bit(0) | bit(1), 0),
         Call(_) | Resume | Scalar(_) | Run(_) | Array(_) | Label(_) | Jump(_) | Float(..)
         | Sqrt(..) => (0, 0),

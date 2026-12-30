@@ -127,6 +127,8 @@ pub struct Memory {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<Kernel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Memory>,
     pub inputs: Vec<Type>,
     pub calls: Vec<Call>,
@@ -135,12 +137,36 @@ pub struct Scope {
     pub releases: Vec<Release>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    pub field: String,
+    pub expr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transform {
+    pub over: String,
+    pub params: Vec<String>,
+    pub updates: Vec<Update>,
+    pub result: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kernel {
+    pub transform: Transform,
+    pub fields: std::collections::BTreeMap<String, Layout>,
+    pub imports: std::collections::BTreeMap<String, super::Foreign>,
+}
+
 impl Scope {
     pub fn retain_root(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.numeric()
                 && self.calls[0].args.is_empty()
-                && (self.memory.as_ref().is_some_and(|m| m.owner == 0)
+                && (self.kernel.is_some()
+                    || self.memory.as_ref().is_some_and(|m| m.owner == 0)
                     || self.calls.iter().any(|call| call
                         .args
                         .iter()
@@ -168,6 +194,8 @@ impl Scope {
         self.callback.is_none()
             && self.inputs.len() <= 8
             && self.inputs.iter().all(|ty| matches!(ty, Type::Number(_)))
-            && (self.memory.is_some() || matches!(self.calls[self.output].result, Type::Number(_)))
+            && (self.kernel.is_some()
+                || self.memory.is_some()
+                || matches!(self.calls[self.output].result, Type::Number(_)))
     }
 }

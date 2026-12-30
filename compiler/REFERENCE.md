@@ -721,7 +721,7 @@ selected field has a graph dependency such as `layout/fixture/Table/rows.value`.
 The IR includes the owner, index and typed load or store. The native adapter
 checks bounds before access and performs cleanup on checked failures.
 
-- The owner must be a pointer to a public C typedef struct. One operation can
+- The owner must be a pointer to a public C typedef struct. A single-field operation can
   access one numeric field, an inline array, or a counted pointer. An element
   can itself be a record with a numeric member.
 - A pointer needs a matching `size_t` field such as `rows_count`, `rows_len`
@@ -735,3 +735,47 @@ checks bounds before access and performs cleanup on checked failures.
 - Opaque handles remain callable. Direct access excludes bitfields, unions,
   flexible arrays, pointer chains and writes through const views. The compiler
   does not expose addresses to canvas expressions.
+
+### Compute across native buffers
+
+For a whole-buffer operation, describe what changes for each element and
+what number to return. Using the same test package, add this to `Foreign.md`.
+
+```md
+## transform
+Use fixture to create a table. For each row, set its byte tag to the
+argument plus the zero-based row index. Replace its value with the result
+of calling amplify on the old value plus its new tag. Return the sum of
+the updated values. Keep the table for the next call.
+Lifetime: application
+
+- ["2"] => 16
+- ["0"] => 8
+- ["0.5"] => error
+- ["255"] => error
+```
+
+Here `amplify` doubles its argument. Starting with 1 and 2, the first
+`transform(2)` writes 6 and 10. A second call in the same process returns
+42. Calling it in a per-item canvas update traverses the table once **per
+item**. Use a single controller item for one traversal per tick.
+
+The model selects a field to iterate over, up to eight numeric parameters,
+ordered updates and a reduction. The accumulator starts at zero and takes
+the result of each iteration after the writes. A scalar field spans one
+iteration or supplies the same location across an array. An empty traversal
+returns zero. Formulas support arithmetic, comparisons, conditional selection,
+math functions and public floating-point calls from the selected header.
+
+The native kernel borrows one record from a zero-argument constructor.
+It checks that all arrays cover the requested range before the first write.
+A kernel can touch up to 16 fields, perform up to 16 assignments per element
+and visit up to one million elements. Integer stores require exact values in
+range. Nonfinite arithmetic fails. Earlier writes remain visible if a later
+operation fails on a retained record. Library calls must keep storage and
+counts valid throughout the traversal.
+
+Use `hushc inspect PROJECT --ir` to see `MemoryEntry`, `ForeignLoad`,
+`ForeignStore` and `ForeignCall`. Each kernel compiles as a separate cached
+unit. The C adapter handles construction, locking and release. The ARM64
+and x86-64 backends generate the loop and field accesses.

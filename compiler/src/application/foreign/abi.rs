@@ -158,10 +158,15 @@ impl Api {
         Ok(api)
     }
     // Record only actual public functions, excluding callback type names.
-    pub(super) fn declarations(&self, plan: &Workflow) -> BTreeMap<String, Function> {
+    pub(super) fn declarations(
+        &self,
+        plan: &Workflow,
+        scope: &Scope,
+    ) -> BTreeMap<String, Function> {
         plan.calls
             .iter()
             .chain(&plan.cleanup)
+            .chain(scope.kernel.iter().flat_map(|k| k.imports.keys()))
             .filter_map(|symbol| {
                 self.functions
                     .get(symbol)
@@ -170,12 +175,17 @@ impl Api {
             .collect()
     }
     pub(super) fn import(&self, name: &str, plan: &Workflow) -> Option<crate::ir::Foreign> {
-        use crate::ir::{Foreign, Width};
         let [symbol] = plan.calls.as_slice() else {
             return None;
         };
+        if !plan.cleanup.is_empty() {
+            return None;
+        }
+        self.numeric_import(name, symbol)
+    }
+    fn numeric_import(&self, name: &str, symbol: &str) -> Option<Foreign> {
         let f = self.functions.get(symbol)?;
-        if !plan.cleanup.is_empty() || f.args.len() > 8 {
+        if f.args.len() > 8 {
             return None;
         }
         let width = |ty: &str| match ty {
@@ -185,13 +195,88 @@ impl Api {
         };
         Some(Foreign {
             name: name.into(),
-            symbol: symbol.clone(),
+            symbol: symbol.into(),
             params: f
                 .args
                 .iter()
                 .map(|(ty, _)| width(ty))
                 .collect::<Option<_>>()?,
             result: width(&f.result)?,
+        })
+    }
+    fn kernel(&self, t: &Transform, record: &str) -> Result<Kernel> {
+        use layout::Selection;
+        let header = self
+            .header
+            .as_deref()
+            .context("kernel needs a native header")?;
+        let paths = layout::paths(&self.records, record);
+        ensure!(
+            t.params.len() <= 8 && t.updates.len() <= 16,
+            "kernel exceeds parameter or update limit"
+        );
+        for (i, p) in t.params.iter().enumerate() {
+            ensure!(
+                ident(p)
+                    && !matches!(p.as_str(), "acc" | "i")
+                    && !paths.contains(p)
+                    && !t.params[..i].contains(p),
+                "invalid or ambiguous parameter {p}"
+            );
+        }
+        let mut required = BTreeMap::from([(t.over.clone(), false)]);
+        let mut imports = BTreeMap::new();
+        for update in &t.updates {
+            required.insert(update.field.clone(), true);
+        }
+        for expr in t.updates.iter().map(|u| &u.expr).chain([&t.result]) {
+            ensure!(
+                expr.len() <= 512 && !expr.contains("//") && !expr.contains('`'),
+                "invalid kernel formula"
+            );
+            let tokens = crate::pointers::lex(expr)?;
+            let mut iter = tokens.into_iter().peekable();
+            while let Some(mut s) = iter.next() {
+                if !ident(&s) {
+                    continue;
+                }
+                if iter.peek().is_some_and(|x| x == "(") {
+                    if !matches!(s.as_str(), "sqrt" | "min" | "max" | "abs" | "pow") {
+                        let f = self
+                            .numeric_import(&s, &s)
+                            .with_context(|| format!("expected public floating function {s}"))?;
+                        imports.insert(s, f);
+                    }
+                    continue;
+                }
+                if iter.peek().is_some_and(|x| x == ".") {
+                    iter.next();
+                    s.push('.');
+                    s += &iter.next().context("missing member")?;
+                } else if matches!(s.as_str(), "acc" | "i") || t.params.contains(&s) {
+                    continue;
+                }
+                required.entry(s).or_insert(false);
+            }
+        }
+        ensure!(required.len() <= 16, "too many kernel fields");
+        let mut fields = BTreeMap::new();
+        for (path, write) in required {
+            ensure!(
+                paths.contains(&path) && !matches!(path.as_str(), "i" | "acc"),
+                "unknown or reserved field {path}"
+            );
+            let selection = if write {
+                Selection::Write(path.clone())
+            } else {
+                Selection::Read(path.clone())
+            };
+            fields.insert(path, selection.measure(header, &self.records, record)?);
+        }
+        Ok(Kernel {
+            transform: t.clone(),
+            fields,
+            imports,
         })
     }
     fn lookup(&self, symbol: &str) -> Result<&Function> {
@@ -359,7 +444,20 @@ impl Api {
                 result,
             });
         }
-        if let Some(selection) = &plan.memory {
+        if let Some(transform) = &plan.kernel {
+            ensure!(
+                plan.memory.is_none()
+                    && scope.calls.len() == 1
+                    && scope.calls[0].args.is_empty()
+                    && scope.callback.is_none(),
+                "kernel needs a single zero-argument constructor"
+            );
+            let Type::Owned(ty) = &scope.calls[0].result else {
+                anyhow::bail!("kernel requires an owned record")
+            };
+            scope.kernel = Some(self.kernel(transform, ty.trim_end_matches('*'))?);
+            scope.inputs = vec![Type::Number(Scalar::F64); transform.params.len()];
+        } else if let Some(selection) = &plan.memory {
             let last = scope
                 .calls
                 .len()
@@ -445,11 +543,107 @@ mod tests {
     fn workflow(calls: &[&str], cleanup: &[&str]) -> Workflow {
         Workflow {
             memory: None,
+            kernel: None,
             calls: calls.iter().map(|s| s.to_string()).collect(),
             cleanup: cleanup.iter().map(|s| s.to_string()).collect(),
             success: 0,
             callback_return: 1,
         }
+    }
+    #[test]
+    fn kernel_checks_views_and_runs_with_both_optimization_modes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let header = root.join("fields.h");
+        fs::write(
+            &header,
+            r#"
+#include <stddef.h>
+typedef struct { int x[2]; float y[2]; unsigned int z[2]; size_t total; const double scale; unsigned char short_view[1]; } Data;
+Data *create(void);
+void destroy(Data *owner);
+"#,
+        )?;
+        let api = Api::load(&header)?;
+        let mut t: Transform = serde_json::from_value(serde_json::json!({
+            "over":"x","params":["factor"],
+            "updates":[{"field":"x","expr":"x-1"},
+                       {"field":"y","expr":"x < 0 ? abs(x)*scale : sqrt(x)"},
+                       {"field":"z","expr":"z + i"},
+                       {"field":"total","expr":"total + z"}],
+            "result":"acc + y / factor + total"
+        }))?;
+        let k = api.kernel(&t, "Data")?;
+        let mut cases = vec![("compute", k.code("compute")?)];
+        t.result = "short_view".into();
+        cases.push(("shorter", api.kernel(&t, "Data")?.code("shorter")?));
+        t.updates.clear();
+        t.result = "acc + x".into();
+        cases.push(("sum", api.kernel(&t, "Data")?.code("sum")?));
+        for bad in [
+            "input[1]",
+            "worker",
+            "destroy(x)",
+            "x; y",
+            "x = 9",
+            "rows.bad",
+            "x[1]",
+        ] {
+            t.result = bad.into();
+            assert!(
+                api.kernel(&t, "Data").and_then(|k| k.code("bad")).is_err(),
+                "{bad}"
+            );
+        }
+        t.result = "acc".into();
+        t.updates.push(Update {
+            field: "scale".into(),
+            expr: "1".into(),
+        });
+        assert!(api.kernel(&t, "Data").is_err());
+        fs::write(
+            root.join("check.c"),
+            r#"
+#include "fields.h"
+#include <stdint.h>
+#include <math.h>
+#include <string.h>
+#include <assert.h>
+extern uint64_t hc_kernel_compute(void*,const double*);
+extern uint64_t hc_kernel_shorter(void*,const double*);
+extern uint64_t hc_kernel_sum(void*,const double*);
+static double number(uint64_t bits){double d;memcpy(&d,&bits,sizeof d);return d;}
+int main(void){
+    Data d={{-2,5},{0,0},{3000000000u,1},0,0.5,{1}};
+    double factor=1;
+    assert(isnan(number(hc_kernel_shorter(&d,&factor))));
+    assert(d.x[0]==-2 && d.total==0);
+    assert(number(hc_kernel_sum(&d,&factor))==3);
+    assert(number(hc_kernel_compute(&d,&factor))==6000000005.5);
+    assert(d.y[0]==1.5 && d.y[1]==2 && d.x[0]==-3 && d.z[1]==2 && d.total==3000000002ULL);
+    factor=0;
+    assert(isnan(number(hc_kernel_compute(&d,&factor))));
+}
+"#,
+        )?;
+        let target = crate::target::Target::select("host", true)?;
+        for optimize in [false, true] {
+            let mut cc = Command::new("cc");
+            cc.current_dir(&root).arg("check.c");
+            for (name, body) in &cases {
+                let file = format!("{name}.s");
+                let body = if optimize {
+                    crate::optimize::optimize(body)
+                } else {
+                    body.clone()
+                };
+                fs::write(root.join(&file), target.unit(&body, optimize, name)?)?;
+                cc.arg(file);
+            }
+            native::command(cc.args(["-o", "check"]))?;
+            native::command(&mut Command::new(root.join("check")))?;
+        }
+        Ok(())
     }
     #[test]
     fn chain_requires_matching_release_and_emits_it_once() -> Result<()> {
