@@ -9,9 +9,11 @@ mod application {
     const N: usize = /* population */;
     const DT: f64 = 1.0 / 60.0;
 
-    /// Generated callbacks share one counter per function plus the runtime slot. They cannot
-    /// allocate records or access the output stream. Keep its counters on stack.
+    /// Scalar callbacks have no effect buffer. Application entry points supply bounded storage.
     fn evaluate<const M: usize>(args: [f64; M]) -> Result<f64, String> {
+        execute(&args, &mut []).map(|v| v.0)
+    }
+    fn execute(args: &[f64], words: &mut [f64]) -> Result<(f64, usize), String> {
         unsafe extern "C" {
             fn hush_run(
                 data: *const i64,
@@ -25,9 +27,9 @@ mod application {
         }
         let mut stats = [0usize; /* counters */];
         let mut output = Output {
-            data: std::ptr::null_mut(),
+            data: words.as_mut_ptr().cast(),
             length: 0,
-            capacity: 0,
+            capacity: std::mem::size_of_val(words),
             worker: 0,
             workers: 1,
             root: 0,
@@ -37,7 +39,7 @@ mod application {
         let value = check(unsafe {
             hush_run(
                 args.as_ptr().cast(),
-                M,
+                args.len(),
                 null,
                 null,
                 stats.as_mut_ptr(),
@@ -49,7 +51,10 @@ mod application {
         if !v.is_finite() {
             return Err("nonfinite application result".into());
         }
-        Ok(v)
+        if output.length > output.capacity || output.length % 8 != 0 {
+            return Err("invalid effect buffer".into());
+        }
+        Ok((v, output.length / 8))
     }
 
     /* implementation */

@@ -57,7 +57,14 @@ assert.ok(turns.length >= 4 && result.turn_usage.output > 0);
 const calls = turns.length;
 await command("/hushc verify");
 assert.equal(turns.length, calls);
-for (const name of ["Canvas.md", ".hush/hushc.lock", ".hush/graph.json", ".hush/batch.c"]) {
+for (const name of [
+  "Canvas.md",
+  ".hush/hushc.lock",
+  ".hush/graph.json",
+  ".hush/batch.c",
+  ".hush/run.ir",
+  ".hush/run.s",
+]) {
   copyFileSync(file(name), path.join(out, path.basename(name)));
 }
 copyFileSync(binary, path.join(out, "program"));
@@ -139,6 +146,27 @@ assert.ok(failed.status && failed.stderr.includes("native session failed"), fail
 assert.equal(failed.stderr.match(/native close/g)?.length, 1);
 assert.equal(active(JSON.parse(traced.stdout)).length, 0);
 assert.deepEqual(scene("twin", "step 4", "undo", "step 4"), scene("drop 200", "step 8"));
+const ir = readFileSync(file(".hush/run.ir"), "utf8");
+const asm = readFileSync(file(".hush/run.s"), "utf8");
+for (const name of ["app_frame", "app_twin", "app_undo", "app_row", "scene_draw"]) {
+  assert.ok(graph.nodes["fn/" + name], name);
+  assert.ok(ir.includes('Label("Lfn_' + name + '")'), name);
+  assert.ok(asm.includes("Lfn_" + name), name);
+}
+assert.match(ir, /Jump\("Lbranch_fn_app_row_/);
+assert.doesNotMatch(
+  readFileSync(file(".hush/main.rs"), "utf8"),
+  /enum Guard|struct Rule|const RULES|const PANEL/
+);
+const loop = lock.behavior.program.rules.find((r) => r.event === "row");
+assert.equal(loop.actions.length, 1);
+assert.equal(loop.actions[0].repeat, 4);
+assert.deepEqual(
+  active(scene("row")).map((r) => r.position_x),
+  [80, 200, 320, 440]
+);
+assert.equal(active(scene("row", "step 3", "undo", "step 1")).length, 3);
+console.log("Native row loop", loop.actions[0]);
 const start = scene("drop 320");
 assert.equal(start.rows.length, 8);
 assert.equal(active(start).length, 1);

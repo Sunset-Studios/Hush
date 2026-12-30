@@ -298,14 +298,10 @@ impl Plan {
     }
 
     pub fn runtime(&self) -> Result<String> {
-        let (k, data) = self.lower()?;
-        let counters = if k.imports.is_empty() {
-            2
-        } else {
-            k.code.len() + 2
-        };
+        let (_, data) = self.lower()?;
+        // The typed frontend caps modules at 64 functions, plus the runtime slot.
         Ok(template(include_str!("canvas.rs.in"))
-            .replace("/* counters */", &counters.to_string())
+            .replace("/* counters */", "65")
             .replace("/* grid */", include_str!("spatial.rs.in"))
             .replace("/* descriptors */", &data)
             .replace(

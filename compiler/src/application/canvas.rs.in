@@ -12,15 +12,7 @@
 
     type Row = [f64; F];
 
-    #[derive(Clone, Copy)]
-    enum Guard { Always, Empty, Active, Full, Signal }
-    struct Rule {
-        event: &'static str,
-        every: u64,
-        guard: Guard,
-        actions: &'static [(&'static str, Option<f64>)],
-    }
-    const RULES: &[Rule] = &[/* rules */];
+    const EVENTS:&[&str]=&/* events */;
 
     struct World {
         native: Native,
@@ -60,7 +52,7 @@
                 "fields={} actions={}",
                 FIELDS.join(","),
                 ACTIONS.iter().map(|a| a.0)
-                    .chain(RULES.iter().map(|r|r.event).filter(|name|*name!="frame"))
+                    .chain(EVENTS.iter().copied().filter(|name|*name!="frame"))
                     .collect::<Vec<_>>().join(",")
             )
         }
@@ -142,7 +134,7 @@
             Ok(())
         }
         fn advance(&mut self, mask: usize) -> Result<(), String> {
-            if POOL.is_some(){
+            if COLLECTION.is_some(){
                 self.native.step(&mut self.rows)?;
             } else if let Some(grid) = &mut self.grid {
                 grid.apply(&mut self.rows, self.tick, mask)?;
@@ -165,64 +157,82 @@
                 .ok()
                 .filter(|v| v.is_finite() && words.next().is_none())
                 .ok_or("expected one finite argument")?;
-            if name != "frame" && RULES.iter().any(|r| r.event == name) {
+            if name != "frame" && EVENTS.contains(&name) {
                 self.dispatch(name, value)?;
                 return Ok(());
             }
             self.builtin(name, value)
         }
 
-        // Rules execute in document order. Calls cannot recursively dispatch.
+        // Only capabilities cross this boundary. The compiled program owns
+        // branching, arithmetic, iteration and function calls.
         fn dispatch(&mut self, event: &str, input: f64) -> Result<bool, String> {
+            let Some(index) = EVENTS.iter().position(|&e| e == event) else {
+                return Ok(false);
+            };
+            let mut count = self.rows.len();
+            let mut signals = 0;
+            if let Some((slot, flag)) = COLLECTION {
+                count = 0;
+                for row in &self.rows {
+                    if row[slot] != 0. {
+                        count += 1;
+                        signals += usize::from(row[flag] != 0.);
+                    }
+                }
+            }
+            let args = [
+                -((index + 1) as f64),
+                (self.tick + 1) as f64,
+                count as f64,
+                self.rows.len() as f64,
+                input,
+                signals as f64,
+                u8::from(COLLECTION.is_some()) as f64,
+            ];
+            let mut out = [0.; 512];
+            let (_, len) = execute(&args, &mut out)?;
+            if len % 2 != 0 {
+                return Err("invalid action stream".into());
+            }
+            let effects = out[..len].chunks_exact(2);
+            // Preflight the complete stream before mutating native objects.
+            for pair in effects.clone() {
+                let (op, v) = (pair[0] as i32, pair[1]);
+                if !v.is_finite() {
+                    return Err("invalid action argument".into());
+                }
+                match op {
+                    -3 => (),
+                    -2 if COLLECTION.is_some() && count > 0 && v == (count - 1) as f64 => count -= 1,
+                    -2 => return Err("invalid object reference".into()),
+                    -1 => count = 0,
+                    n if ACTIONS.get(n as usize).is_some() => {
+                        if COLLECTION.is_some() {
+                            count += 1;
+                            if count > self.rows.len() {
+                                return Err("collection full".into());
+                            }
+                        }
+                    }
+                    _ => return Err("invalid action".into()),
+                }
+            }
             let mut skip = false;
-            for rule in RULES {
-                if rule.event != event || (self.tick + 1) % rule.every != 0 {
-                    continue;
-                }
-                if let Some((slot, signal, _)) = POOL {
-                    let vacant = self.rows.iter().filter(|r| r[slot] == 0.).count();
-                    let matches = match rule.guard {
-                        Guard::Always => true,
-                        Guard::Empty => vacant == self.rows.len(),
-                        Guard::Active => vacant < self.rows.len(),
-                        Guard::Full => vacant == 0,
-                        Guard::Signal => self.rows.iter().any(|r| r[slot] != 0. && r[signal] != 0.),
-                    };
-                    if !matches {
-                        continue;
+            for pair in effects {
+                match pair[0] as i32 {
+                    -3 => skip = true,
+                    -2 => {
+                        let i = pair[1] as usize;
+                        self.native.remove(i);
+                        self.rows[i] = [0.; F];
                     }
-                    // Check the entire sequence before inserting its first item.
-                    let mut free = vacant;
-                    for &(call, _) in rule.actions {
-                        match call {
-                            "clear_all" => free = self.rows.len(),
-                            "skip" => (),
-                            "remove_last" if free < self.rows.len() => free += 1,
-                            "remove_last" => return Err("collection empty".into()),
-                            _ => free = free.checked_sub(1).ok_or("collection full")?,
-                        }
+                    -1 => {
+                        let tick = self.tick;
+                        *self = Self::create()?;
+                        self.tick = tick;
                     }
-                }
-                for &(call, arg) in rule.actions {
-                    match call {
-                        "clear_all" => {
-                            let tick = self.tick;
-                            *self = Self::create()?;
-                            self.tick = tick;
-                        }
-                        "skip" => skip = true,
-                        "remove_last" => {
-                            let slot = POOL.ok_or("no native collection")?.0;
-                            let i = self
-                                .rows
-                                .iter()
-                                .rposition(|r| r[slot] != 0.)
-                                .ok_or("collection empty")?;
-                            self.native.remove(i);
-                            self.rows[i] = [0.; F];
-                        }
-                        _ => self.builtin(call, arg.unwrap_or(input))?,
-                    }
+                    n => self.builtin(ACTIONS[n as usize].0, pair[1])?,
                 }
             }
             Ok(skip)
@@ -231,7 +241,7 @@
             let Some((_, ops)) = ACTIONS.iter().find(|a| a.0 == name) else {
                 return Err(format!("unknown command {name}"));
             };
-            if let Some((slot, _, _)) = POOL {
+            if let Some((slot, _)) = COLLECTION {
                 let (i, row) = self
                     .rows
                     .iter_mut()
@@ -252,13 +262,43 @@
                     p.copy_from_slice(&BACKGROUND);
                 }
             }
-            if let Some([x,y,w,h])=PANEL{
-                for line in y..y+h{
-                    let base=3*(line*SIZE.0+x);
-                    for pixel in self.pixels[base..base+3*w].chunks_exact_mut(3){pixel.copy_from_slice(&[82,100,124]);}
-                }
-            }
             let mut budget = 64_000_000usize;
+            if COLLECTION.is_some() {
+                let mut args = [0.; 1 + 32 * 16];
+                let n = self.rows.len() * F;
+                if n >= args.len() {
+                    return Err("oversize display snapshot".into());
+                }
+                args[0] = -100.;
+                args[1..=n].copy_from_slice(self.rows.as_flattened());
+                let mut out = [0.; 6 * 33];
+                let (_, size) = execute(&args[..=n], &mut out)?;
+                if size % 6 != 0 {
+                    return Err("invalid drawing stream".into());
+                }
+                for cmd in out[..size].chunks_exact(6) {
+                    let [_, r, g, b] = (cmd[5] as u32).to_be_bytes();
+                    let (x, y) = (cmd[1], cmd[2]);
+                    match cmd[0] as i32 {
+                        1 => Self::rect(
+                            &mut self.pixels,
+                            [x, y, cmd[3], cmd[4]],
+                            [r, g, b],
+                            &mut budget,
+                        )?,
+                        2 => Self::disk(
+                            &mut self.pixels,
+                            x as i32,
+                            y as i32,
+                            cmd[3] as i32,
+                            [r, g, b],
+                            &mut budget,
+                        )?,
+                        _ => return Err("invalid draw operation".into()),
+                    }
+                }
+                return Ok(());
+            }
             // A single fixed-color circle layer is order independent.
             let grid = if SHAPES.is_empty() && CIRCLES.len() == 1 {
                 None
@@ -267,49 +307,72 @@
             };
             let rows = Self::ordered(&self.rows, grid);
             for (i, row) in rows.iter().enumerate() {
-                if POOL.is_some_and(|(slot,_,_)|row[slot]==0.){continue;}
                 for &(a, b, r, color) in CIRCLES {
-                    let color=match POOL{Some((_,signal,on)) if row[signal]!=0.=>on,_=>color};
-                    let x = row[a] as i32;
-                    let y = row[b] as i32;
-                    let r = r as i32;
-                    budget = budget
-                        .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
-                        .ok_or("frame exceeds pixel budget")?;
-                    for dy in -r..=r {
-                        for dx in -r..=r {
-                            if dx * dx + dy * dy > r * r {
-                                continue;
-                            }
-                            let px = x.saturating_add(dx) as usize;
-                            let py = y.saturating_add(dy) as usize;
-                            if px < SIZE.0 && py < SIZE.1 {
-                                let offset = 3 * (py * SIZE.0 + px);
-                                self.pixels[offset..offset + 3].copy_from_slice(&color);
-                            }
-                        }
-                    }
+                    Self::disk(
+                        &mut self.pixels,
+                        row[a] as i32,
+                        row[b] as i32,
+                        r as i32,
+                        color,
+                        &mut budget,
+                    )?;
                 }
                 for (ops, color) in SHAPES {
-                    let [x, y, w, h] = Self::callback(ops, row, i, self.tick, 0.)?;
-                    let left = (x as usize).min(SIZE.0);
-                    let right = ((x + w) as usize).min(SIZE.0);
-                    let top = (y as usize).min(SIZE.1);
-                    let bottom = ((y + h) as usize).min(SIZE.1);
-                    if left >= right || top >= bottom {
+                    let geometry = Self::callback(ops, row, i, self.tick, 0.)?;
+                    Self::rect(&mut self.pixels, geometry, *color, &mut budget)?;
+                }
+            }
+            Ok(())
+        }
+        fn disk(
+            pixels: &mut [u8],
+            x: i32,
+            y: i32,
+            r: i32,
+            color: [u8; 3],
+            budget: &mut usize,
+        ) -> Result<(), String> {
+            if !(0..=64).contains(&r) {
+                return Err("invalid radius".into());
+            }
+            *budget = budget
+                .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
+                .ok_or("frame exceeds pixel budget")?;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy > r * r {
                         continue;
                     }
-                    budget = budget
-                        .checked_sub((right - left) * (bottom - top))
-                        .ok_or("frame exceeds pixel budget")?;
-                    for j in top..bottom {
-                        let start = j * SIZE.0;
-                        for pixel in
-                            self.pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3)
-                        {
-                            pixel.copy_from_slice(color);
-                        }
+                    let px = x.saturating_add(dx) as usize;
+                    let py = y.saturating_add(dy) as usize;
+                    if px < SIZE.0 && py < SIZE.1 {
+                        let offset = 3 * (py * SIZE.0 + px);
+                        pixels[offset..offset + 3].copy_from_slice(&color);
                     }
+                }
+            }
+            Ok(())
+        }
+        fn rect(
+            pixels: &mut [u8],
+            [x, y, w, h]: [f64; 4],
+            color: [u8; 3],
+            budget: &mut usize,
+        ) -> Result<(), String> {
+            let left = (x as usize).min(SIZE.0);
+            let right = ((x + w) as usize).min(SIZE.0);
+            let top = (y as usize).min(SIZE.1);
+            let bottom = ((y + h) as usize).min(SIZE.1);
+            if left >= right || top >= bottom {
+                return Ok(());
+            }
+            *budget = budget
+                .checked_sub((right - left) * (bottom - top))
+                .ok_or("frame exceeds pixel budget")?;
+            for j in top..bottom {
+                let start = j * SIZE.0;
+                for pixel in pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3) {
+                    pixel.copy_from_slice(&color);
                 }
             }
             Ok(())

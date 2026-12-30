@@ -53,7 +53,7 @@ In `Canvas.md`, you can also [use a discovered function](REFERENCE.md#use-a-func
 in an expression like `16 * curve(progress)`. Run `hushc verify my-app curve`
 to recheck its examples independently.
 
-Try the [sandbox brief](examples/sandbox/Canvas.md) to [discover a native library](REFERENCE.md#discover-a-native-session-for-a-collection) and keep objects alive across frames. In the optional [Behavior section](REFERENCE.md#describe-event-handlers), describe timers and commands in English.
+Try the [sandbox brief](examples/sandbox/Canvas.md) to [discover a native library](REFERENCE.md#discover-a-native-session-for-a-collection) and keep objects alive across frames. In the optional [Behavior section](REFERENCE.md#describe-event-handlers), describe conditions, loops and commands in English. Try `row` in the window to create four objects at computed positions.
 
 ## How changes work
 

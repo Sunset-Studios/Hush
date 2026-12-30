@@ -828,13 +828,22 @@ Every 60 frames, boost the bars.
 The command "double" boosts the bars twice.
 ```
 
-The model composes existing actions into ordered rules. Each call can pass a
-number or forward the command argument. A timer runs before the normal update,
-starting at its first period. A rule can clear the world while keeping its
-clock, or skip a scheduled update. Native collections can branch on empty,
-nonempty, full or any highlighted item and remove the last item if the header
-provides a release function. Guards see changes made by earlier rules.
+Each event becomes a function in the semantic graph. The compiler lowers
+conditions, arithmetic, loops and calls through the same register IR used for
+numeric kernels. Use `hushc inspect PROJECT --ir` or `--assembly` to inspect
+the result. Look for `app_frame`, the named command functions and, for a
+discovered collection, `scene_draw`.
 
-Rules are bounded to 16 events with 16 calls apiece. Handlers cannot recursively
-invoke one another. Changing only this section reuses the base plan. The lock
+An event may call another command, pass a computed number, repeat an action
+with a zero-based index, clear the world or skip a frame update. Timers run
+before the normal update, starting at their first period. Conditions can read
+the tick, input, capacity, current count and the number of highlighted objects
+at event entry. Counts reflect insertions and removals earlier in the handler.
+The runtime checks the full list of requested operations before changing a
+native collection. It also supplies the library session, drawing primitives,
+window and file services.
+
+The compiler accepts up to 16 guarded blocks with 16 calls each and up to
+256 operations per event after expanding loops and nested calls. Recursion
+is rejected. A change to this section can reuse the base plan. The lock
 records the event program and the semantic graph tracks `behavior/events`.

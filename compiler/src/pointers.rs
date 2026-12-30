@@ -294,6 +294,8 @@ impl Emitter {
                         | "abs"
                         | "sqrt"
                         | "byte"
+                        | "hc_word"
+                        | "hc_integer"
                         | "input"
                         | "length"
                         | "NULL"
@@ -679,6 +681,29 @@ impl Emitter {
         }
         if matches!(name, "vec3" | "normalize" | "dot") {
             return self.vector_call(name);
+        }
+        // Application functions use the existing bounded output ABI. Each
+        // numeric word is an f64 and is written only after checking all 8 bytes.
+        if name == "hc_word" || name == "hc_integer" {
+            self.value(Real)?;
+            self.need(")")?;
+            if name == "hc_integer" {
+                self.emit(FromBits(0, 0));
+                self.emit(ToInt(0, 0));
+                return Ok(Int);
+            }
+            self.writes = true;
+            self.emit(Load(9, CONTEXT, Bytes(0)));
+            self.emit(Load(10, CONTEXT, Bytes(8)));
+            self.emit(Load(11, CONTEXT, Bytes(16)));
+            self.emit(Binary(IntOp::Add, 9, 9, Reg(10)));
+            self.emit(Binary(IntOp::Add, 10, 10, Imm(8)));
+            self.emit(Compare(10, Reg(11)));
+            self.emit(Branch(Cond::Above, "Lbyte".into()));
+            self.emit(Store(0, 9, Bytes(0)));
+            self.emit(Store(10, CONTEXT, Bytes(8)));
+            self.emit(Copy(0, Imm(0)));
+            return Ok(Int);
         }
         if name == "byte" {
             let ty = self.expr(0)?;

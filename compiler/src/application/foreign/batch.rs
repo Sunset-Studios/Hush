@@ -777,16 +777,46 @@ void hc_remove(size_t slot) {{
                     }}
                 }}
             }}
-            const POOL:Option<(usize,usize,[u8;3])>=Some(({}, {}, {:?}));
-            const PANEL:Option<[usize;4]>={:?};
+            const COLLECTION:Option<(usize,usize)>=Some(({}, {}));
         "#,
             self.index("occupied"),
             self.index(&self.columns.signal),
-            canvas::color(&self.pool.highlight)?,
-            self.pool
-                .panel
-                .map(|[x, y, w, h]| [x - w / 2, y - h / 2, w, h])
         ))
+    }
+
+    // Produce generic drawing commands from selected fields. Traversal,
+    // visibility and color selection execute in the native module.
+    pub(in crate::application) fn graphics(&self, source: &mut pointers::Source) -> Result<()> {
+        let p = &self.pool;
+        let rgb = |s: &str| -> Result<u32> {
+            let [r, g, b] = canvas::color(s)?;
+            Ok(u32::from_be_bytes([0, r, g, b]))
+        };
+        let mut code = String::from("double scene_draw(){");
+        if let Some([x, y, w, h]) = p.panel {
+            code += &format!(
+                "hc_word(1);hc_word({});hc_word({});hc_word({w});hc_word({h});hc_word(5399676);",
+                x - w / 2,
+                y - h / 2
+            );
+        }
+        let stride = self.names().len() + 1;
+        let [x, y] = self.columns.axes.each_ref().map(|n| self.index(n));
+        code += &format!(
+            "for(int j=1;j<length;j+={stride}){{ if(input[j+{}]){{hc_word(2);hc_word(input[j+{x}]);hc_word(input[j+{y}]);hc_word({});hc_word(0);if(input[j+{}]){{hc_word({});}}else{{hc_word({});}} }} }}return 0.0;}}",
+            self.index("occupied"),
+            p.radius as usize,
+            self.index(&self.columns.signal),
+            rgb(&p.highlight)?,
+            rgb(&p.color)?
+        );
+        source.definitions.insert("scene_draw".into(), code);
+        let run = source.definitions.get_mut("run").unwrap();
+        run.insert_str(
+            run.find('{').unwrap() + 1,
+            "if(input[0]==-100){return scene_draw();}",
+        );
+        Ok(())
     }
 
     fn emit(&self, api: &Api, header: &str) -> Result<String> {

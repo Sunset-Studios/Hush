@@ -37,8 +37,7 @@ impl Plan {
         let batch = match &self.batch {
             Some(batch) => batch.runtime()?,
             None => String::from(
-                "const POOL:Option<(usize,usize,[u8;3])>=None;
-                 const PANEL:Option<[usize;4]>=None;
+                "const COLLECTION:Option<(usize,usize)>=None;
                  #[derive(Default)] struct Native; impl Native {fn remove(&self,_:usize){} fn step(&mut self,_: &mut [Row])->Result<(),String>{Ok(())}}",
             ),
         };
@@ -47,12 +46,14 @@ impl Plan {
             .runtime()?
             .replace("/* batch */", &batch)
             .replace(
-                "/* rules */",
-                &self
-                    .behavior
-                    .as_ref()
-                    .map(behavior::Lock::emit)
-                    .unwrap_or_default(),
+                "/* events */",
+                &format!(
+                    "{:?}",
+                    self.behavior
+                        .as_ref()
+                        .map(behavior::Lock::events)
+                        .unwrap_or_default()
+                ),
             )
             .replace(
                 "/* window */",
@@ -294,7 +295,13 @@ impl Compiler {
         snapshot.batch = batch;
         snapshot.foreign = locks;
         snapshot.plan.imports = imports;
-        let source = snapshot.plan.source()?;
+        let mut source = snapshot.plan.source()?;
+        if let Some(flow) = &snapshot.behavior {
+            flow.lower(&snapshot.plan, &mut source)?;
+        }
+        if let Some(batch) = &snapshot.batch {
+            batch.graphics(&mut source)?;
+        }
         source.validate(&source.definitions)?;
         let bytes = serde_json::to_vec_pretty(&snapshot)?;
         self.inputs

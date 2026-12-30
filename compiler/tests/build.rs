@@ -891,7 +891,10 @@ fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
     };
     // Synthetic bridge fixture for an unrelated canvas, independent of the live model challenge.
     let out = compile(Some(
-        r#"{"rules":[{"event":"frame","every":2,"when":"always","actions":[{"call":"boost","value":0},{"call":"skip","value":0}]}]}"#,
+        r#"{"rules":[
+          {"event":"frame","every":2,"when":"tick < 4","actions":[{"call":"@raise","repeat":2,"value":"i + 1"},{"call":"skip","value":0}]},
+          {"event":"raise","every":1,"when":"input >= 2","actions":[{"call":"boost","value":"input"}]}
+        ]}"#,
     ));
     assert!(
         out.status.success(),
@@ -908,9 +911,20 @@ fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
         v["rows"][0][0].as_f64().unwrap()
     };
     assert_eq!(state(), 22.);
+    let ir = fs::read_to_string(cache.join("run.ir")).unwrap();
+    assert!(ir.contains("Call(\"Lfn_app_raise\")"));
+    let out = Command::new(root.join("build/program"))
+        .args(["--state", "5"])
+        .output()
+        .unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows["rows"][0][0], 24.0);
     let original: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
     for (path, value) in [
         ("/every", serde_json::json!(0)),
+        ("/actions/0/repeat", serde_json::json!(257)),
+        ("/actions/0/value", serde_json::json!("input[9]")),
+        ("/when", serde_json::json!("1); hc_word(2); if(1")),
         ("/event", serde_json::json!("reset")),
         ("/actions/0/call", serde_json::json!("frame")),
         ("/when", serde_json::json!("full")),

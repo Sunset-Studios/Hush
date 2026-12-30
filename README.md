@@ -24,7 +24,7 @@ to add commands or call numeric operations from trusted C libraries in canvas ex
 hushc can read and update [native records and buffers](compiler/REFERENCE.md#native-records-and-buffers)
 in native loops and manage their owners for a single call or the life of the app.
 hushc packages the selected libraries in the executable.
-Try the [rigid-body sandbox brief](compiler/examples/sandbox/Canvas.md) to explore persistent native objects, timed events and custom commands described in English.
+Try the [rigid-body sandbox brief](compiler/examples/sandbox/Canvas.md) to explore persistent native objects and English event handlers compiled to native loops, branches and calls.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
 and a native C toolchain on macOS or Linux.
