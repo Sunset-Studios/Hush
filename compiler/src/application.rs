@@ -11,6 +11,8 @@ pub const PROMPT: &str = include_str!("../prompts/application.md");
 
 mod bindings;
 mod canvas;
+mod discovery;
+pub const DISCOVER: &str = include_str!("../prompts/discover_binding.md");
 mod packages;
 mod spatial;
 
@@ -23,10 +25,10 @@ fn template(implementation: &str) -> String {
 
 impl Plan {
     pub fn runtime(&self) -> Result<String> {
-        Ok(self
-            .plan
-            .runtime()?
-            .replace("/* window */", &bindings::emit(self.bindings.as_ref())?))
+        Ok(self.plan.runtime()?.replace(
+            "/* window */",
+            &bindings::emit(self.bindings.as_ref(), self.discovery.as_ref())?,
+        ))
     }
 }
 
@@ -36,6 +38,8 @@ pub struct Plan {
     plan: canvas::Plan,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bindings: Option<bindings::Lock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discovery: Option<discovery::Lock>,
 }
 
 fn expression(text: &str, names: &[&str]) -> Result<String> {
@@ -63,6 +67,7 @@ impl Compiler {
         name: &str,
         brief: &str,
         features: Option<&str>,
+        library: Option<&str>,
     ) -> Result<PathBuf> {
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
@@ -90,6 +95,7 @@ impl Compiler {
             let reply = self.request(prompt, Value::String(brief.into()))?;
             Plan {
                 bindings: None,
+                discovery: None,
                 fingerprint,
                 plan: if canvas {
                     structured::decode(&reply).context("invalid canvas plan")?
@@ -135,6 +141,15 @@ impl Compiler {
                 serde_json::to_string(&lock.selection)?
             ));
             Some(lock)
+        } else {
+            None
+        };
+        snapshot.discovery = if let Some(text) = library {
+            ensure!(
+                !snapshot.plan.actions.contains_key("export"),
+                "application action shadows export"
+            );
+            Some(self.discover(text.trim(), snapshot.discovery.take())?)
         } else {
             None
         };

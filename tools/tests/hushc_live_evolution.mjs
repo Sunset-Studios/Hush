@@ -602,6 +602,145 @@ with sqlite3.connect(sys.argv[1]) as db:
   );
 }
 
+// Independent file-format oracle. Never passed to hushc or the model.
+function qoiPixels(data, width, height) {
+  assert.equal(data.toString("ascii", 0, 4), "qoif");
+  assert.equal(data.readUInt32BE(4), width);
+  assert.equal(data.readUInt32BE(8), height);
+  assert.deepEqual([...data.subarray(12, 14)], [3, 0]);
+  const rgb = Buffer.alloc(width * height * 3);
+  const index = Array.from({ length: 64 }, () => [0, 0, 0, 0]);
+  let r = 0,
+    g = 0,
+    b = 0,
+    a = 255,
+    offset = 14,
+    remaining = 0;
+  const read = () => data.readUInt8(offset++);
+  for (let i = 0; i < rgb.length; i += 3) {
+    if (remaining) remaining--;
+    else {
+      const tag = read();
+      if (tag === 254 || tag === 255) {
+        r = read();
+        g = read();
+        b = read();
+        if (tag === 255) a = read();
+      } else if (tag < 64) [r, g, b, a] = index[tag];
+      else if (tag < 128) {
+        r += ((tag >> 4) & 3) - 2;
+        g += ((tag >> 2) & 3) - 2;
+        b += (tag & 3) - 2;
+      } else if (tag < 192) {
+        const dg = (tag & 63) - 32,
+          diff = read();
+        r += dg + (diff >> 4) - 8;
+        g += dg;
+        b += dg + (diff & 15) - 8;
+      } else remaining = tag & 63;
+      r &= 255;
+      g &= 255;
+      b &= 255;
+      index[(3 * r + 5 * g + 7 * b + 11 * a) % 64] = [r, g, b, a];
+    }
+    rgb[i] = r;
+    rgb[i + 1] = g;
+    rgb[i + 2] = b;
+  }
+  assert.equal(remaining, 0);
+  assert.deepEqual([...data.subarray(offset)], [0, 0, 0, 0, 0, 0, 0, 1]);
+  return rgb;
+}
+
+async function discoverCodec() {
+  revision = "discover";
+  const folder = mkdtempSync(path.join(tmpdir(), "codec-"));
+  const local = (name) => path.join(folder, name);
+  const spec =
+    "Use QOI for lossless snapshots of the current frame. Keep the colors exactly as displayed.";
+  copyFileSync(
+    path.join(temp, "offline-examples/fireflies/Application.md"),
+    local("Application.md")
+  );
+  writeFileSync(local("Library.md"), spec);
+  assert.deepEqual(readdirSync(folder).sort(), ["Application.md", "Library.md"]);
+  const start = turns.length;
+  await command("/hushc build", folder);
+  const after = turns.length;
+  const calls = turns.slice(start).filter((t) => t.input.startsWith(spec));
+  assert.ok(calls.length >= 1 && calls.length <= 3);
+  const final = calls.at(-1);
+  assert.match(final.input, /void \*qoi_encode\(/);
+  assert.match(final.input, /returned qoi data should be free/);
+  const lock = JSON.parse(readFileSync(local(".hush/hushc.lock"), "utf8"));
+  const { binding, operation } = lock.discovery;
+  assert.deepEqual(
+    binding,
+    JSON.parse(final.answer.slice(final.answer.indexOf("{"), final.answer.lastIndexOf("}") + 1))
+  );
+  const generated = readFileSync(local(".hush/codec.c"), "utf8");
+  for (const fn of [binding.encode, binding.decode]) assert.ok(generated.includes(fn + "("));
+  const portable = mkdtempSync(path.join(tmpdir(), "codec-only-"));
+  const exe = path.join(portable, "program");
+  copyFileSync(local("build/program"), exe);
+  const arch = execFileSync("file", [exe], { encoding: "utf8" });
+  assert.match(arch, /Mach-O 64-bit executable arm64/);
+  const run = (...args) =>
+    execFileSync(exe, args, {
+      cwd: portable,
+      env: { HOME: portable, PATH: "/usr/bin:/bin", DYLD_FALLBACK_LIBRARY_PATH: portable },
+      maxBuffer: 32000000,
+      timeout: 15000,
+    });
+  assert.ok(JSON.parse(run("--bindings")).includes(operation));
+  assert.match(run("--licenses").toString(), /phoboslab\/qoi/);
+  const hashes = [];
+  for (const ticks of [1, 4]) {
+    const name = "frame" + ticks + ".qoi";
+    run("--do", "step " + ticks, "export " + name);
+    const image = readFileSync(path.join(portable, name));
+    const pixels = qoiPixels(image, 1600, 900);
+    assert.equal(sha(pixels), sha(run("--rgb", String(ticks)).subarray(-pixels.length)));
+    hashes.push(sha(pixels));
+    writeFileSync(path.join(out, name), image);
+  }
+  assert.notEqual(...hashes);
+  await command("/hushc build", folder);
+  assert.equal(turns.length, after);
+  // Reprocess the same saved proposal offline with a deliberately wrong ABI.
+  const damaged = structuredClone(lock);
+  damaged.discovery.binding.encode = binding.decode;
+  writeFileSync(local("hushc.lock"), JSON.stringify(damaged));
+  const before = sha(readFileSync(local("build/program")));
+  const rejected = spawnSync(process.env.HUSHC_BIN, ["build", folder], {
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /binding discovery failed/);
+  assert.equal(sha(readFileSync(local("build/program"))), before);
+  evidence("discovered", {
+    arch,
+    operation,
+    binding,
+    hashes,
+    attempts: calls.length,
+    rejected: rejected.stderr,
+  });
+  writeFileSync(path.join(out, "codec.c"), generated);
+  console.log(
+    "VERIFIED discovered binding",
+    JSON.stringify(binding),
+    "attempts",
+    calls.length,
+    "independent RGB comparisons",
+    hashes,
+    "cached rebuild without model calls"
+  );
+  rmSync(portable, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true });
+}
+
 async function fireflies() {
   const features = readFileSync(path.join(temp, "offline-examples/fireflies/Features.md"), "utf8");
   writeFileSync(file("Features.md"), features);
@@ -813,6 +952,7 @@ async function meters() {
   console.log("VERIFIED meters, exact RGB, boost and cap", arch.trim(), stats.trim());
 }
 if (scene === "fireflies") {
+  await discoverCodec();
   await meters();
   await fireflies();
 } else if (scene === "english") {

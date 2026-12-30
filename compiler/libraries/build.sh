@@ -10,7 +10,7 @@ verify_archive() {
     printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c - >/dev/null
 }
 
-extract_archive() {
+fetch_source() {
     url=$1
     digest=$2
     archive="$cache/$digest"
@@ -20,11 +20,15 @@ extract_archive() {
         verify_archive "$digest" download
         mv download "$archive"
     fi
+    printf '%s  %s\n' "$digest" "$url" >> sources.txt
+}
+
+extract_archive() {
+    fetch_source "$@"
     case "$url" in
         *.zip) unzip -q "$archive" ;;
         *) tar xzf "$archive" ;;
     esac
-    printf '%s  %s\n' "$digest" "$url" >> sources.txt
 }
 
 compile_archive() {
@@ -33,6 +37,14 @@ compile_archive() {
     cc -O2 -fPIC -I"$root/include" -c "$@"
     ar rcs "$root/lib/lib$name.a" ./*.o
 }
+
+if test "$1" = header; then
+    fetch_source "$2" "$3"
+    cp "$archive" include/dependency.h
+    fetch_source "$4" "$5"
+    cp "$archive" notices/LICENSE
+    exit 0
+fi
 
 for package in "$@"; do
     case "$package" in

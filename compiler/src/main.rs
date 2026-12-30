@@ -144,6 +144,7 @@ impl Compiler {
                 prose::CASES,
                 application::PROMPT,
                 application::BINDINGS.as_str(),
+                application::DISCOVER,
                 application::CANVAS,
                 application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
@@ -565,7 +566,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.properties = semantic::extract_properties(&mut docs)?;
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
-        if docs.len() == 1 + usize::from(docs.contains_key("Features.md"))
+        if docs.len()
+            == 1 + usize::from(docs.contains_key("Features.md"))
+                + usize::from(docs.contains_key("Library.md"))
             && let Some((name, brief)) = docs
                 .iter()
                 .find(|(key, _)| matches!(key.as_str(), "Application.md" | "Canvas.md"))
@@ -583,6 +586,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 name,
                 brief,
                 inline.or_else(|| docs.get("Features.md").map(String::as_str)),
+                docs.get("Library.md").map(String::as_str),
             );
         }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
@@ -757,6 +761,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         }
         if self.native && self.application.is_some() {
             fs::rename(dir.join("native.c"), self.cache.join("native.c"))?;
+            if dir.join("codec.c").exists() {
+                fs::rename(dir.join("codec.c"), self.cache.join("codec.c"))?;
+            } else if self.cache.join("codec.c").is_file() {
+                fs::remove_file(self.cache.join("codec.c"))?;
+            }
         }
         for file in ["main.rs", "cases"] {
             fs::rename(dir.join(file), self.cache.join(file))?;

@@ -44,17 +44,20 @@
             ctx.invoke(hook).map_err(|e| format!("{path}: {e}"))
         }
         fn screenshot(&mut self, path: &str) -> Result<(), String> {
+            self.encode(c"screenshot", path)
+        }
+        fn encode(&mut self, hook: &CStr, path: &str) -> Result<(), String> {
             use std::io::Write;
             self.draw()?;
             let mut ctx = Context::new();
             ctx.pixels = self.pixels.as_mut_ptr();
-            ctx.invoke(c"screenshot")?;
+            ctx.invoke(hook)?;
             if !(1..=64 * 1024 * 1024).contains(&ctx.len) {
                 return Err("invalid image size".into());
             }
             let mut bytes = vec![0u8; ctx.len];
             ctx.data = bytes.as_mut_ptr();
-            ctx.invoke(c"screenshot")?;
+            ctx.invoke(hook)?;
             let encoded = bytes.get(..ctx.len).ok_or("invalid encoded length")?;
             std::fs::File::create_new(path)
                 .and_then(|mut f| f.write_all(encoded))

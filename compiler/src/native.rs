@@ -204,7 +204,7 @@ pub fn output_digest(dir: &Path, args: &str) -> Result<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
+pub(crate) fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
     if child.wait_timeout(Duration::from_secs(timeout))?.is_none() {
         child.kill()?;
         child.wait()?;

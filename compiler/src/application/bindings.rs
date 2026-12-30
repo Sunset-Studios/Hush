@@ -1,4 +1,4 @@
-//! The compiler owns recipes. A project or model can only select documented IDs.
+//! Trusted catalog operations and independently verified discovered hooks.
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,7 +109,7 @@ fn selected(lock: Option<&Lock>, op: &Operation) -> bool {
     lock.map_or(op.implicit, |l| l.selection.operations.contains(&op.id))
 }
 
-pub(super) fn emit(lock: Option<&Lock>) -> Result<String> {
+pub(super) fn emit(lock: Option<&Lock>, discovery: Option<&discovery::Lock>) -> Result<String> {
     let mut commands = String::new();
     let mut ids = vec![];
     for op in operations().filter(|op| selected(lock, op)) {
@@ -117,6 +117,10 @@ pub(super) fn emit(lock: Option<&Lock>) -> Result<String> {
         if let (Some(name), Some(path)) = (&op.command, &op.default) {
             commands += &format!("{name:?} => self.{name}(path.unwrap_or({path:?})),\n");
         }
+    }
+    if let Some(d) = discovery {
+        ids.push(&d.operation);
+        commands += r#""export" => self.encode(c"export", path.ok_or("export requires a path")?),"#;
     }
     Ok(include_str!("bindings.rs.in")
         .replace(
@@ -301,6 +305,11 @@ impl Plan {
                 includes += &format!("#include <{}>\n", p.header);
             }
         }
+        if let Some(d) = &self.discovery {
+            d.link(dir, &mut notices, &mut link)?;
+            includes +=
+                "extern int hush_export(unsigned char *,int,int,unsigned char *,size_t *);\n";
+        }
         fs::write(dir.join("notices.txt"), notices)?;
         fs::write(dir.join("headers.c"), &includes)?;
         let headers = Command::new("cc")
@@ -316,6 +325,9 @@ impl Plan {
         let header = String::from_utf8_lossy(&headers.stdout);
         let mut code = includes
             + "typedef struct { void *handle; const char *path; unsigned char *pixels, *data; size_t len; int32_t width, height, key; } Context;\nint hush_invoke(const char *hook, Context *ctx) {\n";
+        if self.discovery.is_some() {
+            code += "if (!strcmp(hook, \"export\")) return hush_export(ctx->pixels,ctx->width,ctx->height,ctx->data,&ctx->len);\n";
+        }
         for (name, (hook, include)) in hooks {
             code += &hook.render(name, &header, &include)?;
         }

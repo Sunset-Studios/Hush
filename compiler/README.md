@@ -36,6 +36,11 @@ for SDL2, SQLite and libpng. hushc downloads and builds the selected
 libraries once, then links them into the executable. You can copy the program
 to another compatible machine without installing those libraries.
 
+To [try binding discovery](REFERENCE.md#discover-an-image-codec), add
+`Library.md` to an app and ask for lossless QOI snapshots. The model reads
+the library header and documentation. hushc tests its proposed calls before
+including them in the app.
+
 ## How changes work
 
 hushc tracks dependencies between functions and remembers verified examples

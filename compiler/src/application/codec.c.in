@@ -1,0 +1,47 @@
+// Only verified declarations, identifiers and role expressions enter this unit.
+#define @implementation@
+#include "dependency.h"
+#include <stdlib.h>
+#include <string.h>
+
+static void *encode_rgb(const void *pixels, int width, int height, int *length) {
+    const @record@ description = { @fields@ };
+    return @encode@;
+}
+
+int hush_export(unsigned char *pixels, int width, int height, unsigned char *out, size_t *capacity) {
+    int length = 0;
+    void *bytes = encode_rgb(pixels, width, height, &length);
+    if (!bytes) return -1;
+    int valid = length > 0 && (!out || (size_t)length <= *capacity);
+    if (valid && out) memcpy(out, bytes, length);
+    free(bytes);
+    if (!valid) return -1;
+    *capacity = length;
+    return 0;
+}
+
+#ifdef HUSHC_PROBE
+static int test_image(int width, int height) {
+    unsigned char pixels[4096], encoded[8192];
+    size_t size = (size_t)width * height * 3;
+    for (size_t i = 0; i < size; i++) pixels[i] = (unsigned char)(i * 97 + i / 7);
+    size_t capacity = 0;
+    if (hush_export(pixels,width,height,NULL,&capacity) || !capacity || capacity > sizeof encoded) return 1;
+    size_t small = capacity - 1;
+    if (!hush_export(pixels,width,height,encoded,&small)) return 2;
+    if (hush_export(pixels,width,height,encoded,&capacity)) return 3;
+    @record@ decoded = {0};
+    const void *bytes = encoded;
+    int length = (int)capacity;
+    void *result = @decode@;
+    if (!result) return 4;
+    int invalid = decoded.@width@ != width || decoded.@height@ != height ||
+                  decoded.@channels@ != 3 || memcmp(result,pixels,size);
+    free(result);
+    return invalid ? 5 : 0;
+}
+int main(void) {
+    return test_image(1,1) || test_image(17,9) || test_image(7,31);
+}
+#endif

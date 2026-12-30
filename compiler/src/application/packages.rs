@@ -5,6 +5,10 @@ use std::{fs, process::Command};
 const BUILD: &str = include_str!("../../libraries/build.sh");
 
 pub(super) fn sdk(package: &str) -> Result<PathBuf> {
+    prepare(package, &[package])
+}
+
+pub(super) fn prepare(package: &str, args: &[&str]) -> Result<PathBuf> {
     let cache = PathBuf::from(std::env::var_os("HOME").context("native builds require HOME")?)
         .join(".cache/hushc");
     let base =
@@ -26,7 +30,7 @@ pub(super) fn sdk(package: &str) -> Result<PathBuf> {
         let result = Command::new("sh")
             .args(["-c", BUILD, "hushc"])
             .arg(cache.join("archives"))
-            .arg(package)
+            .args(args)
             .current_dir(stage.path())
             .output()?;
         ensure!(

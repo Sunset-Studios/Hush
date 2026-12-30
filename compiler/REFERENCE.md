@@ -275,7 +275,7 @@ function and can invent tested helpers. Geometry, camera, sampling utilities and
 ## Build a canvas app
 
 Start with [Meters](examples/meters/Canvas.md). Its saved model response lets
-you run it offline from the repository root.
+you run it without a model. The first build downloads SDL2. From the repository root, run
 
 ```sh
 hushc run compiler/examples/meters
@@ -349,7 +349,7 @@ at 60 FPS). The measurement excludes window presentation and file I/O.
 ## Run a 2D simulation
 
 Fireflies uses the compact 2D vector planning format in `Application.md`.
-Run the bundled version offline from the repository root.
+The bundled version needs no model. The first build downloads the selected libraries. From the repository root, run
 
 ```sh
 hushc run compiler/examples/fireflies
@@ -500,3 +500,39 @@ To extend an existing hook, add a trusted catalog entry with its documentation
 and call sequence. New packages also need a pinned build recipe. New data
 or interaction types can require a new runtime hook. Project Markdown cannot
 inject C expressions, SQL, downloads or build scripts.
+
+
+### Discover an image codec
+
+Create `Library.md` beside `Application.md` or `Canvas.md`. For example, add
+this sentence to a copy of Fireflies.
+
+> Use QOI for lossless snapshots of the current frame. Keep the colors exactly as displayed.
+
+Send `/hushc build` in Hush. From the project folder, run
+
+```sh
+./build/program --bindings
+./build/program --do 'step 4' 'export frame.qoi'
+```
+
+The export command requires a new filename. You can keep the window, PNG
+and database requests in `Features.md` alongside it.
+
+The [source inventory](libraries/headers.json) pins the upstream header and
+license by URL and digest. There is no QOI entry in the operation catalog.
+hushc extracts public declarations and documentation and asks the model to
+identify the in-memory encoder, decoder, descriptor fields, parameter roles
+and deallocator. It checks these against the preprocessed header and compiles
+a probe that round-trips RGB images and tests output bounds. A failed proposal
+can be repaired twice. Failed verification preserves the last published app.
+
+Inspect `.hush/hushc.lock` for the mapping and `.hush/codec.c` for the generated
+calls. Matching cached mappings go through the same checks again on build.
+The finished executable includes the library and its license.
+
+This first discovery interface supports one trusted single-header lossless
+RGB codec per app. It expects an implementation guard, a flat integer image
+descriptor and allocated buffers with integer lengths and `free` ownership.
+QOI is the first pinned source. Other ABI shapes need additional compiler
+support. Model responses cannot supply native source or package URLs.
