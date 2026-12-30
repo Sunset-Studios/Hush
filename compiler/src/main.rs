@@ -145,6 +145,7 @@ impl Compiler {
                 application::PROMPT,
                 application::BINDINGS.as_str(),
                 application::DISCOVER,
+                application::FOREIGN,
                 application::CANVAS,
                 application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
@@ -569,6 +570,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         if docs.len()
             == 1 + usize::from(docs.contains_key("Features.md"))
                 + usize::from(docs.contains_key("Library.md"))
+                + usize::from(docs.contains_key("Foreign.md"))
             && let Some((name, brief)) = docs
                 .iter()
                 .find(|(key, _)| matches!(key.as_str(), "Application.md" | "Canvas.md"))
@@ -587,6 +589,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 brief,
                 inline.or_else(|| docs.get("Features.md").map(String::as_str)),
                 docs.get("Library.md").map(String::as_str),
+                docs.get("Foreign.md").map(String::as_str),
             );
         }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
@@ -740,6 +743,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 &libraries,
             )?;
             native::check(dir, &cases)?;
+            if let Some(app) = &self.application {
+                app.check_foreign(dir)?;
+            }
             graph.check_outputs(dir, true)?;
         } else {
             fs::write(
@@ -761,10 +767,12 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         }
         if self.native && self.application.is_some() {
             fs::rename(dir.join("native.c"), self.cache.join("native.c"))?;
-            if dir.join("codec.c").exists() {
-                fs::rename(dir.join("codec.c"), self.cache.join("codec.c"))?;
-            } else if self.cache.join("codec.c").is_file() {
-                fs::remove_file(self.cache.join("codec.c"))?;
+            for file in ["codec.c", "foreign.c"] {
+                if dir.join(file).exists() {
+                    fs::rename(dir.join(file), self.cache.join(file))?;
+                } else if self.cache.join(file).is_file() {
+                    fs::remove_file(self.cache.join(file))?;
+                }
             }
         }
         for file in ["main.rs", "cases"] {

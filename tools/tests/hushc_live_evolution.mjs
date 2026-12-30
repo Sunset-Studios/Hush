@@ -652,6 +652,124 @@ function qoiPixels(data, width, height) {
   return rgb;
 }
 
+async function discoverForeign() {
+  revision = "foreign";
+  const folder = mkdtempSync(path.join(tmpdir(), "foreign-"));
+  const local = (name) => path.join(folder, name);
+  const isolated = mkdtempSync(path.join(tmpdir(), "foreign-only-"));
+  const exe = path.join(isolated, "program");
+  const spec = String.raw`## calculate
+Use TinyExpr to compile the input expression without variables, then evaluate the compiled expression and return the numeric result. Release all resources. Do not use the one-shot shortcut.
+- ["6*7"] => 42
+- ["sqrt(81)+0.25"] => 9.25
+- ["1+"] => error
+
+## settings
+Use inih to parse a zero-terminated INI string already in memory. Return all rows from the callback with section, name and value, in order. No files or explicit length.
+- ["[display]\nwidth=1600\nheight=900"] => [["display","width","1600"],["display","height","900"]]
+- ["[broken"] => error
+`;
+  const inventory = path.resolve("tools/tests/hushc_live_sources.json");
+  process.env.HUSHC_SOURCES = inventory;
+  try {
+    copyFileSync(
+      path.join(temp, "offline-examples/fireflies/Application.md"),
+      local("Application.md")
+    );
+    writeFileSync(local("Foreign.md"), spec);
+    assert.deepEqual(readdirSync(folder).sort(), ["Application.md", "Foreign.md"]);
+    const start = turns.length;
+    await command("/hushc build", folder);
+    const after = turns.length;
+    const calls = turns.slice(start);
+    const lock = JSON.parse(readFileSync(local(".hush/hushc.lock"), "utf8"));
+    assert.equal(lock.foreign.length, 2);
+    for (const entry of lock.foreign) {
+      const last = calls
+        .filter((t) => t.input.toLowerCase().startsWith("use " + entry.package + " "))
+        .at(-1);
+      assert.ok(last && !last.input.includes("6*7") && !last.input.includes("width=1600"));
+      assert.deepEqual(
+        entry.workflow,
+        JSON.parse(last.answer.slice(last.answer.indexOf("{"), last.answer.lastIndexOf("}") + 1))
+      );
+    }
+    const generated = readFileSync(local(".hush/foreign.c"), "utf8");
+    assert.match(generated, /te_compile\(/);
+    assert.match(generated, /te_eval\(/);
+    assert.equal(generated.match(/te_free\(/g)?.length, 1);
+    assert.match(generated, /ini_parse_string(?:_length)?\(/);
+    assert.match(generated, /static int event_settings\(/);
+    copyFileSync(local("build/program"), exe);
+    const arch = execFileSync("file", [exe], { encoding: "utf8" });
+    assert.match(arch, /Mach-O 64-bit executable arm64/);
+    const opts = {
+      cwd: isolated,
+      env: { HOME: isolated, PATH: "/usr/bin:/bin", DYLD_FALLBACK_LIBRARY_PATH: isolated },
+      timeout: 10000,
+    };
+    const run = (...args) => execFileSync(exe, args, opts).toString();
+    assert.match(run("--licenses"), /codeplea\/tinyexpr/);
+    assert.match(run("--licenses"), /benhoyt\/inih/);
+    const calculate = (input) => JSON.parse(run("--call", "calculate", input));
+    assert.equal(calculate("(12+3)*4-2^3"), 52);
+    assert.equal(calculate("abs(-5)+sqrt(4)"), 7);
+    const rows = JSON.parse(
+      run("--call", "settings", '[a]\nkey=red\nkey=blue\n[b]\ntext=one"two\nsize=3*9')
+    );
+    assert.deepEqual(rows, [
+      ["a", "key", "red"],
+      ["a", "key", "blue"],
+      ["b", "text", 'one"two'],
+      ["b", "size", "3*9"],
+    ]);
+    assert.equal(calculate(rows.at(-1)[2]), 27);
+    for (const [op, input] of [
+      ["calculate", "1+("],
+      ["settings", "[bad"],
+    ]) {
+      const result = spawnSync(exe, ["--call", op, input], opts);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout.length, 0);
+    }
+    await command("/hushc build", folder);
+    assert.equal(turns.length, after);
+    const damaged = structuredClone(lock);
+    damaged.foreign.find((x) => x.name === "calculate").workflow.cleanup = [];
+    writeFileSync(local("hushc.lock"), JSON.stringify(damaged));
+    const before = sha(readFileSync(local("build/program")));
+    const rejected = spawnSync(process.env.HUSHC_BIN, ["build", folder], {
+      encoding: "utf8",
+      timeout: 30000,
+    });
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /foreign operation calculate failed/);
+    assert.equal(sha(readFileSync(local("build/program"))), before);
+    evidence("foreign", {
+      arch,
+      bindings: lock.foreign,
+      rows,
+      rejected: rejected.stderr,
+      requests: after - start,
+    });
+    copyFileSync(inventory, path.join(out, "sources.json"));
+    writeFileSync(path.join(out, "foreign.c"), generated);
+    writeFileSync(path.join(out, "Foreign.md"), spec);
+    console.log(
+      "VERIFIED foreign workflows",
+      arch.trim(),
+      JSON.stringify(lock.foreign),
+      "callback rows",
+      JSON.stringify(rows),
+      "cache replay, malformed inputs and rollback"
+    );
+  } finally {
+    delete process.env.HUSHC_SOURCES;
+    rmSync(folder, { force: true, recursive: true });
+    rmSync(isolated, { force: true, recursive: true });
+  }
+}
+
 async function discoverCodec() {
   revision = "discover";
   const folder = mkdtempSync(path.join(tmpdir(), "codec-"));
@@ -952,6 +1070,7 @@ async function meters() {
   console.log("VERIFIED meters, exact RGB, boost and cap", arch.trim(), stats.trim());
 }
 if (scene === "fireflies") {
+  await discoverForeign();
   await discoverCodec();
   await meters();
   await fireflies();

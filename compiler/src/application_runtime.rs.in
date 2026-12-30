@@ -220,6 +220,7 @@ mod application {
 
     pub fn start(args: &[String]) -> Result<(), String> {
         match args {
+            [flag, name, rest @ ..] if flag == "--call" => foreign_call(name,rest),
             [flag] if flag == "--licenses" => {
                 print!("{}", include_str!("notices.txt"));
                 Ok(())

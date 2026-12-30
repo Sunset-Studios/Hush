@@ -17,6 +17,19 @@
     unsafe extern "C" {
         fn hush_invoke(hook: *const c_char, ctx: *mut Context) -> i32;
     }
+    fn foreign_call(name:&str, args:&[String])->Result<(),String>{
+        unsafe extern "C" {
+            fn hush_foreign(name:*const c_char, count:usize, args:*const *const c_char)->i32;
+        }
+        let name=CString::new(name).map_err(|_|"invalid operation")?;
+        let strings=args.iter().map(|s|CString::new(s.as_bytes())).collect::<Result<Vec<_>,_>>().map_err(|_|"invalid input")?;
+        let values=strings.iter().map(|s|s.as_ptr()).collect::<Vec<_>>();
+        match unsafe{ hush_foreign(name.as_ptr(),values.len(),values.as_ptr()) } {
+            0=>Ok(()),
+            2=>Err("foreign operation rejected the input".into()),
+            _=>Err("unknown operation or wrong arguments".into())
+        }
+    }
     impl Context {
         fn new() -> Self {
             Self {

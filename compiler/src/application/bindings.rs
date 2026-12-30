@@ -109,7 +109,11 @@ fn selected(lock: Option<&Lock>, op: &Operation) -> bool {
     lock.map_or(op.implicit, |l| l.selection.operations.contains(&op.id))
 }
 
-pub(super) fn emit(lock: Option<&Lock>, discovery: Option<&discovery::Lock>) -> Result<String> {
+pub(super) fn emit(
+    lock: Option<&Lock>,
+    discovery: Option<&discovery::Lock>,
+    foreign: &[foreign::Lock],
+) -> Result<String> {
     let mut commands = String::new();
     let mut ids = vec![];
     for op in operations().filter(|op| selected(lock, op)) {
@@ -122,6 +126,7 @@ pub(super) fn emit(lock: Option<&Lock>, discovery: Option<&discovery::Lock>) -> 
         ids.push(&d.operation);
         commands += r#""export" => self.encode(c"export", path.ok_or("export requires a path")?),"#;
     }
+    ids.extend(foreign.iter().map(|f| &f.name));
     Ok(include_str!("bindings.rs.in")
         .replace(
             "/* capabilities */",
@@ -309,6 +314,11 @@ impl Plan {
             d.link(dir, &mut notices, &mut link)?;
             includes +=
                 "extern int hush_export(unsigned char *,int,int,unsigned char *,size_t *);\n";
+        }
+        if self.foreign.is_empty() {
+            includes += "int hush_foreign(const char *name,size_t argc,const char *const *argv){return 1;}\n";
+        } else {
+            foreign::link(&self.foreign, dir, &mut link, &mut notices)?;
         }
         fs::write(dir.join("notices.txt"), notices)?;
         fs::write(dir.join("headers.c"), &includes)?;

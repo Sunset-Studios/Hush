@@ -19,8 +19,8 @@ your examples and saved requirements on every build.
 You can also describe [interactive 2D apps](compiler/REFERENCE.md#build-a-canvas-app)
 in `Canvas.md` or `Application.md`, query nearby records and run the result
 in a terminal or SDL2 window. Describe [saving, loading and PNG export](compiler/REFERENCE.md#native-libraries-and-dependencies)
-in `Features.md`. For [header-driven discovery](compiler/REFERENCE.md#discover-an-image-codec),
-describe a lossless QOI export in `Library.md`. hushc packages the selected libraries in the executable.
+in `Features.md`. Use [Foreign.md](compiler/REFERENCE.md#discover-c-library-operations)
+to add commands from trusted C libraries. hushc packages the selected libraries in the executable.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
 and a native C toolchain on macOS or Linux.

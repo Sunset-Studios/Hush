@@ -41,6 +41,10 @@ To [try binding discovery](REFERENCE.md#discover-an-image-codec), add
 the library header and documentation. hushc tests its proposed calls before
 including them in the app.
 
+For other [C library operations](REFERENCE.md#discover-c-library-operations),
+add `Foreign.md` with a command description and examples. hushc can chain
+calls, release owned handles and collect rows from synchronous callbacks.
+
 ## How changes work
 
 hushc tracks dependencies between functions and remembers verified examples

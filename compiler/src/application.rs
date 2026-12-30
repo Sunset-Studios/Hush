@@ -12,6 +12,8 @@ pub const PROMPT: &str = include_str!("../prompts/application.md");
 mod bindings;
 mod canvas;
 mod discovery;
+mod foreign;
+pub const FOREIGN: &str = include_str!("../prompts/foreign.md");
 pub const DISCOVER: &str = include_str!("../prompts/discover_binding.md");
 mod packages;
 mod spatial;
@@ -27,7 +29,11 @@ impl Plan {
     pub fn runtime(&self) -> Result<String> {
         Ok(self.plan.runtime()?.replace(
             "/* window */",
-            &bindings::emit(self.bindings.as_ref(), self.discovery.as_ref())?,
+            &bindings::emit(
+                self.bindings.as_ref(),
+                self.discovery.as_ref(),
+                &self.foreign,
+            )?,
         ))
     }
 }
@@ -40,6 +46,8 @@ pub struct Plan {
     bindings: Option<bindings::Lock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discovery: Option<discovery::Lock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    foreign: Vec<foreign::Lock>,
 }
 
 fn expression(text: &str, names: &[&str]) -> Result<String> {
@@ -68,6 +76,7 @@ impl Compiler {
         brief: &str,
         features: Option<&str>,
         library: Option<&str>,
+        foreign: Option<&str>,
     ) -> Result<PathBuf> {
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
@@ -96,6 +105,7 @@ impl Compiler {
             Plan {
                 bindings: None,
                 discovery: None,
+                foreign: vec![],
                 fingerprint,
                 plan: if canvas {
                     structured::decode(&reply).context("invalid canvas plan")?
@@ -152,6 +162,11 @@ impl Compiler {
             Some(self.discover(text.trim(), snapshot.discovery.take())?)
         } else {
             None
+        };
+        snapshot.foreign = if let Some(text) = foreign {
+            self.foreign(text, &snapshot.foreign)?
+        } else {
+            vec![]
         };
         let source = snapshot.plan.source()?;
         source.validate(&source.definitions)?;

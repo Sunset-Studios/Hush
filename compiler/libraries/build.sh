@@ -38,6 +38,23 @@ compile_archive() {
     ar rcs "$root/lib/lib$name.a" ./*.o
 }
 
+# Only filenames and hashes from the host's trusted inventory reach this path.
+if test "$1" = sources; then
+    base=$2
+    shift 2
+    while test "$#" -gt 0; do
+        fetch_source "$base$1" "$2"
+        case "$1" in
+            *.h) cp "$archive" "include/$1" ;;
+            *.c) cp "$archive" "$1" ;;
+            *) cp "$archive" "notices/$1" ;;
+        esac
+        shift 2
+    done
+    compile_archive dependency ./*.c
+    exit 0
+fi
+
 if test "$1" = header; then
     fetch_source "$2" "$3"
     cp "$archive" include/dependency.h

@@ -536,3 +536,74 @@ RGB codec per app. It expects an implementation guard, a flat integer image
 descriptor and allocated buffers with integer lengths and `free` ownership.
 QOI is the first pinned source. Other ABI shapes need additional compiler
 support. Model responses cannot supply native source or package URLs.
+
+### Discover C library operations
+
+`Foreign.md` adds named commands to a Canvas or Application project. The
+model reads the request and public header, then selects calls and cleanup
+functions. The compiler checks their signatures, generates the calls and runs
+your examples before publishing the executable. You supply the behavior you
+want and a trusted source inventory. You do not need a binding file.
+
+From the repository root, choose a source inventory and a new project folder.
+
+```sh
+export HUSHC_SOURCES="$PWD/tools/tests/hushc_live_sources.json"
+mkdir my-app
+cp compiler/examples/fireflies/Application.md my-app/
+```
+
+Create `my-app/Foreign.md` with one section per command. The examples use
+an array of string arguments and a JSON result or `error`. hushc withholds
+the examples from the model.
+
+```md
+## calculate
+Use TinyExpr to compile the input expression without variables, then evaluate
+the compiled expression and return the numeric result. Release all resources.
+Do not use the one-shot shortcut.
+
+- ["6*7"] => 42
+- ["sqrt(81)+0.25"] => 9.25
+- ["1+"] => error
+
+## settings
+Use inih to parse a zero-terminated INI string already in memory. Return all
+rows from the callback with section, name and value, in order. No files or explicit length.
+
+- ["[display]\nwidth=1600\nheight=900"] => [["display","width","1600"],["display","height","900"]]
+- ["[broken"] => error
+```
+
+Build with a configured model. In Hush, start the app with the same environment
+variable, select the project and send `/hushc build`. From a shell, run
+
+```sh
+hushc build my-app --model NAME
+my-app/build/program --call calculate 'sqrt(144)+5'
+my-app/build/program --call settings $'[display]\nwidth=1600'
+```
+
+The commands print `17` and `[["display","width","1600"]]`. Inspect
+`.hush/foreign.c` for generated C and `.hush/hushc.lock` for proposals and
+verified status conventions. Rebuilding rechecks cached proposals. Changed
+examples run again even if the request itself stayed the same.
+
+**Trust boundary.** Set `HUSHC_SOURCES` to an absolute path you control.
+The [sample inventory](../tools/tests/hushc_live_sources.json) contains
+package names, HTTPS bases, filenames and SHA-256 hashes. Add a package by
+pinning one public header, its C sources and license. These sources are
+compiled and executed locally with your permissions. Only use reviewed
+packages with APIs appropriate for the application. Native tests have time
+limits and run without inherited environment variables. They are not sandboxed.
+
+**Current limits.** Each command uses one package. Discovery reads the first
+4,500 characters of its header for model context and checks the preprocessed
+declarations. It supports named C parameters, strings, common numeric types,
+simple scalar chains, distinct typed handles with unary release functions,
+and one synchronous integer callback with a context pointer and string or
+numeric columns. Callback output is buffered up to 64 KiB. It assumes optional
+pointer/count pairs may be empty and callback data is borrowed for the duration
+of the call. Variadic calls, asynchronous callbacks, general struct passing and
+arbitrary pointer ownership are outside this interface. Commands are exposed
+through `--call`, separate from the simulation's per-frame update.
