@@ -104,8 +104,17 @@ impl Kernels {
             return Ok(format!("Op::Literal({n:?})"));
         }
         let mut terms = vec![];
+        let mut depth = 0usize;
         let mut tokens = pointers::lex(text)?.into_iter().peekable();
         while let Some(token) = tokens.next() {
+            match token.as_str() {
+                "(" => depth += 1,
+                ")" => depth = depth.saturating_sub(1),
+                "," if depth == 0 => anyhow::bail!(
+                    "expected one scalar formula per item, got a list: {text}. Use the variable i for the zero-based index"
+                ),
+                _ => (),
+            }
             if self.imports.contains(&token) && tokens.peek().is_some_and(|t| t == "(") {
                 terms.push(format!("hc_external_{token}"));
                 continue;
@@ -320,6 +329,7 @@ mod tests {
             code: vec![],
         };
         for expr in [
+            "[0, 0, 0, 0]",
             "input[0]",
             "return 0",
             "i; exit()",

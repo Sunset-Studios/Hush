@@ -347,13 +347,16 @@ impl Compiler {
     }
 }
 
+pub(super) fn imports(locks: &[Lock]) -> BTreeMap<String, crate::ir::Foreign> {
+    locks
+        .iter()
+        .filter_map(|l| l.import.clone())
+        .map(|f| (format!("hc_external_{}", f.name), f))
+        .collect()
+}
 impl Plan {
     pub fn imports(&self) -> BTreeMap<String, crate::ir::Foreign> {
-        self.foreign
-            .iter()
-            .filter_map(|l| l.import.clone())
-            .map(|f| (format!("hc_external_{}", f.name), f))
-            .collect()
+        imports(&self.foreign)
     }
     pub fn foreign_nodes(&self) -> impl Iterator<Item = ForeignNode<'_>> {
         self.foreign.iter().map(|l| ForeignNode {

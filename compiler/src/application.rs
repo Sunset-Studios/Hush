@@ -121,7 +121,7 @@ impl Compiler {
             brief
         } else {
             extended = format!(
-                "Additional numeric functions available in arithmetic expressions: {}. Use these names exactly when requested.\n\n{brief}",
+                "Additional numeric functions available in arithmetic expressions: {}. Use these names exactly when requested.\n\n{brief}\n\nCopy the given arithmetic literally. Each init and update value is ONE quoted scalar formula for a single item. Keep i as a variable. Never evaluate formulas into lists, even inside strings.",
                 signatures.join(", ")
             );
             &extended
@@ -138,14 +138,37 @@ impl Compiler {
         } else {
             ensure!(self.bridge, "use --model NAME or send /hushc build in Hush");
             self.event("Planning the 2D application");
-            let reply = self.request(prompt, Value::String(brief.into()))?;
+            let mut reply = self.request(prompt, Value::String(brief.into()))?;
             Plan {
                 bindings: None,
                 discovery: None,
                 foreign: vec![],
                 fingerprint,
                 plan: if canvas {
-                    structured::decode(&reply).context("invalid canvas plan")?
+                    let mut attempts = 0;
+                    loop {
+                        let checked = (|| -> Result<canvas::Plan> {
+                            let mut plan = structured::decode::<canvas::Plan>(&reply)
+                                .context("invalid canvas plan")?;
+                            plan.imports = imports.clone();
+                            let source = plan.source()?;
+                            source.compile_with(foreign::imports(&locks))?;
+                            Ok(plan)
+                        })();
+                        match checked {
+                            Ok(plan) => break plan,
+                            Err(error) if attempts < 2 => {
+                                attempts += 1;
+                                self.event(format!("Repairing canvas expressions: {error:#}"));
+                                let previous = reply.chars().take(2400).collect::<String>();
+                                let correction = format!(
+                                    "{brief}\n\nRejected plan:\n{previous}\nCompiler error: {error:#}\nCorrect the invalid expressions. Return the complete JSON object."
+                                );
+                                reply = self.request(prompt, Value::String(correction))?;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                 } else {
                     let mut plan = structured::decode::<spatial::Plan>(&reply)
                         .context("invalid spatial plan")?;
