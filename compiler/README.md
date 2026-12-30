@@ -20,7 +20,11 @@ hushc supports integer and floating-point math, arrays, records, pointers,
 recursion, parallel workers and binary file output. [Tidepool](REFERENCE.md#render-tidepool)
 uses these features to trace rays through a 3D scene and save the rendered image.
 
-For an interactive example, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
+For an interactive app, describe what changes each tick, what to draw and
+which commands to accept in [Canvas.md](examples/meters/Canvas.md).
+[Try Meters](REFERENCE.md#build-a-canvas-app) offline with `hushc run compiler/examples/meters`.
+
+For a spatial simulation, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
 Its [Application.md](examples/fireflies/Application.md) describes a 2D particle
 simulation in plain English. You can edit the rules, rebuild and reload the
 new executable while keeping the particles in motion.

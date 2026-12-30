@@ -1,0 +1,29 @@
+{
+  "fingerprint": "bcb7b898eae305b39b23655ffe9b958f76d955c31309d9588886ab5d5b170de2",
+  "plan": {
+    "width": 320,
+    "height": 180,
+    "count": 8,
+    "background": "000000",
+    "init": {
+      "height": "10 + 5 * i"
+    },
+    "update": {
+      "height": "min(height + 1, 140)"
+    },
+    "actions": {
+      "boost": {
+        "height": "min(height + 10, 140)"
+      }
+    },
+    "draw": [
+      {
+        "x": "12 + 36 * i",
+        "y": 20,
+        "w": 24,
+        "h": "height",
+        "color": "00ffff"
+      }
+    ]
+  }
+}

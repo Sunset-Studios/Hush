@@ -583,8 +583,51 @@ async function fireflies() {
     }
   }
 }
-if (scene === "fireflies") await fireflies();
-else if (scene === "english") {
+
+async function meters() {
+  revision = "meters";
+  const folder = mkdtempSync(path.join(tmpdir(), "canvas-"));
+  const brief = readFileSync(path.join(temp, "offline-examples/meters/Canvas.md"), "utf8");
+  writeFileSync(path.join(folder, "Canvas.md"), brief);
+  const start = turns.length;
+  await command("/hushc build", folder);
+  assert.equal(turns.length, start + 1);
+  assert.equal(turns[start].input, brief.trim());
+  const exe = path.join(folder, "build/program");
+  const arch = execFileSync("file", [exe], { encoding: "utf8" });
+  assert.match(arch, /Mach-O 64-bit executable arm64/);
+  for (const [ticks, commands] of [
+    [1, []],
+    [3, ["boost"]],
+    [4, Array(13).fill("boost")],
+  ]) {
+    const pixels = execFileSync(exe, ["--rgb", String(ticks), ...commands]);
+    const expected = Buffer.alloc(320 * 180 * 3);
+    for (let i = 0; i < 8; i++) {
+      const h = Math.min(140, 10 + 5 * i + ticks + 10 * commands.length);
+      for (let y = 20; y < 20 + h; y++) {
+        const offset = 3 * (y * 320 + 12 + 36 * i);
+        expected.fill(Buffer.from([0, 255, 255]), offset, offset + 24 * 3);
+      }
+    }
+    assert.equal(pixels.length, ticks * expected.length);
+    assert.equal(sha(pixels.subarray(-expected.length)), sha(expected));
+  }
+  const stats = execFileSync(exe, ["--budget", "120", "60"], { encoding: "utf8" });
+  await command("/hushc verify", folder);
+  assert.equal(turns.length, start + 1);
+  evidence("meters", {
+    brief,
+    arch,
+    stats,
+    plan: JSON.parse(readFileSync(path.join(folder, ".hush/hushc.lock"), "utf8")).plan,
+  });
+  console.log("VERIFIED meters, exact RGB, boost and cap", arch.trim(), stats.trim());
+}
+if (scene === "fireflies") {
+  await meters();
+  await fireflies();
+} else if (scene === "english") {
   await english();
   await rental();
 } else if (tide) await tidepool();

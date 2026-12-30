@@ -16,6 +16,8 @@ Write a short paragraph in `Project.md` describing the inputs, the rule and
 examples in plain English. A model
 proposes the implementation. hushc generates native code and checks it against
 your examples and saved requirements on every build.
+You can also describe [interactive 2D apps](compiler/REFERENCE.md#build-a-canvas-app)
+in `Canvas.md` and run them in a terminal or SDL2 window.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
 and a native C toolchain on macOS or Linux.

@@ -272,9 +272,60 @@ The model gets the brief and scene API. It supplies the light transport
 function and can invent tested helpers. Geometry, camera, sampling utilities and output stay fixed. Inspect
 `.hush/hushc.lock` for the proposals. The checks test ray behavior, not physical accuracy.
 
+## Build a canvas app
+
+Start with [Meters](examples/meters/Canvas.md). Its saved model response lets
+you run it offline from the repository root.
+
+```sh
+hushc run compiler/examples/meters
+```
+
+Type `reset` and then `boost`, pressing Enter after each command. The bars
+reach their limit in just over two seconds. Use `pause` to freeze the display,
+`reset` while paused to inspect the starting heights and `quit` to exit.
+
+For your own app, put a single `Canvas.md` in a new folder. Describe the
+canvas size, background, number of items, starting values, changes each tick,
+commands and filled rectangles. Select the folder in Hush and send
+`/hushc build` or run `hushc build FOLDER --model NAME`. Run `build/program`
+inside the folder. After a successful rebuild, type `reload` in the live
+terminal. Matching field names keep their values by item index. New fields
+and items use their initial values. Removed data is discarded.
+
+The model chooses up to 16 numeric fields per item in one fixed collection
+of up to 250,000 items. Each update or command reads the previous values
+of that item and assigns its fields together. Commands can take one number.
+A tick represents 1/60 second. The runtime clips up to 16 rectangles per item
+to the canvas and limits total rectangle coverage to 64 million pixels per frame.
+Items cannot read each other. Use the spatial simulation below for neighbors.
+
+### Open a window or check a frame
+
+```sh
+cd compiler/examples/meters
+./build/program --window
+./build/program --state 3 boost
+./build/program --frames 60 meters.ppm
+./build/program --budget 240 60
+```
+
+Both application types support `--window` with SDL2 installed (`brew install sdl2`
+on macOS). Press Space to pause, type a command and press Enter, or press
+Escape to exit. Live reload is terminal-only. SDL2 is optional for other modes.
+
+Canvas apps expose `--state` to print field names and rows as JSON. Here,
+`boost` runs before three ticks, so the first height should be 23. Use
+`--rgb 3 boost` for the same sequence as raw RGB frames. Build checks exercise
+callbacks and rendering. Check the output against your intended behavior too.
+
+Both app types support `--budget FRAMES FPS`. The command fails if the 95th
+percentile update and rasterization time exceeds the frame budget (16.67 ms
+at 60 FPS). The measurement excludes window presentation and file I/O.
+
 ## Run a 2D simulation
 
-Fireflies is the first application supported by the experimental 2D runtime.
+Fireflies uses the spatial simulation profile of the 2D runtime.
 Run the bundled version offline from the repository root.
 
 ```sh

@@ -143,6 +143,7 @@ impl Compiler {
             && [
                 prose::CASES,
                 application::PROMPT,
+                application::CANVAS,
                 include_str!("../prompts/kernel_plan.md"),
                 include_str!("../prompts/task_plan.md"),
                 include_str!("../prompts/expand.md"),
@@ -563,10 +564,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
         if docs.len() == 1
-            && let Some(brief) = docs.get("Application.md")
+            && let Some((name, brief)) = docs.first_key_value()
+            && matches!(name.as_str(), "Application.md" | "Canvas.md")
             && !brief.trim_start().starts_with("# Program ")
         {
-            return self.application(root, brief);
+            return self.application(root, name, brief);
         }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
             start::validate_examples(name, brief)?;
@@ -955,7 +957,7 @@ fn main() -> Result<()> {
             [] => {
                 cmd.args(["run", "[]"]);
             }
-            [_, values] => {
+            [_, values] if compiler.application.is_none() => {
                 cmd.args(["run", values]);
             }
             _ => {

@@ -1,0 +1,228 @@
+
+    /* descriptors */
+    #[derive(Clone, Copy)]
+    enum Op {
+        Keep,
+        Literal(f64),
+        Call(usize),
+    }
+
+    type Row = [f64; F];
+
+    struct World {
+        rows: Vec<Row>,
+        pixels: Vec<u8>,
+        tick: u64,
+    }
+
+    impl World {
+        fn create() -> Result<Self, String> {
+            let mut w = Self {
+                rows: vec![[0.; F]; N],
+                pixels: vec![0; SIZE.0 * SIZE.1 * 3],
+                tick: 0,
+            };
+            w.apply(&INIT, 0.)?;
+            Ok(w)
+        }
+
+        fn info() -> String {
+            format!(
+                "fields={} actions={}",
+                FIELDS.join(","),
+                ACTIONS.iter().map(|a| a.0).collect::<Vec<_>>().join(",")
+            )
+        }
+
+        fn callback<const K: usize>(
+            ops: &[Op; K],
+            row: &Row,
+            i: usize,
+            tick: u64,
+            value: f64,
+        ) -> Result<[f64; K], String> {
+            let mut input = [0.; 5 + F];
+            input[1..5].copy_from_slice(&[i as f64, tick as f64, DT, value]);
+            input[5..].copy_from_slice(row);
+            let mut output = [0.; K];
+            for (j, op) in ops.iter().enumerate() {
+                output[j] = match *op {
+                    Op::Keep => row[j],
+                    Op::Literal(n) => n,
+                    Op::Call(id) => {
+                        input[0] = id as f64;
+                        evaluate(input)?
+                    }
+                };
+            }
+            Ok(output)
+        }
+
+        fn apply(&mut self, ops: &[Op; F], value: f64) -> Result<(), String> {
+            for (i, row) in self.rows.iter_mut().enumerate() {
+                *row = Self::callback(ops, row, i, self.tick, value)?;
+            }
+            Ok(())
+        }
+
+        fn step(&mut self) -> Result<(), String> {
+            self.apply(&UPDATE, 0.)?;
+            self.tick += 1;
+            Ok(())
+        }
+
+        fn action(&mut self, line: &str) -> Result<(), String> {
+            let mut words = line.split_whitespace();
+            let name = words.next().unwrap_or("");
+            let Some((_, ops)) = ACTIONS.iter().find(|a| a.0 == name) else {
+                return Err(format!("unknown command {name}"));
+            };
+            let value = words
+                .next()
+                .unwrap_or("0")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && words.next().is_none())
+                .ok_or("expected one finite argument")?;
+            self.apply(ops, value)
+        }
+
+        fn draw(&mut self) -> Result<(), String> {
+            for p in self.pixels.chunks_exact_mut(3) {
+                p.copy_from_slice(&BACKGROUND);
+            }
+            let mut budget = 64_000_000usize;
+            for (i, row) in self.rows.iter().enumerate() {
+                for (ops, color) in SHAPES {
+                    let [x, y, w, h] = Self::callback(ops, row, i, self.tick, 0.)?;
+                    let left = (x as usize).min(SIZE.0);
+                    let right = ((x + w) as usize).min(SIZE.0);
+                    let top = (y as usize).min(SIZE.1);
+                    let bottom = ((y + h) as usize).min(SIZE.1);
+                    if left >= right || top >= bottom {
+                        continue;
+                    }
+                    budget = budget
+                        .checked_sub((right - left) * (bottom - top))
+                        .ok_or("frame exceeds pixel budget")?;
+                    for j in top..bottom {
+                        let start = j * SIZE.0;
+                        for pixel in
+                            self.pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3)
+                        {
+                            pixel.copy_from_slice(color);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn preview(&mut self, view: &mut String) -> Result<(), String> {
+            use std::fmt::Write;
+            self.draw()?;
+            view.clear();
+            writeln!(
+                view,
+                "\x1b[H{N} records | tick {} | {}\x1b[K",
+                self.tick,
+                Self::info()
+            )
+            .unwrap();
+            for y in 0..24 {
+                for x in 0..80 {
+                    let k = 3 * ((y * SIZE.1 / 24) * SIZE.0 + x * SIZE.0 / 80);
+                    let p = &self.pixels[k..k + 3];
+                    write!(view, "\x1b[48;2;{};{};{}m ", p[0], p[1], p[2]).unwrap();
+                }
+                view.push_str("\x1b[0m\n");
+            }
+            Ok(())
+        }
+    }
+
+    fn snapshot(w: &World) -> Result<(), String> {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        writeln!(out, "canvas1 {} {N} {}", w.tick, FIELDS.join(" ")).map_err(|e| e.to_string())?;
+        for v in w.rows.iter().flatten() {
+            out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
+        }
+        out.flush().map_err(|e| e.to_string())
+    }
+
+    fn restore(w: &mut World) -> Result<(), String> {
+        use std::io::Read;
+        let mut input = io::stdin().lock();
+        let mut header = String::new();
+        input
+            .by_ref()
+            .take(600)
+            .read_line(&mut header)
+            .map_err(|e| e.to_string())?;
+        let mut words = header.split_whitespace();
+        if words.next() != Some("canvas1") || !header.ends_with('\n') {
+            return Err("invalid canvas snapshot".into());
+        }
+        w.tick = words
+            .next()
+            .and_then(|t| t.parse().ok())
+            .filter(|t| *t <= i64::MAX as u64)
+            .ok_or("invalid tick")?;
+        let n = words
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=250000).contains(n))
+            .ok_or("invalid count")?;
+        let slots: Vec<_> = words
+            .map(|name| FIELDS.iter().position(|f| *f == name))
+            .collect();
+        if !(1..=16).contains(&slots.len()) {
+            return Err("invalid fields".into());
+        }
+        for i in 0..n {
+            for slot in &slots {
+                let mut bytes = [0; 8];
+                input.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+                let v = f64::from_le_bytes(bytes);
+                if !v.is_finite() {
+                    return Err("nonfinite state".into());
+                }
+                if i < N
+                    && let Some(j) = slot
+                {
+                    w.rows[i][*j] = v;
+                }
+            }
+        }
+        eprintln!("Resumed {} records at tick {}", n.min(N), w.tick);
+        Ok(())
+    }
+
+    fn verify_callbacks() -> Result<(), String> {
+        let mut w = World::create()?;
+        w.draw()?;
+        for (_, ops) in ACTIONS {
+            let mut sample = World::create()?;
+            sample.apply(ops, 1.)?;
+            sample.step()?;
+            sample.draw()?;
+        }
+        Ok(())
+    }
+
+    fn extra(args: &[String]) -> Result<(), String> {
+        if let [flag, n, actions @ ..] = args
+            && flag == "--state"
+        {
+            let mut w = World::create()?;
+            for action in actions {
+                w.action(action)?;
+            }
+            for _ in 0..frames(n)? {
+                w.step()?;
+            }
+            println!("{{\"fields\":{:?},\"rows\":{:?}}}", FIELDS, w.rows);
+            return Ok(());
+        }
+        Err("expected --state N [commands], --live, --window, --budget N FPS, --rgb N or --frames N [image.ppm]".into())
+    }

@@ -619,3 +619,76 @@ fn application_renders_checks_and_keeps_the_last_verified_binary() {
     assert_eq!(before, fs::read(&program).unwrap());
     assert!(invoke(root, "verify").status.success());
 }
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn canvas_callbacks_frames_and_named_state_survive_reload() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["Canvas.md", "hushc.lock"] {
+        fs::copy(Path::new("examples/meters").join(name), root.join(name)).unwrap();
+    }
+    let out = invoke(root, "build");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let program = root.join("build/program");
+    let run = |args: &[&str]| Command::new(&program).args(args).output().unwrap();
+    let frame = run(&["--rgb", "1", "boost"]);
+    assert!(frame.status.success());
+    assert_eq!(frame.stdout.len(), 320 * 180 * 3);
+    for (i, &p) in frame.stdout.as_chunks::<3>().0.iter().enumerate() {
+        let (x, y) = (i % 320, i / 320);
+        let on = (12..12 + 8 * 36).contains(&x)
+            && (x - 12) % 36 < 24
+            && (20..41 + 5 * ((x - 12) / 36)).contains(&y);
+        assert_eq!(p, if on { [0, 255, 255] } else { [0, 0, 0] }, "{x},{y}");
+    }
+    assert!(run(&["--budget", "3", "1"]).status.success());
+    assert!(!run(&["--budget", "3", "1000000000000"]).status.success());
+    assert!(!run(&["--rgb", "1", "missing"]).status.success());
+    let lock = root.join("hushc.lock");
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+    v["plan"]["init"] = serde_json::json!({"a":"i","b":"i+1"});
+    v["plan"]["update"] = serde_json::json!({"a":"b","b":"a"});
+    v["plan"]["draw"][0]["h"] = serde_json::json!("b");
+    v["plan"]["actions"] = serde_json::json!({"add":{"a":"a+value"}});
+    fs::write(&lock, serde_json::to_vec(&v).unwrap()).unwrap();
+    let out = invoke(root, "build");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = run(&["--state", "1", "add 7"]);
+    let rows: serde_json::Value = serde_json::from_slice(&state.stdout).unwrap();
+    assert_eq!(rows["rows"][2], serde_json::json!([3.0, 9.0]));
+    let mut child = Command::new(program)
+        .arg("--session")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(b"restore\ncanvas1 42 1 b removed\n")
+        .unwrap();
+    input.write_all(&99f64.to_le_bytes()).unwrap();
+    input.write_all(&88f64.to_le_bytes()).unwrap();
+    input.write_all(b"reload\n").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let header = b"canvas1 42 8 a b\n";
+    assert!(out.stdout.starts_with(header));
+    assert_eq!(
+        &out.stdout[header.len()..header.len() + 24],
+        &[0f64, 99., 1.].map(f64::to_le_bytes).concat()
+    );
+}
