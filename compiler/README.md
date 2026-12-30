@@ -1,7 +1,36 @@
-# Write your first program with hushc
+# hushc
 
-**Tell hushc what you want in ordinary sentences.** For a program that takes
-numbers and returns one number, this is a complete Markdown file.
+**hushc is an experimental, general-purpose agentic compiler that turns Markdown
+into native executables.** You describe what the program should do and give
+examples of correct behavior. You can build and revise the program in Hush or
+from the command line without writing code yourself.
+
+A coding model proposes an implementation. hushc type-checks it, generates
+ARM64 or x86-64 assembly, links an executable and runs the checks on your
+Mac or Linux machine. **The finished program runs without a model.**
+
+## What you can build
+
+A paragraph of plain English is enough for a program that takes numbers and
+returns one number, like a scoreboard or a rental calculator. For larger
+programs, you can ask the model to plan the functions or describe individual
+components across several Markdown files.
+
+hushc supports integer and floating-point math, arrays, records, pointers,
+recursion, parallel workers and binary file output. [Tidepool](REFERENCE.md#render-tidepool)
+uses these features to trace rays through a 3D scene and save the rendered image.
+
+## How changes work
+
+hushc tracks dependencies between functions and remembers verified examples
+and [properties](REFERENCE.md#protect-behavior-across-edits). When you edit
+the Markdown, it reuses unchanged compiled functions and reruns the checks.
+If a change breaks a saved requirement, the last verified executable stays in place.
+
+## Tutorial — Build a scoreboard
+
+Start with a short description, then change a scoring rule and check that
+earlier examples still work. Here’s the entire first version of `Project.md`.
 
 ```md
 Add up the scores from all rounds of a game. A penalty is a negative score.
@@ -9,12 +38,7 @@ With no rounds the score is zero. Scores of 8, 5 and 2 give 15 points.
 A score of 7 followed by a penalty of 3 gives 4 points.
 ```
 
-hushc asks a model to interpret the examples and, in a separate request, to
-implement the rule. It compiles the result to native ARM64 or x86-64 code
-and checks the examples before accepting the build. The executable runs
-without a model.
-
-## 1. Try the scoreboard
+### 1. Try the scoreboard
 
 Install Rust 1.89+ and a native C toolchain on macOS or Linux (Xcode Command
 Line Tools on macOS). From the Hush repository root, install hushc.
@@ -24,11 +48,11 @@ cargo install --locked --path compiler
 ```
 
 Only build trusted projects. Builds execute generated code locally.
-Choose a starting point.
+Choose one of the three ways to run the example below.
 
 **With Hush and a model**, save the paragraph above as `Project.md` in a new
 folder named `scores`. Select that folder and a coding model in Hush. Send
-`/hushc run [8,5,2]`. Expect **`[15]`**. Try `/hushc run [7,-3]` for `[4]`.
+`/hushc run [8,5,2]`.
 
 **With a terminal and a model**, save the same file in `scores`. Use a running
 OpenAI-compatible server and `curl`. Replace `NAME` with your model ID.
@@ -48,10 +72,14 @@ hushc init scores
 hushc run scores '[8,5,2]'
 ```
 
-After any successful build you can run the executable directly with
-`./scores/build/program run '[7,-3]'`.
+All three paths should return **`[15]`**. Try a penalty by running the executable
+directly. This command should return `[4]`.
 
-## 2. Change the rules
+```sh
+./scores/build/program run '[7,-3]'
+```
+
+### 2. Change the rules
 
 Suppose penalties can reduce the score, but the final score cannot be negative.
 Append these sentences to `scores/Project.md`.
@@ -69,9 +97,10 @@ hushc verify scores
 Expect `[0]`. The earlier examples must still pass. Try `[-8,10]` too.
 The answer should be `[2]` because the minimum applies **after** all rounds.
 
-## 3. Check the interpretation
+### 3. Check the interpretation
 
-Read the examples hushc reports during the build. A model can misunderstand a
+For plain English, hushc asks the model to interpret examples separately from
+writing the implementation. Review the examples it reports. A model can misunderstand a
 sentence or invent a bad example. Give concrete numbers for important cases.
 For precise expectations, you can write a separate line such as
 `[-8,10] gives [2]` for each case. With explicit rows, hushc uses those rows
@@ -91,7 +120,7 @@ Use `/hushc verify` or `hushc verify scores` to check the last good binary,
 then restore `[10]`. Keep `.hush/` with your project. Removing a verified
 example from Markdown leaves its check in force.
 
-## 4. Write your own program
+### 4. Write your own program
 
 Use a fresh folder with a `Project.md` or `Goal.md` file. Describe what the
 numbers represent, the rule that connects them, and what should happen at
