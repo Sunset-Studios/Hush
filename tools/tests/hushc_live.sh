@@ -20,14 +20,8 @@ download() {
 download https://github.com/ggml-org/llama.cpp/releases/download/b9000/llama-b9000-bin-macos-arm64.tar.gz \
   server.tar.gz e4531e819dd9fe4add199db998df55cf8bd20e18a67cbd1449b49409dc01c642
 model=qwen2.5-coder-3b
-if [[ ${HUSHC_EVOLUTION:-} == sandbox ]]; then
-  model=qwen2.5-coder-7b
-  download https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/1f629da0c8bed16b9e50cee91c70693650e66c35/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf \
-    model.gguf 1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6
-else
-  download https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+download https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
   model.gguf 724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7
-fi
 tar -xzf "$work/server.tar.gz" -C "$work" --strip-components 1
 
 # Start each route with the same empty model context and seed.

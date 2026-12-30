@@ -471,7 +471,7 @@ impl Compiler {
             self.event("Discovering native collection operations");
             self.select_batch(
                 SESSION,
-                format!("{brief}\nPublic declarations:\n{functions}"),
+                format!("Public declarations:\n{functions}\nApplication request:\n{brief}"),
                 session_schema(&api)?,
                 |s: &Session| s.declarations(&api).map(|_| ()),
             )?
