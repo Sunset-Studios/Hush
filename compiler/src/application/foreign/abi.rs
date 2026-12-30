@@ -1,6 +1,7 @@
 //! Read public prototypes only from the selected header. The host C compiler
 //! resolves conditional declarations, attributes, calling conventions and typedefs.
 use super::*;
+use crate::ir::foreign::*;
 
 use crate::ir::Prototype as Function;
 #[derive(Default)]
@@ -51,7 +52,7 @@ impl Api {
         for decl in text.split(';') {
             let decl = decl.trim().trim_start_matches("extern ");
             if let Some((ty, name)) = decl.strip_prefix("typedef ").and_then(split_name) {
-                if matches!(ty.as_str(), "double" | "float") {
+                if Scalar::parse(&ty).is_some() {
                     aliases.insert(name, ty);
                 }
                 continue;
@@ -156,218 +157,191 @@ impl Api {
             .get(symbol)
             .with_context(|| format!("undeclared function {symbol}"))
     }
-    pub(super) fn generate(&self, name: &str, plan: &Workflow) -> Result<String> {
+    pub(super) fn scope(&self, plan: &Workflow) -> Result<Scope> {
         ensure!(
             (1..=12).contains(&plan.calls.len()) && plan.cleanup.len() <= 12,
             "invalid call count"
         );
-        let mut declarations = String::new();
-        let mut steps = String::new();
-        let mut callback = String::new();
+        let mut scope = Scope::default();
+        let mut owners = BTreeMap::new();
+        let mut pending = None;
         let mut callback_type = None;
-        let mut handles: BTreeMap<String, String> = BTreeMap::new();
-        let mut count = 0;
-        let mut number = None;
-        let mut context = false;
-        let mut output = None;
-        for (i, symbol) in plan.calls.iter().enumerate() {
-            // A destructor listed twice by the planner runs only at scope exit.
+        for symbol in &plan.calls {
             if plan.cleanup.contains(symbol) || callback_type == Some(symbol) {
                 continue;
             }
             let f = self.lookup(symbol)?;
-            let mut args: Vec<String> = vec![];
+            let mut args = vec![];
+            let mut context = false;
+            let mut callback = false;
             let mut j = 0;
-
             while j < f.args.len() {
                 let (ty, arg) = &f.args[j];
                 ensure!(
                     !["file", "filename", "path", "pathname"].contains(&arg.as_str()),
                     "file arguments are unsupported"
                 );
-                let value = match ty.as_str() {
-                    "const char*" => {
-                        count += 1;
-                        format!("argv[{}]", count - 1)
+                let operand = match ty.as_str() {
+                    "const char*" if matches!(pending, Some((_, Type::BorrowedText))) => {
+                        let (id, _) = pending.take().unwrap();
+                        Operand::Value(id)
+                    }
+                    "const char*" => scope.input(Type::BorrowedText),
+                    "const unsigned char*"
+                        if f.args
+                            .get(j + 1)
+                            .is_some_and(|(t, n)| t == "size_t" && is_length(n)) =>
+                    {
+                        scope.input(Type::BorrowedBytes)
                     }
                     "size_t"
                         if j > 0
-                            && f.args[j - 1].0 == "const char*"
-                            && matches!(arg.as_str(), "size" | "length" | "len") =>
+                            && matches!(
+                                f.args[j - 1].0.as_str(),
+                                "const char*" | "const unsigned char*"
+                            )
+                            && is_length(arg) =>
                     {
-                        format!("strlen({})", args.last().unwrap())
+                        match args.last() {
+                            Some(Operand::Input(i)) => Operand::InputLength(*i),
+                            Some(Operand::Value(i)) => Operand::TextLength(*i),
+                            _ => anyhow::bail!("length requires a buffer"),
+                        }
                     }
-                    "int*" => {
-                        declarations += &format!("int out{i}_{j}=0;\n");
-                        format!("&out{i}_{j}")
-                    }
-                    "void*" => {
+                    "int*" if !owners.contains_key(ty) => Operand::IntOut,
+                    "void*" if !owners.contains_key(ty) => {
                         ensure!(!context, "duplicate callback context");
                         context = true;
-                        "&events".into()
-                    }
-                    "double" | "float" | "int" | "unsigned int" | "size_t" => {
-                        if let Some((t, variable)) = number.take() {
-                            ensure!(&t == ty, "scalar result type mismatch");
-                            variable
-                        } else {
-                            let variable = format!("input{count}");
-                            declarations += &format!("double {variable};\n");
-                            steps += &format!(
-                                "if(!read_number(argv[{count}], &{variable})) goto done;\n"
-                            );
-                            match ty.as_str() {
-                                "double" => {}
-                                "float" => {
-                                    steps += &format!("if(fabs({variable})>FLT_MAX) goto done;\n")
-                                }
-                                _ => {
-                                    let min = if ty == "int" { "INT_MIN" } else { "0" };
-                                    steps += &format!(
-                                        "if({variable} < {min} || {variable} > INT_MAX || trunc({variable})!={variable}) goto done;\n"
-                                    );
-                                }
-                            }
-                            count += 1;
-                            format!("({ty}){variable}")
-                        }
+                        Operand::Context
                     }
                     _ if self.callbacks.contains_key(ty) => {
                         ensure!(
-                            callback.is_empty(),
+                            scope.callback.is_none(),
                             "only one synchronous callback per workflow"
                         );
+                        callback = true;
                         callback_type = Some(ty);
-                        callback = self.callbacks[ty].callback(name, plan.callback_return)?;
-                        format!("event_{name}")
+                        scope.callback = Some(Callback {
+                            prototype: self.callbacks[ty].clone(),
+                            success: plan.success,
+                            reply: plan.callback_return,
+                        });
+                        Operand::Callback
                     }
                     _ if ty.ends_with('*') => {
                         let base = ty.trim_start_matches("const ");
-                        if let Some(handle) = handles.get(base) {
-                            handle.clone()
+                        if let Some(&owner) = owners.get(base) {
+                            Operand::Borrow {
+                                owner,
+                                read_only: ty != base,
+                            }
                         } else if ty.starts_with("const ")
                             && f.args
                                 .get(j + 1)
                                 .is_some_and(|(t, _)| matches!(t.as_str(), "int" | "size_t"))
                         {
-                            // An optional input array with its adjacent element count.
                             j += 1;
-                            args.push("NULL".to_owned());
-                            "0".into()
+                            args.push(Operand::Null);
+                            Operand::Zero
                         } else {
                             anyhow::bail!("no live handle for {ty}")
                         }
                     }
-                    _ => anyhow::bail!("unsupported argument type {ty}"),
+                    _ => {
+                        let scalar = Scalar::parse(ty)
+                            .with_context(|| format!("unsupported argument type {ty}"))?;
+                        if let Some((id, previous)) = pending.take() {
+                            ensure!(
+                                previous == Type::Number(scalar),
+                                "scalar result type mismatch"
+                            );
+                            Operand::Value(id)
+                        } else {
+                            scope.input(Type::Number(scalar))
+                        }
+                    }
                 };
-                args.push(value);
+                args.push(operand);
                 j += 1;
             }
-            let call = format!("{symbol}({})", args.join(", "));
-            let var = format!("v{i}");
-            match f.result.as_str() {
-                "void" => anyhow::bail!("void calls belong in cleanup only"),
-                "int" | "unsigned int" | "size_t" | "double" | "float" => {
-                    ensure!(number.is_none(), "unused scalar result");
-                    declarations += &format!("{} {var};\n", f.result);
-                    steps += &format!("{var}={call};\n");
-                    number = Some((f.result.clone(), var));
-                }
-                "const char*" => {
-                    ensure!(output.is_none(), "duplicate text result");
-                    steps += &format!("const char *{var}={call}; if(!{var}) goto done;\n");
-                    output = Some(var);
-                }
+            ensure!(
+                context == callback,
+                "callback requires a context pointer in the same call"
+            );
+            ensure!(
+                !matches!(pending, Some((_, Type::BorrowedText))),
+                "borrowed text must be consumed by the next call"
+            );
+            let id = scope.calls.len();
+            let result = match f.result.as_str() {
+                "const char*" => Type::BorrowedText,
                 ty if ty.ends_with('*') && ident(&ty[..ty.len() - 1]) => {
                     ensure!(
-                        handles.insert(ty.to_owned(), var.clone()).is_none(),
+                        owners.insert(ty.to_owned(), id).is_none(),
                         "ambiguous handle type"
                     );
-                    declarations += &format!("{ty} {var}=NULL;\n");
-                    steps += &format!("{var}={call}; if(!{var}) goto done;\n");
+                    Type::Owned(ty.into())
                 }
-                _ => anyhow::bail!("unsupported result type {}", f.result),
-            }
-        }
-        ensure!(
-            context != callback.is_empty(),
-            "callback requires a context pointer"
-        );
-        match (number, output, context) {
-            (Some((ty, var)), None, true) => {
-                ensure!(ty == "int", "expected integer callback status");
-                steps += &format!(
-                    "if({var}!={} || events.failed) goto done;\nprintf(\"[%s]\\n\",events.text);\n",
-                    plan.success
+                ty => Type::Number(
+                    Scalar::parse(ty).with_context(|| format!("unsupported result type {ty}"))?,
+                ),
+            };
+            if callback {
+                ensure!(
+                    result == Type::Number(Scalar::I32),
+                    "expected integer callback status"
                 );
             }
-            (Some((_, var)), None, false) => {
-                steps += &format!(
-                    "if(!isfinite((double){var})) goto done;\nprintf(\"%.17g\\n\",(double){var});\n"
-                )
+            if !matches!(result, Type::Owned(_)) {
+                ensure!(
+                    pending.replace((id, result.clone())).is_none(),
+                    "unused foreign result"
+                );
             }
-            (None, Some(var), false) => {
-                steps += &format!(
-                    "quote(&events,{var}); if(events.failed) goto done; puts(events.text);\n"
-                )
-            }
-            _ => anyhow::bail!("workflow needs a single result"),
+            scope.calls.push(Call {
+                symbol: symbol.clone(),
+                args,
+                result,
+            });
         }
-        let mut cleanup = String::new();
+        scope.output = pending.context("workflow needs a single result")?.0;
+        if scope.callback.is_some() {
+            ensure!(
+                scope.calls[scope.output].args.contains(&Operand::Callback),
+                "callback status must be the workflow result"
+            );
+        }
         for symbol in &plan.cleanup {
             let f = self.lookup(symbol)?;
             ensure!(
                 f.result == "void" && f.args.len() == 1,
                 "expected unary void release"
             );
-            let var = handles
+            let owner = owners
                 .remove(&f.args[0].0)
                 .context("release needs a matching owned handle")?;
-            cleanup += &format!("if({var}) {symbol}({var});\n");
+            scope.releases.push(Release {
+                owner,
+                lifetime: Lifetime::Invocation,
+                symbol: symbol.clone(),
+            });
         }
         ensure!(
-            handles.is_empty(),
+            owners.is_empty(),
             "every owned pointer needs exactly one matching release"
         );
-        Ok(format!(
-            "{callback}\nstatic int run_{name}(size_t argc,const char *const *argv) {{\nif(argc!={count}) return 1;\nint status=2; Events events={{0}};\n{declarations}{steps}status=0;\ndone:\n{cleanup}return status;\n}}\n"
-        ))
+        scope.releases.sort_by_key(|r| std::cmp::Reverse(r.owner));
+        Ok(scope)
+    }
+
+    #[cfg(test)]
+    fn generate(&self, name: &str, plan: &Workflow) -> Result<String> {
+        self.scope(plan)?.emit(name)
     }
 }
 
-impl Function {
-    fn callback(&self, name: &str, success: i32) -> Result<String> {
-        ensure!(
-            self.result == "int" && (2..=10).contains(&self.args.len()),
-            "unsupported callback"
-        );
-        let mut params = vec![];
-        let mut body = String::new();
-        let mut context = None;
-        for (i, (ty, _)) in self.args.iter().enumerate() {
-            params.push(format!("{ty} a{i}"));
-            if ty == "void*" {
-                ensure!(context.replace(i).is_none(), "multiple callback contexts");
-                continue;
-            }
-            if !body.is_empty() {
-                body += "append(e,\",\");\n";
-            }
-            match ty.as_str() {
-                "const char*" => body += &format!("quote(e,a{i});\n"),
-                "int" | "double" | "float" | "unsigned int" => {
-                    body += &format!("numeric(e,a{i});\n")
-                }
-                _ => anyhow::bail!("unsupported callback argument {ty}"),
-            }
-        }
-        let ctx = context.context("callback missing context")?;
-        Ok(format!(
-            "static int event_{name}({}) {{\nEvents *e=a{ctx}; if(e->used) append(e,\",\"); append(e,\"[\");\n{body}append(e,\"]\");return e->failed ? {} : {success};\n}}\n",
-            params.join(", "),
-            i32::from(success == 0)
-        ))
-    }
+fn is_length(name: &str) -> bool {
+    matches!(name, "size" | "length" | "len")
 }
 
 #[cfg(test)]
@@ -418,6 +392,40 @@ mod tests {
         assert!(
             api.import("test", &workflow(&["blend"], &["drop"]))
                 .is_none()
+        );
+        Ok(())
+    }
+    #[test]
+    fn typed_operands_and_lifetimes() -> Result<()> {
+        let api = Api::parse(
+            "Reader *reader(const unsigned char *bytes, size_t length); const char *title(const Reader *r); int measure(const char *s,size_t len); void release(Reader *r); double offset(double x); int repeat(int n);",
+        )?;
+        let mut scope = api.scope(&workflow(&["reader", "title", "measure"], &["release"]))?;
+        assert_eq!(scope.inputs, [Type::BorrowedBytes]);
+        assert_eq!(
+            scope.calls[0].args,
+            [Operand::Input(0), Operand::InputLength(0)]
+        );
+        assert_eq!(
+            scope.calls[1].args,
+            [Operand::Borrow {
+                owner: 0,
+                read_only: true
+            }]
+        );
+        assert_eq!(
+            scope.calls[2].args,
+            [Operand::Value(1), Operand::TextLength(1)]
+        );
+        assert!(scope.retain_root().is_err());
+        assert!(api.scope(&workflow(&["offset", "repeat"], &[])).is_err());
+        assert!(
+            api.scope(&workflow(&["reader", "reader", "title"], &["release"]))
+                .is_err()
+        );
+        assert!(
+            api.scope(&workflow(&["reader", "title", "offset"], &["release"]))
+                .is_err()
         );
         Ok(())
     }

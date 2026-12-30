@@ -775,6 +775,13 @@ Use inih to parse a zero-terminated INI string already in memory. Return all row
     assert.equal(lock.foreign.length, 2);
     const graph = JSON.parse(readFileSync(local(".hush/graph.json"), "utf8"));
     const ir = readFileSync(local(".hush/run.ir"), "utf8");
+    const scope = graph.scopes.calculate;
+    assert.ok(ir.includes("ForeignScope calculate"));
+    assert.deepEqual(scope.inputs, ["BorrowedText"]);
+    assert.deepEqual(scope.calls[0].result, { Owned: "te_expr*" });
+    assert.deepEqual(scope.calls[1].args, [{ Borrow: { owner: 0, read_only: true } }]);
+    assert.deepEqual(scope.releases, [{ owner: 0, symbol: "te_free", lifetime: "Invocation" }]);
+    assert.ok(graph.scopes.settings.callback);
     for (const symbol of ["te_compile", "te_eval", "te_free"]) {
       const id = "extern/tinyexpr/" + symbol;
       assert.ok(graph.nodes["foreign/calculate"].dependencies.includes(id));

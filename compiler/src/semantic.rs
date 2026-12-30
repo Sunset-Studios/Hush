@@ -33,6 +33,8 @@ pub struct Graph {
     #[serde(default)]
     foreign: BTreeMap<String, Vec<crate::application::ForeignExample>>,
     #[serde(default)]
+    pub scopes: BTreeMap<String, crate::ir::foreign::Scope>,
+    #[serde(default)]
     pub declarations: BTreeMap<String, crate::ir::Prototype>,
     #[serde(default)]
     imports: BTreeMap<String, crate::ir::Foreign>,
@@ -349,9 +351,10 @@ impl Graph {
                         &format!("foreign/{}", f.name),
                         "foreign",
                         "Foreign.md",
-                        (f.definition, f.import),
+                        (f.definition, f.import, f.scope),
                         deps,
                     )?;
+                    g.scopes.insert(f.name.into(), f.scope.clone());
                     if let Some(import) = f.import {
                         g.imports.insert(f.name.into(), import.clone());
                     }

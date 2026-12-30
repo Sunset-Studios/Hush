@@ -651,5 +651,41 @@ For direct calls, look for `ForeignCall` in the IR and the library symbol in
 function with up to eight named floating-point arguments, a floating-point
 result and no cleanup. Both `float` and `double` are supported on ARM64 and
 x86-64. Choose functions appropriate for repeated calls on every item.
-Operations that need text, handles, callbacks or multiple steps use the
-generated command adapter.
+For other numeric operations, hushc generates a native adapter from the
+same checked call sequence used by `--call`. A canvas expression can therefore
+use an integer parameter or a chain that creates, uses and releases a handle.
+
+### Foreign values and resource lifetimes
+
+Each operation has a `ForeignScope` in `hushc inspect PROJECT --ir`. It records
+typed inputs, call results, borrows, the output and releases. Use
+`hushc inspect PROJECT --graph` to see which library declarations it depends on.
+hushc reconstructs the scope from the approved header on every build.
+
+By default each call owns its temporary handles. A later call in the same
+operation can borrow a handle by matching its C type. hushc requires a matching
+unary release function for every owned handle. It releases acquired handles
+in reverse order on success or a checked error, including partial construction.
+The compiler rejects ambiguous ownership such as two live handles of one type.
+
+For a reusable native context, add `Lifetime: application` on its own line
+inside the relevant section of `Foreign.md`. The first call must construct an
+owned handle without arguments. A later call must use it, and the operation
+must have numeric inputs and output. The executable creates the handle on first
+use, serializes calls to that operation and releases it on normal process exit.
+Other handles remain local to each call. Each command process or live reload
+starts fresh. Only opt in when the library permits reuse. An operation that
+mutates its context must handle its own recovery after errors.
+
+Numeric expressions accept up to eight inputs. The adapter checks `int`,
+`unsigned int`, `size_t`, `float` and `double` before calling C. Integer inputs
+must be integral and in range. The numeric interface limits `size_t` to
+0 through 2⁵³ − 1. Nonfinite results fail the call.
+
+Text, byte spans and synchronous callbacks are available through `--call`.
+A borrowed string result can be printed or passed to the next call. For a
+`const unsigned char *` followed by a `size_t` named `len`, `length` or `size`,
+the adapter borrows the argument bytes and supplies their length. Command
+arguments cannot contain embedded NULs. Native pointers never become numeric
+canvas values. These checks rely on the library honoring its C contracts and
+the selected cleanup functions having the intended semantics.

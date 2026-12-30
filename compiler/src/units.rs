@@ -107,6 +107,9 @@ impl Compiler {
         for (id, prototype) in &graph.declarations {
             ir += &format!("Declare {id} {prototype:?}\n");
         }
+        for (name, scope) in &graph.scopes {
+            ir += &format!("ForeignScope {name} {scope:#?}\n");
+        }
         let cache = env::var_os("HOME")
             .map(|home| directory(&PathBuf::from(home).join(".hushc-objects")))
             .transpose()?;

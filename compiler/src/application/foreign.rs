@@ -10,6 +10,8 @@ use std::{
 };
 use wait_timeout::ChildExt;
 mod abi;
+mod emit;
+use crate::ir::{Foreign, Width, foreign::Scope};
 const RUNTIME: &str = include_str!("foreign/runtime.c.in");
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +40,8 @@ pub(super) struct Lock {
     convention: [i32; 2],
     #[serde(skip)]
     pub(super) import: Option<crate::ir::Foreign>,
+    #[serde(skip)]
+    scope: Scope,
     #[serde(skip)]
     declarations: BTreeMap<String, crate::ir::Prototype>,
     #[serde(skip)]
@@ -231,10 +235,17 @@ impl Compiler {
                 identifier(name) && names.insert(name) && names.len() <= 16,
                 "invalid or duplicate foreign command"
             );
+            let mut persistent = false;
             let mut examples = vec![];
             let mut lines = vec![];
             for line in body.lines().map(str::trim) {
-                if let Some(case) = line.strip_prefix("- ") {
+                if let Some(lifetime) = line.strip_prefix("Lifetime:") {
+                    ensure!(
+                        !persistent && lifetime.trim() == "application",
+                        "expected a single Lifetime: application directive"
+                    );
+                    persistent = true;
+                } else if let Some(case) = line.strip_prefix("- ") {
                     examples.push(Example::parse(case)?);
                 } else if !line.is_empty() {
                     lines.push(line);
@@ -293,12 +304,24 @@ impl Compiler {
                             continue;
                         }
                         [candidate.success, candidate.callback_return] = convention;
-                        let code =
-                            format!("#include \"{header}\"\n{}", api.generate(name, &candidate)?);
-                        let has_callback = code.contains("static int event_");
+                        let mut scope = api.scope(&candidate)?;
+                        if persistent {
+                            scope.retain_root()?;
+                        }
+                        let code = format!("#include \"{header}\"\n{}", scope.emit(name)?);
+                        let has_callback = scope.callback.is_some();
+                        let import = api.import(name, &candidate).or_else(|| {
+                            scope.numeric().then(|| Foreign {
+                                name: name.into(),
+                                symbol: format!("hc_scope_{name}"),
+                                params: vec![Width::F64; scope.inputs.len()],
+                                result: Width::F64,
+                            })
+                        });
                         let lock = Lock {
                             declarations: api.declarations(&candidate),
-                            import: api.import(name, &candidate),
+                            import,
+                            scope,
                             package_hash: hash(package)?,
                             name: name.into(),
                             package: id.clone(),
@@ -364,6 +387,7 @@ impl Plan {
             package: &l.package,
             pin: &l.package_hash,
             declarations: &l.declarations,
+            scope: &l.scope,
             definition: serde_json::json!(l),
             import: l.import.as_ref(),
             examples: &l.examples,
@@ -374,6 +398,7 @@ pub struct ForeignNode<'a> {
     pub name: &'a str,
     pub package: &'a str,
     pub pin: &'a str,
+    pub scope: &'a Scope,
     pub declarations: &'a BTreeMap<String, crate::ir::Prototype>,
     pub definition: Value,
     pub import: Option<&'a crate::ir::Foreign>,
