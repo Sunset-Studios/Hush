@@ -1,7 +1,7 @@
 name: hushc native
 on:
   push:
-    branches: [experimental/hushc-phase1, experimental/hushc-phase2]
+    branches: [experimental/hushc-phase1, experimental/hushc-phase2, experimental/hushc-onboarding]
     paths:
       - "compiler/**"
       - "desktop/gateway_compiler.js"
@@ -200,12 +200,14 @@ jobs:
           if-no-files-found: warn
 
   evolution:
-    if: github.ref_name == 'experimental/hushc-phase2' && (contains(github.event.head_commit.message, '[live-phase2]') || contains(github.event.head_commit.message, '[live-switchback]') || contains(github.event.head_commit.message, '[live-tidepool]'))
+    if: >-
+      (github.ref_name == 'experimental/hushc-onboarding' && contains(github.event.head_commit.message, '[live-english]')) ||
+      github.ref_name == 'experimental/hushc-phase2' && (contains(github.event.head_commit.message, '[live-phase2]') || contains(github.event.head_commit.message, '[live-switchback]') || contains(github.event.head_commit.message, '[live-tidepool]'))
     strategy:
       fail-fast: false
       matrix:
-        project: ${{ fromJSON(contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
-    runs-on: ${{ matrix.project == 'switchback' && 'macos-15' || 'macos-26' }}
+        project: ${{ fromJSON(github.ref_name == 'experimental/hushc-onboarding' && '["english"]' || contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
+    runs-on: ${{ matrix.project != 'tidepool' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 75
     env:
       HUSHC_EVOLUTION: ${{ matrix.project }}

@@ -488,7 +488,8 @@ fn artifact(asm: &str, ir: &[u8]) -> String {
 }
 
 pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> {
-    let lock = fs::File::open(cache.join("lock"))?;
+    let lock =
+        fs::File::open(cache.join("lock")).context("build this project first with hushc build")?;
     lock.try_lock_shared()
         .context("another hushc build is running")?;
     let bytes = fs::read(cache.join("graph.json")).context("build this project first")?;

@@ -1,0 +1,271 @@
+# hushc reference
+
+Start with [your first program](README.md). This guide covers algorithm discovery,
+incremental builds, verification, native targets and the Tidepool path tracer.
+
+## Discover an algorithm
+
+Create a folder containing only `Goal.md`. Give the model a result to achieve
+and examples to test. Add an overview before **Discover** for larger tasks
+that need recursive planning.
+
+```md
+## Discover
+
+Return the squared Euclidean distance between the two integer points
+(input[0], input[1]) and (input[2], input[3]).
+
+## Examples
+
+[0,0,3,4] gives [25]
+[2,7,2,7] gives [0]
+[-2,3,1,2] gives [10]
+```
+
+Select that folder in Hush and send `/hushc build`. Try another input with
+`/hushc run run [1,2,4,6]`. The expected result is `[25]`.
+
+For more control, start with `hushc init my-project` and edit `Project.md`
+section by section. You can also spread operations and invariants across
+[several Markdown files](examples/calculator).
+
+| In Hush | What happens |
+| --- | --- |
+| `/hushc build` | Compile and check the project, reusing saved work. |
+| `/hushc rebuild` | Generate fresh definitions with the selected model. |
+| `/hushc emit` | Inspect assembly on other hosts without executing it. |
+| `/hushc export result.bin` | Write output to a new file under `build/`. |
+
+Use `hushc test FOLDER` to build and check a saved project. Inspect the last
+build with `hushc inspect FOLDER` or `hushc inspect FOLDER --assembly`.
+
+## Test an algorithm in pieces
+
+For a numeric result from 1–8 numbers, start a new `Goal.md` like this.
+
+```md
+## Decompose
+
+Return the area of a rectangle given two opposite corners (x0, y0) and
+(x1, y1). The answer must be nonnegative regardless of corner order.
+
+## Examples
+
+[0,0,3,4] gives [12]
+[1,3,1,5] gives [0]
+[3,4,-1,7] gives [12]
+```
+
+For a single-file CLI build, save that block as `Math.md` instead. In Hush, use a project folder with `Goal.md`
+and send `/hushc build`. From a terminal with `curl` and a running
+OpenAI-compatible server, use the model name served by your endpoint.
+
+```sh
+hushc build Math.md --model qwen2.5-coder:7b
+hushc test Math.md
+hushc run Math.md -- '[-2.5,1,1.5,1.5]'
+hushc inspect Math.md --ir
+hushc inspect Math.md --assembly
+```
+
+The default `HUSHC_BASE_URL` is `http://127.0.0.1:11434/v1`. Set
+`HUSHC_API_KEY` if required. Only the selected Markdown file is read as
+source. Its executable lives in `.Math.md.hushc/build/program`. Unchanged
+builds reuse saved answers offline. Use `rebuild` with `--model` to start fresh.
+For servers supporting JSON mode, set `HUSHC_JSON_MODE=1` to constrain
+planning responses. hushc checks the plan and requests corrections when needed.
+
+The model invents helper functions and their examples.
+On a native build, hushc compiles and runs each helper before composing its
+parent. A failing helper gets up to two repairs. Your examples check the
+final program independently. Try `/hushc run run [-2.5,1,1.5,1.5]` for `[2]`.
+
+The planner can nest up to eight pure helpers across three levels. Helpers
+use integers, floating point or three-component vectors. The standalone
+entry point uses floating point. Model-written examples can share mistakes
+with the implementation, so include edge cases in your own checks.
+
+Functions can use fixed local arrays such as `int bins[8] = {1,2}`.
+The compiler zeroes omitted elements, checks indices and exposes `bins.length`.
+Each call has its own storage with a 4,080-byte limit across locals.
+Arrays stay inside the function. Input buffers can still vary in length.
+
+## Change a program safely
+
+Build a directory to work across multiple Markdown files. Public operation names
+are stable identities, so you can move an operation to another file. For a
+section-based project, keep the title in `Project.md` and start each additional
+file with a unique `## Section` heading. A single-file build has its own history.
+
+Try adding a file called `Checks.md` to a copy of `examples/totals` after
+building it once. The first line reserves the file for independent tests.
+hushc excludes these examples from the planning prompt.
+
+```md
+# Verification
+## add
+- 20 22 -> 42
+## sum
+- [2, 4] -> [2, 6]
+```
+
+```sh
+hushc build totals
+hushc inspect totals --graph
+hushc verify totals sum
+```
+
+In Hush, use `/hushc inspect --graph` for a summary and `/hushc verify sum` to
+recheck one operation. Omit `sum` to run every check.
+
+The graph shows dependencies, changed components and their callers (`affected`),
+and which compiled units were reused (`reused`). Scalar and array operations
+compile separately. The typed frontend still checks the whole program, then
+optimizes and assembles one object per function plus a runtime entry object.
+A caller can be affected and still reuse its object if its IR is unchanged.
+Every native build links and runs the full suite.
+`verify` runs all checks or one operation against the last verified binary
+without rebuilding or contacting a model. Use `run` as the operation for
+typed programs, including output byte probes.
+
+Keep `.hush/` with your project. It stores the verified graph, previous
+examples and history locally. Removing an example leaves its check in force.
+Contradictory expected results, missing public operations, removed manifest
+invariants and failed checks block publication. General manifest invariants
+are compared as text. For an intentional
+breaking change, start a new project directory with the revised specifications.
+`emit` writes a preview and never advances the verified graph.
+
+## Protect behavior across edits
+
+Add a Markdown file starting with `# Properties` to test behavior beyond
+individual examples. For the totals example, try the following.
+
+```md
+# Properties
+## add
+- Swapping the inputs must not change the result.
+## sum
+- Preserve length.
+```
+
+Binary integer operations support commutativity and idempotence
+(`f(x, x) = x`). Arrays support length preservation, sorted output and
+permutations. Use `The result must be at least 0.` or `The result must be at most 100.`
+for inclusive integer bounds on successful results. Checks cover recorded
+inputs, an 81-pair integer grid and five sample arrays where applicable.
+Typed `run` and index bounds use recorded inputs only.
+
+With a model, hushc can translate other wording into these checks. Inspect
+`properties` in the graph to review that interpretation. Conflicting bounds
+are rejected before linking. A counterexample blocks publication. These are
+sampled tests, not proofs. Verified properties persist even if the file is removed.
+
+### Keep exported files identical
+
+For deterministic output, add this to a properties file before changing a
+known-good program. The example protects Tidepool's one-sample preview.
+
+```md
+# Properties
+## run
+- Preserve the exact output bytes for [1].
+```
+
+The first successful native build records a BLAKE3 digest for that input.
+Later builds and `verify run` regenerate the file in temporary storage and
+compare every byte through its digest. A mismatch blocks publication even
+when the return value still matches. Use up to eight inputs. Each export
+has a 60-second timeout and runs separately from numeric checks.
+
+### Rename, split or merge
+
+For a public rename, change the operation in the specification and add a
+separate Markdown file like this one.
+
+```md
+# Evolution
+- sum -> prefix
+```
+
+The old command still works. Its examples and properties follow `prefix`.
+For a split, use `- sum -> prefix, helper`. The first target owns the old
+contract and both record their origins. For a merge, use `- left, right -> combined`.
+Both contracts must pass. Apply one transition per build. After a successful
+build the graph remembers aliases, so you can remove the migration file.
+
+hushc automatically recognizes unique private function and record renames
+when only the name changes. Use `fn/name` and `type/Name` for explicit
+private mappings. Record layouts, call signatures, counters and compiler
+settings can affect object reuse.
+
+## Assembly targets
+
+`hushc emit Math.md --target x86_64` generates assembly without linking or
+running checks. Use `arm64` (the emit default) or `host` for other targets.
+Inspect the result with `hushc inspect Math.md --assembly`. Native commands
+require a matching host. Cross-linking and 32-bit x86 are unsupported.
+
+Both frontends produce the same [intermediate representation](src/ir.rs)
+(IR). It describes virtual registers, operations, branches, memory access
+and function calls. `hushc inspect Math.md --ir` shows the last successful
+build or emit. This diagnostic format can change between compiler versions.
+
+The [ARM64](src/target/arm64.rs) and [x86-64](src/target/x86.rs) backends
+each translate IR directly to native assembly. Each owns its calling convention,
+frame layout and instruction selection. To add an ISA, implement the IR
+operations in a new backend and register it in [Target](src/target.rs).
+The [runtime and linker](src/native.rs) are shared.
+
+## Compare optimized builds
+
+Optimization is on by default. The shared pass folds integer constants,
+removes overwritten values and replaces short stack round trips with copies
+when safe. A control-flow graph and integer static single assignment (SSA)
+analysis propagate constants through branches and loops when incoming values
+agree. The x86-64 backend uses liveness to share registers among scratch slots,
+spills excess values and tracks when comparisons need saving across branches. ARM64 keeps its existing register mapping.
+
+Use `--no-opt` with `build`, `test`, `run` or `emit` to disable these passes.
+Both paths run the same checks during native builds. Inspect each result
+before the next build replaces it.
+
+```sh
+hushc emit Math.md --target x86_64 --no-opt
+hushc inspect Math.md --ir > before.ir
+hushc emit Math.md --target x86_64
+hushc inspect Math.md --ir > after.ir
+diff -u before.ir after.ir
+```
+
+## Render Tidepool
+
+![Tidepool, glass and polished metal spheres on sunlit clay](examples/tidepool/preview.png)
+
+Tidepool traces sunlight, shadows, diffuse bounces, glass and rough metal
+with eight workers sharing a BVH. Its [Markdown](examples/tidepool/Project.md)
+and saved `hushc.lock` let you render offline. From the repository root,
+
+```sh
+hushc build compiler/examples/tidepool
+cd compiler/examples/tidepool/build
+./program --out preview.ppm '[1]'
+open preview.ppm
+```
+
+For the full 640 × 360 render at 96 samples per pixel, run
+`./program --out tidepool.ppm '[]'` in the same folder.
+
+## Try a new integrator
+
+From the repository root with Node 22, prepare a fresh experiment.
+
+```sh
+node --input-type=module -e "import {prepare} from './tools/tests/hushc_live_transport.mjs'; await prepare('experiment')"
+```
+
+Edit the [visual brief](tests/fixtures/briefs/transport/Goal.md) in the new
+folder. Select it in Hush and send `/hushc rebuild`, then `/hushc export test.ppm`.
+The model gets the brief and scene API. It supplies the light transport
+function and can invent tested helpers. Geometry, camera, sampling utilities and output stay fixed. Inspect
+`.hush/hushc.lock` for the proposals. The checks test ray behavior, not physical accuracy.

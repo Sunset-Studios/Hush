@@ -179,7 +179,11 @@ fn init_writes_a_new_project_without_overwriting() {
     let folder = dir.path().join("starter");
     assert!(invoke(&folder, "init").status.success());
     let spec = folder.join("Project.md");
-    assert!(fs::read_to_string(&spec).unwrap().contains("[] gives [42]"));
+    assert!(
+        fs::read_to_string(&spec)
+            .unwrap()
+            .contains("[8,5,2] gives [15]")
+    );
     fs::write(&spec, "mine").unwrap();
     assert!(!invoke(&folder, "init").status.success());
     assert_eq!(fs::read_to_string(spec).unwrap(), "mine");
@@ -490,4 +494,86 @@ fn properties_detect_unwritten_counterexamples_and_bound_conflicts() {
         "{err}"
     );
     assert!(!p.join(".hush/graph.json").exists());
+}
+
+#[test]
+fn goal_starter_and_spec_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("points");
+    let cli = || Command::new(env!("CARGO_BIN_EXE_hushc"));
+    assert!(
+        cli()
+            .arg("init")
+            .arg(&root)
+            .arg("--goal")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!root.join("hushc.lock").exists());
+    let goal = root.join("Goal.md");
+    let spec = fs::read_to_string(&goal).unwrap();
+    let help = cli().args(["help", "spec"]).output().unwrap();
+    let tutorial = include_str!("../README.md");
+    for template in [&spec[..], include_str!("../templates/Project.md")] {
+        assert!(String::from_utf8_lossy(&help.stdout).contains(template));
+        assert!(tutorial.contains(template));
+    }
+    let out = invoke(&root, "emit");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--model NAME"));
+    fs::write(&goal, spec.replace("gives [25]", "gives 25")).unwrap();
+    let out = invoke(&root, "emit");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Goal.md:9:"));
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn scoreboard_tutorial_runs_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("my scores");
+    assert!(invoke(&root, "init").status.success());
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_hushc"))
+            .arg("run")
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (args, answer) in [
+        (&["[8,5,2]"][..], "[15]"),
+        (&["--", "[7,-3]"], "[4]"),
+        (&[], "[0]"),
+    ] {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), answer);
+    }
+    let checks = root.join("Checks.md");
+    fs::write(&checks, "# Verification\n## run\n- [12,-2] -> [10]\n").unwrap();
+    assert!(invoke(&root, "test").status.success());
+    fs::write(&checks, "# Verification\n## run\n- [12,-2] -> [11]\n").unwrap();
+    assert!(!invoke(&root, "test").status.success());
+    let verified = invoke(&root, "verify");
+    assert!(verified.status.success());
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("Verified 4 cases"));
+    fs::remove_file(checks).unwrap();
+    fs::write(
+        root.join("Project.md"),
+        "# Game\n## Game score\nReturn zero.\n[] gives [0]",
+    )
+    .unwrap();
+    let failure = invoke(&root, "build");
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("--model NAME"));
+    assert!(invoke(&root, "verify").status.success());
 }

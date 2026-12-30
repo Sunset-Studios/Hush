@@ -23,6 +23,8 @@ test("only explicit compiler commands invoke hushc", () => {
     assert.throws(() => command("/hushc export " + file));
   assert.deepEqual(command("/hushc run add 2 -4"), ["run", "add", "2", "-4"]);
   assert.deepEqual(command("/hushc run lows [2, -4, 5]"), ["run", "lows", "[2, -4, 5]"]);
+  assert.deepEqual(command("/hushc run [8, 5, 2]"), ["run", "run", "[8, 5, 2]"]);
+  assert.throws(() => command("/hushc run [1,]"));
   assert.deepEqual(command("/hushc run lows []"), ["run", "lows", "[]"]);
   assert.deepEqual(command("/hushc run run [-1.25, 3e-2]"), ["run", "run", "[-1.25, 3e-2]"]);
   for (const bad of ["NaN", "1e999", "Infinity", "1;echo", "1.2.3"]) {
