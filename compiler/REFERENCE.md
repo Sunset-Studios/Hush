@@ -356,9 +356,10 @@ Run the bundled version offline from the repository root.
 hushc run compiler/examples/fireflies
 ```
 
-The live terminal view shows particle density. Type a command and press Enter.
+The live terminal view shows a scaled preview. Type a command and press Enter.
 Use `pause` to toggle motion, `right` in the bundled plan to add rightward velocity, `reset` to
 restart, `reload` to switch to a newly built executable or `quit` to exit.
+The bundled app also supports [save, load and screenshot](#native-libraries-and-dependencies).
 
 ### Build it from a paragraph
 
@@ -417,24 +418,74 @@ the formula. This example uses discrete steps, so fast items can tunnel.
 
 ## Native libraries and dependencies
 
-You write Markdown. The compiler still needs an ABI (the rules for passing
-arguments and results), a linker and a runtime. hushc lowers checked numeric
-operations to target assembly and assembles object files. It builds the
-runtime with Rust and links those objects into the executable. The model and
-compiler are unnecessary at runtime. Some system libraries may still be
-required. A native executable can have dynamic dependencies.
+To add native features, create `Features.md` next to `Application.md` or
+`Canvas.md`. The bundled [Fireflies example](examples/fireflies/Features.md)
+uses this paragraph.
 
-For example, the optional window adapter resolves SDL2 functions at runtime
-and presents an RGB framebuffer. A headless build or run needs no SDL2.
-The adapter owns the native handles and releases them on exit. The model
-cannot add an arbitrary package, library path, linker flag or FFI call from
-the brief.
+> Show the simulation in a window. Let me save the current simulation in a local database and load it again after restarting the app. Let me take a PNG screenshot of the current frame.
 
-For a new library today, a compiler maintainer must add a trusted adapter
-and expose checked operations to the planner. A C ABI or a small C-compatible
-wrapper provides a stable boundary for other languages. Define the accepted
-types, buffer lengths, ownership, error handling and supported targets there.
-Test the adapter on each target and document installation and distribution
-requirements. General package resolution, version locking for external
-binaries and user-defined bindings are future work. The current application
-lock stores the generated plan, not a copy of SDL2.
+For a single-file build, put the paragraph under `## Features` at the end of
+the file instead. Build the folder with `/hushc build` in Hush or
+`hushc build FOLDER --model NAME`. The model chooses operations from a
+fixed catalog. The lock records that selection separately from the simulation
+plan so you can change the feature request without regenerating the math.
+
+| User request | Operation | Runtime dependency | How to use it |
+| --- | --- | --- | --- |
+| Window and keyboard | `sdl2.window` | SDL2 | Start with `--window` |
+| Save current state | `sqlite.save` | SQLite 3 | `save state.sqlite` |
+| Restore a save | `sqlite.load` | SQLite 3 | `load state.sqlite` |
+| Capture the current frame | `libpng.screenshot` | libpng 1.6 | `screenshot frame.png` |
+
+### Try Fireflies offline
+
+On macOS, install SDL2 and libpng with `brew install sdl2 libpng`. The app
+uses the system SQLite library. On Linux, install the SDL2, SQLite 3 and
+libpng 1.6 shared libraries for the target architecture. Libraries load on
+first use. Terminal preview and raw RGB output work without those libraries.
+
+From the repository root, build the bundled example and inspect the selected operations.
+
+```sh
+hushc build compiler/examples/fireflies
+cd compiler/examples/fireflies
+./build/program --bindings
+./build/program --window
+```
+
+Type a command and press Enter in the window or the live terminal. Pause
+before saving if you want to compare the same frame visually. File names
+are relative to the process working directory. Without a name, the commands
+use `state.sqlite` or `frame.png`. Saving replaces one slot in the database.
+Screenshots require a new filename. Window input accepts lowercase ASCII
+file names. For paths with spaces, pass the whole command as one argument.
+
+For a repeatable headless run, use two separate processes. The first advances
+60 ticks and saves. The second loads the same state and captures it before
+advancing another 30 ticks. Each prints the final tick, fields and rows as JSON.
+
+```sh
+./build/program --do 'step 60' 'save demo.sqlite'
+./build/program --do 'load demo.sqlite' 'screenshot demo.png' 'step 30'
+```
+
+A checkpoint stores the tick, all numeric values and the spatial ordering.
+The loader checks the format version, dimensions, field names, count and grid
+presence before replacing live state. Live reload can migrate fields across
+edits. Disk saves require a compatible layout. A database holds state only.
+The executable supplies the current update rules.
+
+### How bindings work
+
+hushc lowers checked operations to assembly and links the objects with its
+Rust runtime. The selected adapters resolve fixed C ABI functions dynamically.
+The model chooses operation identifiers. The runtime owns library handles,
+validates buffers and uses parameterized SQL for the checkpoint. No model
+runs inside the executable. Apps without a feature request retain optional
+`--window` support for compatibility.
+
+The lock records the selection, not the shared libraries or their versions.
+Distribute or install compatible native libraries on each target. Supporting
+another library requires adding a trusted adapter, an operation identifier and
+tests. Arbitrary package installation, SQL and user-defined foreign calls
+are outside the current interface.

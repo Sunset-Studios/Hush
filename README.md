@@ -18,7 +18,8 @@ proposes the implementation. hushc generates native code and checks it against
 your examples and saved requirements on every build.
 You can also describe [interactive 2D apps](compiler/REFERENCE.md#build-a-canvas-app)
 in `Canvas.md` or `Application.md`, query nearby records and run the result
-in a terminal or SDL2 window.
+in a terminal or SDL2 window. Describe [saving, loading and PNG export](compiler/REFERENCE.md#native-libraries-and-dependencies)
+in `Features.md` to use the SQLite and libpng bindings.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
 and a native C toolchain on macOS or Linux.

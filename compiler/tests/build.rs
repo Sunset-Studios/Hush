@@ -766,3 +766,71 @@ fn indexed_reductions_match_all_pairs_and_preserve_row_indices() {
     fs::write(&lock, serde_json::to_vec(&v).unwrap()).unwrap();
     assert!(!invoke(root, "build").status.success());
 }
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_bindings_replay_and_reject_invalid_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["Application.md", "Features.md", "hushc.lock"] {
+        fs::copy(Path::new("examples/fireflies").join(name), root.join(name)).unwrap();
+    }
+    let build = invoke(root, "build");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let program = root.join("build/program");
+    let run = |args: &[&str]| {
+        Command::new(&program)
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(!root.join("state.sqlite").exists());
+    let ops = run(&["--bindings"]);
+    let ops: Vec<String> = serde_json::from_slice(&ops.stdout).unwrap();
+    assert!(ops.contains(&"libpng.screenshot".to_string()));
+    assert!(!run(&["--do", "load"]).status.success());
+    assert!(!root.join("state.sqlite").exists());
+    let save = run(&["--do", "right", "step 10", "save"]);
+    assert!(
+        save.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let load = run(&["--do", "step 2", "load"]);
+    assert!(load.status.success());
+    assert_eq!(save.stdout, load.stdout);
+    assert_eq!(
+        run(&["--do", "load", "step 3"]).stdout,
+        run(&["--do", "right", "step 13"]).stdout
+    );
+    let mut bytes = fs::read(root.join("state.sqlite")).unwrap();
+    assert!(bytes.starts_with(b"SQLite format 3\0"));
+    let header = bytes
+        .windows(13)
+        .position(|b| b == b"hushc-state-1")
+        .unwrap();
+    bytes[header] = b'X';
+    fs::write(root.join("broken.sqlite"), bytes).unwrap();
+    let bad = run(&["--do", "load broken.sqlite"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("incompatible checkpoint"));
+    let first = fs::read(&program).unwrap();
+    fs::write(root.join("Features.md"), "Only show the window.").unwrap();
+    assert!(!invoke(root, "build").status.success());
+    assert_eq!(fs::read(&program).unwrap(), first);
+    let mut text = fs::read_to_string(root.join("Application.md")).unwrap();
+    text.push_str("\n## Features\n");
+    text.push_str(&fs::read_to_string("examples/fireflies/Features.md").unwrap());
+    fs::write(root.join("Application.md"), text).unwrap();
+    fs::remove_file(root.join("Features.md")).unwrap();
+    assert!(invoke(root, "build").status.success());
+    assert_eq!(run(&["--do", "load"]).stdout, save.stdout);
+}

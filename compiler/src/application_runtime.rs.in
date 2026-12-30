@@ -183,7 +183,7 @@ mod application {
                     "pause" => paused = !paused,
                     "reset" => w = World::create()?,
                     "" => {}
-                    command => w.action(command)?,
+                    command => w.interactive(command),
                 }
             }
             let now = Instant::now();
@@ -220,6 +220,13 @@ mod application {
 
     pub fn start(args: &[String]) -> Result<(), String> {
         match args {
+            [flag] if flag == "--bindings" => {
+                println!("{CAPABILITIES}");
+                Ok(())
+            }
+            [flag, commands @ ..] if flag == "--do" && !commands.is_empty() => {
+                run_commands(commands)
+            }
             [] => live(),
             [flag] if flag == "--live" => live(),
             [flag] if flag == "--session" => session(),

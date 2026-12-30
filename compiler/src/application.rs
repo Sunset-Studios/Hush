@@ -9,22 +9,32 @@ use std::path::{Path, PathBuf};
 pub const EXCHANGE: &str = include_str!("../prompts/exchange.md");
 pub const PROMPT: &str = include_str!("../prompts/application.md");
 
+mod bindings;
 mod canvas;
 mod spatial;
+
+pub const BINDINGS: &str = include_str!("../prompts/bindings.md");
 pub const CANVAS: &str = include_str!("../prompts/canvas.md");
 
 fn template(implementation: &str) -> String {
-    include_str!("application_runtime.rs.in")
-        .replace("/* implementation */", implementation)
-        .replace("/* window */", include_str!("application/window.rs.in"))
+    include_str!("application_runtime.rs.in").replace("/* implementation */", implementation)
 }
 
-pub use canvas::Plan;
+impl Plan {
+    pub fn runtime(&self) -> Result<String> {
+        Ok(self
+            .plan
+            .runtime()?
+            .replace("/* window */", &bindings::emit(self.bindings.as_ref())?))
+    }
+}
 
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
+pub struct Plan {
     fingerprint: String,
-    plan: Plan,
+    plan: canvas::Plan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bindings: Option<bindings::Lock>,
 }
 
 fn expression(text: &str, names: &[&str]) -> Result<String> {
@@ -46,7 +56,13 @@ fn expression(text: &str, names: &[&str]) -> Result<String> {
 }
 
 impl Compiler {
-    pub fn application(&mut self, root: &Path, name: &str, brief: &str) -> Result<PathBuf> {
+    pub fn application(
+        &mut self,
+        root: &Path,
+        name: &str,
+        brief: &str,
+        features: Option<&str>,
+    ) -> Result<PathBuf> {
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
         let canvas = name == "Canvas.md";
@@ -61,17 +77,18 @@ impl Compiler {
         } else {
             read_json::<Value>(&self.lock_path(root))?
                 .filter(|v| v.get("fingerprint").and_then(Value::as_str) == Some(&fingerprint))
-                .map(serde_json::from_value::<Snapshot>)
+                .map(serde_json::from_value::<Plan>)
                 .transpose()?
         };
-        let snapshot = if let Some(saved) = cached {
+        let mut snapshot = if let Some(saved) = cached {
             self.event("Reusing application");
             saved
         } else {
             ensure!(self.bridge, "use --model NAME or send /hushc build in Hush");
             self.event("Planning the 2D application");
             let reply = self.request(prompt, Value::String(brief.into()))?;
-            Snapshot {
+            Plan {
+                bindings: None,
                 fingerprint,
                 plan: if canvas {
                     structured::decode(&reply).context("invalid canvas plan")?
@@ -87,15 +104,49 @@ impl Compiler {
                 },
             }
         };
+        snapshot.bindings = if let Some(text) = features {
+            let text = text.trim();
+            ensure!(!text.is_empty(), "describe the requested features");
+            let fingerprint = hash((BINDINGS, text))?;
+            self.inputs
+                .insert("Features.md".into(), fingerprint.clone());
+            let lock = if let Some(lock) = snapshot
+                .bindings
+                .take()
+                .filter(|l| l.fingerprint == fingerprint)
+            {
+                lock
+            } else {
+                ensure!(
+                    self.bridge,
+                    "use --model NAME or send /hushc build in Hush to select native operations"
+                );
+                self.event("Selecting native operations");
+                let reply = self.request(BINDINGS, Value::String(text.into()))?;
+                bindings::Lock {
+                    fingerprint,
+                    selection: structured::decode(&reply).context("invalid native operations")?,
+                }
+            };
+            lock.selection.validate(&snapshot.plan)?;
+            self.event(format!(
+                "Native bindings {}",
+                serde_json::to_string(&lock.selection)?
+            ));
+            Some(lock)
+        } else {
+            None
+        };
         let source = snapshot.plan.source()?;
         source.validate(&source.definitions)?;
         let bytes = serde_json::to_vec_pretty(&snapshot)?;
-        self.inputs.insert(name.into(), snapshot.fingerprint);
+        self.inputs
+            .insert(name.into(), snapshot.fingerprint.clone());
         self.event(format!(
             "Application {}",
             serde_json::to_string(&snapshot.plan)?
         ));
-        self.application = Some(snapshot.plan);
+        self.application = Some(snapshot);
         self.publish(
             root,
             Program {

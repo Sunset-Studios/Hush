@@ -1,0 +1,93 @@
+
+    // libpng 1.6 simplified API, png_image version 1. RGB8 uses format bit 2.
+    #[repr(C)]
+    struct PngImage {
+        opaque: Handle,
+        version: u32,
+        width: u32,
+        height: u32,
+        format: u32,
+        flags: u32,
+        colormap_entries: u32,
+        warning_or_error: u32,
+        message: [u8; 64],
+    }
+
+    impl World {
+        fn write_png(&mut self, path: &str) -> Result<(), String> {
+            #[cfg(target_os = "macos")]
+            let names = &[
+                c"/opt/homebrew/opt/libpng/lib/libpng16.16.dylib",
+                c"/opt/homebrew/lib/libpng16.dylib",
+                c"/usr/local/lib/libpng16.dylib",
+                c"libpng16.16.dylib",
+            ];
+            #[cfg(not(target_os = "macos"))]
+            let names = &[c"libpng16.so.16"];
+            let lib = Library::open("libpng 1.6", names)?;
+            let encode = symbol!(
+                lib,
+                png_image_write_to_memory,
+                unsafe extern "C" fn(
+                    *mut PngImage,
+                    Handle,
+                    *mut usize,
+                    i32,
+                    *const c_void,
+                    i32,
+                    *const c_void,
+                ) -> i32
+            );
+            let free = symbol!(lib, png_image_free, unsafe extern "C" fn(*mut PngImage));
+            self.draw()?;
+            let mut image: PngImage = unsafe { std::mem::zeroed() };
+            image.version = 1;
+            image.width = SIZE.0 as u32;
+            image.height = SIZE.1 as u32;
+            image.format = 2;
+            let mut bytes = Vec::<u8>::new();
+            let mut length = 0usize;
+            let result = (|| {
+                for pass in 0..2 {
+                    let target = if pass == 0 {
+                        std::ptr::null_mut()
+                    } else {
+                        bytes.as_mut_ptr().cast()
+                    };
+                    let ok = unsafe {
+                        encode(
+                            &mut image,
+                            target,
+                            &mut length,
+                            0,
+                            self.pixels.as_ptr().cast(),
+                            0,
+                            std::ptr::null(),
+                        )
+                    };
+                    if ok == 0 {
+                        return Err(format!(
+                            "PNG encoding failed: {}",
+                            String::from_utf8_lossy(&image.message).trim_end_matches('\0')
+                        ));
+                    }
+                    if length == 0 || length > 64 * 1024 * 1024 {
+                        return Err("invalid PNG size".to_string());
+                    }
+                    if pass == 0 {
+                        bytes.resize(length, 0);
+                    }
+                }
+                Ok(())
+            })();
+            unsafe {
+                free(&mut image);
+            }
+            result?;
+            let encoded = bytes.get(..length).ok_or("invalid PNG output")?;
+            let mut output = std::fs::File::create_new(path).map_err(|e| format!("{path}: {e}"))?;
+            output
+                .write_all(encoded)
+                .map_err(|e| format!("{path}: {e}"))
+        }
+    }

@@ -1,0 +1,189 @@
+
+    /// One parameterized upsert replaces a checkpoint atomically. Keep the bound
+    /// slice alive until finalization and copy query results before closing.
+    fn checkpoint(path: &str, data: Option<&[u8]>, expected: usize) -> Result<Vec<u8>, String> {
+        #[cfg(target_os = "macos")]
+        let names = &[c"/usr/lib/libsqlite3.dylib"];
+        #[cfg(not(target_os = "macos"))]
+        let names = &[c"libsqlite3.so.0"];
+        let lib = Library::open("SQLite 3", names)?;
+        let open = symbol!(
+            lib,
+            sqlite3_open_v2,
+            unsafe extern "C" fn(*const c_char, *mut Handle, i32, *const c_char) -> i32
+        );
+        let close = symbol!(lib, sqlite3_close_v2, unsafe extern "C" fn(Handle) -> i32);
+        let message = symbol!(
+            lib,
+            sqlite3_errmsg,
+            unsafe extern "C" fn(Handle) -> *const c_char
+        );
+        let prepare = symbol!(
+            lib,
+            sqlite3_prepare_v2,
+            unsafe extern "C" fn(
+                Handle,
+                *const c_char,
+                i32,
+                *mut Handle,
+                *mut *const c_char,
+            ) -> i32
+        );
+        let step = symbol!(lib, sqlite3_step, unsafe extern "C" fn(Handle) -> i32);
+        let finalize = symbol!(lib, sqlite3_finalize, unsafe extern "C" fn(Handle) -> i32);
+        let bind = symbol!(
+            lib,
+            sqlite3_bind_blob,
+            unsafe extern "C" fn(
+                Handle,
+                i32,
+                *const c_void,
+                i32,
+                Option<unsafe extern "C" fn(Handle)>,
+            ) -> i32
+        );
+        let blob = symbol!(
+            lib,
+            sqlite3_column_blob,
+            unsafe extern "C" fn(Handle, i32) -> *const u8
+        );
+        let size = symbol!(
+            lib,
+            sqlite3_column_bytes,
+            unsafe extern "C" fn(Handle, i32) -> i32
+        );
+        let limit = symbol!(
+            lib,
+            sqlite3_limit,
+            unsafe extern "C" fn(Handle, i32, i32) -> i32
+        );
+        let path = CString::new(path).map_err(|_| "invalid database path")?;
+        let mut db = std::ptr::null_mut();
+        // NOFOLLOW with READONLY for loads, READWRITE | CREATE for saves.
+        let flags = 0x01000000 | if data.is_some() { 6 } else { 1 };
+        unsafe {
+            let status = open(path.as_ptr(), &mut db, flags, std::ptr::null());
+            if db.is_null() {
+                return Err("SQLite could not open the database".into());
+            }
+            let error = || format!("SQLite: {}", CStr::from_ptr(message(db)).to_string_lossy());
+            let result = (|| {
+                if status != 0 {
+                    return Err(error());
+                }
+                limit(db, 0, (expected + 65536) as i32);
+                let statement = |sql: &CStr, run: &dyn Fn(Handle) -> Result<Vec<u8>, String>| {
+                    let mut stmt = std::ptr::null_mut();
+                    if prepare(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) != 0 {
+                        return Err(error());
+                    }
+                    let result = run(stmt);
+                    if finalize(stmt) != 0 && result.is_ok() {
+                        return Err(error());
+                    }
+                    result
+                };
+                let done = |stmt| {
+                    if step(stmt) == 101 {
+                        Ok(vec![])
+                    } else {
+                        Err(error())
+                    }
+                };
+                statement(c"PRAGMA trusted_schema=OFF", &done)?;
+                if let Some(bytes) = data {
+                    statement(c"CREATE TABLE IF NOT EXISTS hushc_checkpoint(id INTEGER PRIMARY KEY, payload BLOB NOT NULL)",&done)?;
+                    statement(
+                        c"INSERT OR REPLACE INTO hushc_checkpoint(id,payload) VALUES(1,?1)",
+                        &|stmt| {
+                            if bind(stmt, 1, bytes.as_ptr().cast(), bytes.len() as i32, None) != 0 {
+                                return Err(error());
+                            }
+                            done(stmt)
+                        },
+                    )
+                } else {
+                    statement(c"SELECT payload FROM hushc_checkpoint WHERE id=1 AND typeof(payload)='blob'",&|stmt|{
+                        match step(stmt){
+                            100=>{},
+                            101=>return Err("no saved state".into()),
+                            _=>return Err(error()),
+                        }
+                        let ptr=blob(stmt,0);
+                        if ptr.is_null() || size(stmt,0) as usize!=expected{return Err("invalid checkpoint length".into());}
+                        Ok(std::slice::from_raw_parts(ptr,expected).to_vec())
+                    })
+                }
+            })();
+            close(db);
+            result
+        }
+    }
+
+    impl World {
+        fn state_header() -> String {
+            format!(
+                "hushc-state-1 {} {} {N} {} {}\n",
+                SIZE.0,
+                SIZE.1,
+                !QUERIES.is_empty(),
+                FIELDS.join(" ")
+            )
+        }
+        fn save_state(&self, path: &str) -> Result<(), String> {
+            let mut data = Self::state_header().into_bytes();
+            data.reserve(8 + N * (8 * F + 4));
+            data.extend(self.tick.to_le_bytes());
+            for (i, row) in self.rows.iter().enumerate() {
+                let id = self.grid.as_ref().map_or(i, |g| g.ids[i]);
+                data.extend((id as u32).to_le_bytes());
+                for value in row {
+                    data.extend(value.to_le_bytes());
+                }
+            }
+            checkpoint(path, Some(&data), data.len())?;
+            Ok(())
+        }
+
+        fn load_state(&mut self, path: &str) -> Result<(), String> {
+            use std::io::Read;
+            let header = Self::state_header();
+            let data = checkpoint(path, None, header.len() + 8 + N * (8 * F + 4))?;
+            let mut bytes = data
+                .strip_prefix(header.as_bytes())
+                .ok_or("incompatible checkpoint layout")?;
+            fn read<const K: usize>(bytes: &mut &[u8]) -> Result<[u8; K], String> {
+                let mut word = [0; K];
+                bytes.read_exact(&mut word).map_err(|e| e.to_string())?;
+                Ok(word)
+            }
+            let tick = u64::from_le_bytes(read(&mut bytes)?);
+            if tick > i64::MAX as u64 {
+                return Err("invalid saved tick".into());
+            }
+            let mut seen = vec![false; N];
+            let mut ids = Vec::with_capacity(N);
+            let mut rows = vec![[0.; F]; N];
+            for (i, row) in rows.iter_mut().enumerate() {
+                let id = u32::from_le_bytes(read(&mut bytes)?) as usize;
+                if id >= N || seen[id] || (self.grid.is_none() && id != i) {
+                    return Err("invalid saved row order".into());
+                }
+                seen[id] = true;
+                ids.push(id);
+                for value in row {
+                    *value = f64::from_le_bytes(read(&mut bytes)?);
+                    if !value.is_finite() {
+                        return Err("nonfinite saved value".into());
+                    }
+                }
+            }
+            // Validation is complete. Failed reads leave the live world untouched.
+            if let Some(grid) = &mut self.grid {
+                grid.ids = ids;
+            }
+            self.rows = rows;
+            self.tick = tick;
+            Ok(())
+        }
+    }

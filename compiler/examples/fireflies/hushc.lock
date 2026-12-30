@@ -55,5 +55,16 @@
       "inset": 1.0,
       "queries": []
     }
+  },
+  "bindings": {
+    "fingerprint": "1e6c2f6d0d607e28ae8c15676d59fabca85e290f9d6672f14791ce94940b4e6c",
+    "selection": {
+      "operations": [
+        "sdl2.window",
+        "sqlite.save",
+        "sqlite.load",
+        "libpng.screenshot"
+      ]
+    }
   }
 }

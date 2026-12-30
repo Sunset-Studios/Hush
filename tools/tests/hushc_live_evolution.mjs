@@ -11,6 +11,7 @@ import {
   readdirSync,
   copyFileSync,
 } from "node:fs";
+import { inflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Gateway } from "../../desktop/gateway.js";
@@ -468,7 +469,103 @@ async function rental() {
     "model examples, 49 independent checks"
   );
 }
+// Decode non-interlaced RGB8 independently of the native libpng adapter.
+function decodePng(data, width, height) {
+  assert.equal(data.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const chunks = [];
+  let ended = false;
+  for (let offset = 8; offset < data.length;) {
+    const n = data.readUInt32BE(offset);
+    const type = data.toString("ascii", offset + 4, offset + 8);
+    const payload = data.subarray(offset + 8, offset + 8 + n);
+    if (type === "IHDR") {
+      assert.equal(payload.readUInt32BE(0), width);
+      assert.equal(payload.readUInt32BE(4), height);
+      assert.deepEqual([...payload.subarray(8)], [8, 2, 0, 0, 0]);
+    }
+    if (type === "IDAT") chunks.push(payload);
+    if (type === "IEND") ended = true;
+    offset += n + 12;
+  }
+  assert.ok(ended);
+  const stride = width * 3;
+  const raw = inflateSync(Buffer.concat(chunks));
+  assert.equal(raw.length, height * (stride + 1));
+  const rgb = Buffer.alloc(height * stride);
+  let pos = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[pos++];
+    assert.ok(filter <= 4);
+    for (let x = 0; x < stride; x++) {
+      const i = y * stride + x;
+      const a = x >= 3 ? rgb[i - 3] : 0,
+        b = y ? rgb[i - stride] : 0,
+        c = x >= 3 && y ? rgb[i - stride - 3] : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = a;
+      if (filter === 2) predictor = b;
+      if (filter === 3) predictor = (a + b) >> 1;
+      if (filter === 4) {
+        const pa = Math.abs(b - c),
+          pb = Math.abs(a - c),
+          pc = Math.abs(a + b - 2 * c);
+        predictor = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      rgb[i] = raw[pos++] + predictor;
+    }
+  }
+  return rgb;
+}
+
+function verifyBindings(plan, push) {
+  const execute = (...args) =>
+    execFileSync(binary, args, { cwd: project, maxBuffer: 32 * 1024 * 1024, timeout: 30000 });
+  const operations = JSON.parse(execute("--bindings")).sort();
+  assert.deepEqual(operations, ["libpng.screenshot", "sdl2.window", "sqlite.load", "sqlite.save"]);
+  execFileSync(binary, ["--window", "3"], {
+    env: { ...process.env, SDL_VIDEODRIVER: "dummy" },
+    timeout: 15000,
+  });
+  const save = "save checkpoint.sqlite";
+  const load = "load checkpoint.sqlite";
+  execute("--do", "step 1", save);
+  const before = execute("--do", push, "step 4", save, "screenshot before.png");
+  const after = execute("--do", "step 2", load, "screenshot after.png");
+  assert.equal(sha(before), sha(after));
+  assert.equal(JSON.parse(after).tick, 4);
+  assert.equal(sha(execute("--do", load, "step 3")), sha(execute("--do", push, "step 7")));
+  const check = execFileSync(
+    "python3",
+    [
+      "-c",
+      `import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
+    assert db.execute("SELECT count(*) FROM hushc_checkpoint WHERE typeof(payload)='blob' AND length(payload)>0").fetchone()==(1,)
+    print(sqlite3.sqlite_version)`,
+      file("checkpoint.sqlite"),
+    ],
+    { encoding: "utf8" }
+  ).trim();
+  const pixels = execute("--rgb", "4", push).subarray(-plan.width * plan.height * 3);
+  for (const name of ["before.png", "after.png"]) {
+    const png = readFileSync(file(name));
+    assert.equal(sha(decodePng(png, plan.width, plan.height)), sha(pixels));
+  }
+  copyFileSync(file("after.png"), path.join(out, "fireflies.png"));
+  copyFileSync(file("checkpoint.sqlite"), path.join(out, "checkpoint.sqlite"));
+  evidence("bindings", { operations, sqlite: check, state: sha(after), rgb: sha(pixels) });
+  console.log(
+    "VERIFIED SDL2 dummy window, SQLite checkpoint across processes and resumed ticks, libpng exact RGB",
+    operations,
+    check
+  );
+}
+
 async function fireflies() {
+  const features = readFileSync(path.join(temp, "offline-examples/fireflies/Features.md"), "utf8");
+  writeFileSync(file("Features.md"), features);
+  writeFileSync(path.join(out, "Features.md"), features);
   const original = readFileSync(
     path.join(temp, "offline-examples/fireflies/Application.md"),
     "utf8"
@@ -506,13 +603,15 @@ async function fireflies() {
     ]) {
       revision = name;
       writeFileSync(file("Application.md"), brief);
-      if (name === "drift") assert.deepEqual(readdirSync(project), ["Application.md"]);
+      if (name === "drift")
+        assert.deepEqual(readdirSync(project).sort(), ["Application.md", "Features.md"]);
       copyFileSync(file("Application.md"), path.join(out, name + ".md"));
       const start = turns.length;
       await command("/hushc build");
-      assert.equal(turns.length, start + 2);
+      assert.equal(turns.length, start + 3);
       assert.equal(turns[start].input, brief.trim());
       assert.ok(turns[start + 1].input.endsWith(brief.trim().split("\n").at(-1)));
+      assert.equal(turns[start + 2].input, features.trim());
       const lock = JSON.parse(text(".hush/hushc.lock"));
       const arch = execFileSync("file", [binary], { encoding: "utf8" });
       assert.match(arch, /Mach-O 64-bit executable arm64/);
@@ -531,6 +630,7 @@ async function fireflies() {
       const push = Object.keys(plan.actions).find((key) => /right|push/i.test(key));
       assert.ok(push);
       if (name === "drift") {
+        verifyBindings(plan, push);
         const rows = (cmd) =>
           JSON.parse(execFileSync(binary, ["--state", "1", ...cmd], { encoding: "utf8" })).rows;
         const original = rows([]),
@@ -602,7 +702,7 @@ async function fireflies() {
       assert.equal(image.length, 1600 * 900 * 3 + Buffer.byteLength("P6\n1600 900\n255\n"));
       assert.ok(image.includes(Buffer.from([255, 209, 102])));
       await command("/hushc verify");
-      assert.equal(turns.length, start + 2);
+      assert.equal(turns.length, start + 3);
       if (!player) {
         player = spawn(binary, ["--live"]);
         let partial = "";

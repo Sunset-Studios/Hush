@@ -2,23 +2,9 @@
     /// Resolve SDL2 only when requested. Offline verification and headless
     /// rendering stay independent of a graphical session and SDL installation.
     fn window(limit: Option<usize>) -> Result<(), String> {
-        use std::ffi::{CStr, c_char, c_void};
-        type Handle = *mut c_void;
-        unsafe extern "C" {
-            fn dlopen(name: *const c_char, flags: i32) -> Handle;
-            fn dlsym(handle: Handle, name: *const c_char) -> Handle;
-            fn dlclose(handle: Handle) -> i32;
-        }
-        struct Library(Handle);
-        impl Drop for Library {
-            fn drop(&mut self) {
-                unsafe {
-                    dlclose(self.0);
-                }
-            }
-        }
         #[cfg(target_os = "macos")]
         let names = &[
+            c"/opt/homebrew/opt/sdl2/lib/libSDL2.dylib",
             c"/opt/homebrew/lib/libSDL2.dylib",
             c"/usr/local/lib/libSDL2.dylib",
             c"libSDL2.dylib",
@@ -26,48 +12,52 @@
         ];
         #[cfg(not(target_os = "macos"))]
         let names = &[c"libSDL2-2.0.so.0", c"libSDL2.so"];
-        let library = Library(
-            names
-                .iter()
-                .map(|s| unsafe { dlopen(s.as_ptr(), 2) })
-                .find(|p| !p.is_null())
-                .ok_or("--window requires SDL2 (macOS: brew install sdl2)")?,
+        let library = Library::open("SDL2", names)?;
+        let init = symbol!(library, SDL_Init, unsafe extern "C" fn(u32) -> i32);
+        let quit = symbol!(library, SDL_Quit, unsafe extern "C" fn());
+        let get_error = symbol!(
+            library,
+            SDL_GetError,
+            unsafe extern "C" fn() -> *const c_char
         );
-        macro_rules! load {
-            ($name:ident,$ty:ty) => {{
-                let ptr =
-                    unsafe { dlsym(library.0, concat!(stringify!($name), "\0").as_ptr().cast()) };
-                if ptr.is_null() {
-                    return Err(format!("SDL2 missing {}", stringify!($name)));
-                }
-                unsafe { std::mem::transmute::<Handle, $ty>(ptr) }
-            }};
-        }
-        let init = load!(SDL_Init, unsafe extern "C" fn(u32) -> i32);
-        let quit = load!(SDL_Quit, unsafe extern "C" fn());
-        let get_error = load!(SDL_GetError, unsafe extern "C" fn() -> *const c_char);
         let error = || unsafe { CStr::from_ptr(get_error()).to_string_lossy().into_owned() };
-        let create = load!(
+        let create = symbol!(
+            library,
             SDL_CreateWindow,
             unsafe extern "C" fn(*const c_char, i32, i32, i32, i32, u32) -> Handle
         );
-        let title = load!(
+        let title = symbol!(
+            library,
             SDL_SetWindowTitle,
             unsafe extern "C" fn(Handle, *const c_char)
         );
-        let destroy = load!(SDL_DestroyWindow, unsafe extern "C" fn(Handle));
-        let surface = load!(SDL_GetWindowSurface, unsafe extern "C" fn(Handle) -> Handle);
-        let rgb = load!(
+        let destroy = symbol!(library, SDL_DestroyWindow, unsafe extern "C" fn(Handle));
+        let surface = symbol!(
+            library,
+            SDL_GetWindowSurface,
+            unsafe extern "C" fn(Handle) -> Handle
+        );
+        let rgb = symbol!(
+            library,
             SDL_CreateRGBSurfaceFrom,
             unsafe extern "C" fn(Handle, i32, i32, i32, i32, u32, u32, u32, u32) -> Handle
         );
-        let free = load!(SDL_FreeSurface, unsafe extern "C" fn(Handle));
-        let blit = load!(
+        let free = symbol!(library, SDL_FreeSurface, unsafe extern "C" fn(Handle));
+        let blit = symbol!(
+            library,
             SDL_UpperBlit,
             unsafe extern "C" fn(Handle, Handle, Handle, Handle) -> i32
         );
-        let present = load!(SDL_UpdateWindowSurface, unsafe extern "C" fn(Handle) -> i32);
-        let poll = load!(SDL_PollEvent, unsafe extern "C" fn(*mut Event) -> i32);
+        let present = symbol!(
+            library,
+            SDL_UpdateWindowSurface,
+            unsafe extern "C" fn(Handle) -> i32
+        );
+        let poll = symbol!(
+            library,
+            SDL_PollEvent,
+            unsafe extern "C" fn(*mut Event) -> i32
+        );
         // SDL2's 56-byte event union. Only a keydown carries a keysym at offset 20.
         #[repr(C, align(8))]
         struct Event {
@@ -112,7 +102,7 @@
                                     "reset" => world = World::create()?,
                                     "pause" => paused = !paused,
                                     "" => {}
-                                    name => world.action(name)?,
+                                    name => world.interactive(name),
                                 }
                                 command.clear();
                             }

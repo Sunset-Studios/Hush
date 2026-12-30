@@ -1,0 +1,84 @@
+
+    use std::ffi::{CStr, CString, c_char, c_void};
+    type Handle = *mut c_void;
+    const CAPABILITIES: &str = /* capabilities */;
+
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: i32) -> Handle;
+        fn dlsym(handle: Handle, name: *const c_char) -> Handle;
+        fn dlclose(handle: Handle) -> i32;
+    }
+
+    struct Library(Handle, &'static str);
+    impl Library {
+        fn open(name: &'static str, candidates: &[&CStr]) -> Result<Self, String> {
+            for candidate in candidates {
+                let handle = unsafe { dlopen(candidate.as_ptr(), 2) };
+                if !handle.is_null() {
+                    return Ok(Self(handle, name));
+                }
+            }
+            Err(format!(
+                "cannot open {name}. Install its native runtime for this architecture"
+            ))
+        }
+    }
+    impl Drop for Library {
+        fn drop(&mut self) {
+            unsafe {
+                dlclose(self.0);
+            }
+        }
+    }
+
+    // Call sites declare fixed C signatures and retain the library until all
+    // owned resources have been closed. Symbol names are never model input.
+    macro_rules! symbol {
+        ($library:ident,$name:ident,$ty:ty) => {{
+            let ptr =
+                unsafe { dlsym($library.0, concat!(stringify!($name), "\0").as_ptr().cast()) };
+            if ptr.is_null() {
+                return Err(format!("{} missing {}", $library.1, stringify!($name)));
+            }
+            unsafe { std::mem::transmute::<Handle, $ty>(ptr) }
+        }};
+    }
+
+    impl World {
+        fn command(&mut self, line: &str) -> Result<(), String> {
+            let (name, path) = line
+                .trim()
+                .split_once(' ')
+                .map_or((line.trim(), None), |(n, p)| (n, Some(p.trim())));
+            match name {
+                /* commands */
+                _ => self.action(line),
+            }
+        }
+
+        fn interactive(&mut self, line: &str) {
+            if let Err(error) = self.command(line) {
+                eprintln!("{error}");
+            }
+        }
+    }
+
+    fn run_commands(commands: &[String]) -> Result<(), String> {
+        let mut w = World::create()?;
+        for command in commands {
+            if let Some(n) = command.strip_prefix("step ") {
+                for _ in 0..frames(n)? {
+                    w.step()?;
+                }
+            } else {
+                w.command(command)?;
+            }
+        }
+        println!(
+            "{{\"tick\":{},\"fields\":{:?},\"rows\":{:?}}}",
+            w.tick,
+            FIELDS,
+            World::ordered(&w.rows, w.grid.as_ref())
+        );
+        Ok(())
+    }

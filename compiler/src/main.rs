@@ -143,6 +143,7 @@ impl Compiler {
             && [
                 prose::CASES,
                 application::PROMPT,
+                application::BINDINGS,
                 application::CANVAS,
                 application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
@@ -564,12 +565,25 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.properties = semantic::extract_properties(&mut docs)?;
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
-        if docs.len() == 1
-            && let Some((name, brief)) = docs.first_key_value()
-            && matches!(name.as_str(), "Application.md" | "Canvas.md")
+        if docs.len() == 1 + usize::from(docs.contains_key("Features.md"))
+            && let Some((name, brief)) = docs
+                .iter()
+                .find(|(key, _)| matches!(key.as_str(), "Application.md" | "Canvas.md"))
             && !brief.trim_start().starts_with("# Program ")
         {
-            return self.application(root, name, brief);
+            let (brief, inline) = brief
+                .split_once("\n## Features\n")
+                .map_or((brief.as_str(), None), |(a, b)| (a, Some(b)));
+            ensure!(
+                inline.is_none() || !docs.contains_key("Features.md"),
+                "choose either Features.md or an inline Features section"
+            );
+            return self.application(
+                root,
+                name,
+                brief,
+                inline.or_else(|| docs.get("Features.md").map(String::as_str)),
+            );
         }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
             start::validate_examples(name, brief)?;
