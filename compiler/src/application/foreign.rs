@@ -37,6 +37,12 @@ pub(super) struct Lock {
     workflow: Workflow,
     convention: [i32; 2],
     #[serde(skip)]
+    pub(super) import: Option<crate::ir::Foreign>,
+    #[serde(skip)]
+    declarations: BTreeMap<String, crate::ir::Prototype>,
+    #[serde(skip)]
+    package_hash: String,
+    #[serde(skip)]
     sdk: PathBuf,
     #[serde(skip)]
     code: String,
@@ -78,10 +84,10 @@ impl Package {
     }
 }
 
-#[derive(Clone)]
-struct Example {
-    args: Vec<String>,
-    expected: Option<Value>,
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Example {
+    pub args: Vec<String>,
+    pub expected: Option<Value>,
 }
 impl Example {
     fn parse(line: &str) -> Result<Self> {
@@ -102,7 +108,7 @@ impl Example {
             },
         })
     }
-    fn run(&self, dir: &Path, name: &str, linked: bool) -> Result<()> {
+    pub fn run(&self, dir: &Path, name: &str, linked: bool) -> Result<()> {
         let path = dir.join("foreign-output");
         let mut command = Command::new(dir.join(if linked { "candidate" } else { "probe" }));
         if linked {
@@ -291,6 +297,9 @@ impl Compiler {
                             format!("#include \"{header}\"\n{}", api.generate(name, &candidate)?);
                         let has_callback = code.contains("static int event_");
                         let lock = Lock {
+                            declarations: api.declarations(&candidate),
+                            import: api.import(name, &candidate),
+                            package_hash: hash(package)?,
                             name: name.into(),
                             package: id.clone(),
                             fingerprint: fingerprint.clone(),
@@ -339,14 +348,31 @@ impl Compiler {
 }
 
 impl Plan {
-    pub fn check_foreign(&self, dir: &Path) -> Result<()> {
-        for lock in &self.foreign {
-            for example in &lock.examples {
-                example
-                    .run(dir, &lock.name, true)
-                    .with_context(|| format!("linked command {} failed", lock.name))?;
-            }
-        }
-        Ok(())
+    pub fn imports(&self) -> BTreeMap<String, crate::ir::Foreign> {
+        self.foreign
+            .iter()
+            .filter_map(|l| l.import.clone())
+            .map(|f| (format!("hc_external_{}", f.name), f))
+            .collect()
     }
+    pub fn foreign_nodes(&self) -> impl Iterator<Item = ForeignNode<'_>> {
+        self.foreign.iter().map(|l| ForeignNode {
+            name: &l.name,
+            package: &l.package,
+            pin: &l.package_hash,
+            declarations: &l.declarations,
+            definition: serde_json::json!(l),
+            import: l.import.as_ref(),
+            examples: &l.examples,
+        })
+    }
+}
+pub struct ForeignNode<'a> {
+    pub name: &'a str,
+    pub package: &'a str,
+    pub pin: &'a str,
+    pub declarations: &'a BTreeMap<String, crate::ir::Prototype>,
+    pub definition: Value,
+    pub import: Option<&'a crate::ir::Foreign>,
+    pub examples: &'a [Example],
 }

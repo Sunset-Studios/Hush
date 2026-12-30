@@ -164,6 +164,7 @@ impl Plan {
             }
         }
         Ok(canvas::Plan {
+            imports: Default::default(),
             width: self.width,
             height: self.height,
             count: self.count,

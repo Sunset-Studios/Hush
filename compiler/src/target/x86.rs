@@ -159,6 +159,23 @@ pub(super) fn emit_code(
                 };
                 emit!("mov rax,{}\ntest rax,rax\n{j} {l}", reg(a));
             }
+            ForeignCall(ref f) => {
+                for (i, width) in f.params.iter().enumerate() {
+                    emit!("movq xmm{i},{}", reg(i));
+                    if *width == Width::F32 {
+                        emit!("cvtsd2ss xmm{i},xmm{i}");
+                    }
+                }
+                // Internal calls and expression pushes can leave either alignment.
+                emit!(
+                    "mov r11,rsp\nand rsp,-16\nsub rsp,16\nmov [rsp],r11\ncall {prefix}{}\nmov rsp,[rsp]",
+                    f.symbol
+                );
+                if f.result == Width::F32 {
+                    emit!("cvtss2sd xmm0,xmm0");
+                }
+                emit!("movq {},xmm0", reg(0));
+            }
             Call(ref l) => emit!("call {l}"),
             Enter(n) => {
                 let n = n.next_multiple_of(16);

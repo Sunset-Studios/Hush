@@ -119,6 +119,7 @@ struct Layout {
 
 #[derive(Default)]
 struct Emitter {
+    imports: BTreeMap<String, Foreign>,
     tokens: Vec<String>,
     pos: usize,
     layouts: Vec<Layout>,
@@ -651,6 +652,29 @@ impl Emitter {
         Ok(())
     }
     fn call(&mut self, name: &str) -> Result<Ty> {
+        if let Some(f) = self.imports.get(name).cloned() {
+            for (i, width) in f.params.iter().enumerate() {
+                if i > 0 {
+                    self.need(",")?;
+                }
+                self.value(Real)?;
+                if *width == Width::F32 {
+                    // Strip the sign before comparing the ordered magnitudes.
+                    self.emit(Binary(IntOp::Shl, 9, 0, Imm(1)));
+                    self.emit(Copy(10, Imm(f64::from(f32::MAX).to_bits() << 1)));
+                    self.emit(Compare(9, Reg(10)));
+                    self.emit(Branch(Cond::Above, "Lnonfinite".into()));
+                }
+                self.push();
+            }
+            self.need(")")?;
+            for i in (0..f.params.len()).rev() {
+                self.pop(i);
+            }
+            self.emit(ForeignCall(f));
+            self.check_finite(0);
+            return Ok(Real);
+        }
         if matches!(name, "vec3" | "normalize" | "dot") {
             return self.vector_call(name);
         }
@@ -1139,11 +1163,15 @@ impl Source {
         Ok(())
     }
     pub fn compile(&self) -> Result<(Code, String)> {
+        self.compile_with(BTreeMap::new())
+    }
+    pub fn compile_with(&self, imports: BTreeMap<String, Foreign>) -> Result<(Code, String)> {
         ensure!(
             self.data.len() <= 16384 && self.data.iter().all(|v| v.is_finite()),
             "invalid data buffer"
         );
         let mut e = Emitter {
+            imports,
             data_len: self.data.len(),
             shared: self.shared.clone(),
             ..Emitter::default()
@@ -1305,6 +1333,46 @@ mod tests {
             workers: 1,
             shared: None,
         }
+    }
+
+    #[test]
+    fn foreign_calls_are_typed_and_survive_optimization() -> Result<()> {
+        use crate::target::Target;
+        let imports = BTreeMap::from([(
+            "hc_external_mix".into(),
+            Foreign {
+                name: "mix".into(),
+                symbol: "blend".into(),
+                params: vec![Width::F64, Width::F32],
+                result: Width::F32,
+            },
+        )]);
+        let compile = |expr: &str| {
+            source(&format!("double run() {{return {expr};}}")).compile_with(imports.clone())
+        };
+        for bad in [
+            "blend(1,2)",
+            "hc_external_mix(1)",
+            "hc_external_mix(1,2,3)",
+            "hc_external_mix(NULL,2)",
+        ] {
+            assert!(compile(bad).is_err());
+        }
+        let (ir, _) = compile("2 * hc_external_mix(1.5,hc_external_mix(2,3))")?;
+        let optimized = crate::optimize::optimize(&ir);
+        for code in [&ir, &optimized] {
+            assert_eq!(
+                code.iter()
+                    .filter(|op| matches!(op, ForeignCall(_)))
+                    .count(),
+                2
+            );
+            let arm = Target::Arm64.lower(code)?;
+            assert!(arm.contains("fcvt s1, d1") && arm.contains("fcvt d0, s0"));
+            let x86 = Target::X86_64.lower(code)?;
+            assert!(x86.contains("cvtsd2ss xmm1") && x86.contains("cvtss2sd xmm0"));
+        }
+        Ok(())
     }
 
     const LIST: &str = r#"

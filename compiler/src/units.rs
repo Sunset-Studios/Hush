@@ -104,6 +104,9 @@ impl Compiler {
         let mut objects = vec![];
         let mut assembly = String::new();
         let mut ir = String::new();
+        for (id, prototype) in &graph.declarations {
+            ir += &format!("Declare {id} {prototype:?}\n");
+        }
         let cache = env::var_os("HOME")
             .map(|home| directory(&PathBuf::from(home).join(".hushc-objects")))
             .transpose()?;

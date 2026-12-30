@@ -31,6 +31,12 @@ struct Node {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Graph {
     #[serde(default)]
+    foreign: BTreeMap<String, Vec<crate::application::ForeignExample>>,
+    #[serde(default)]
+    pub declarations: BTreeMap<String, crate::ir::Prototype>,
+    #[serde(default)]
+    imports: BTreeMap<String, crate::ir::Foreign>,
+    #[serde(default)]
     properties: properties::Properties,
     #[serde(default)]
     outputs: BTreeMap<String, String>,
@@ -227,6 +233,13 @@ impl Graph {
                 if ids.contains(&ty) && (body || function) {
                     deps.push(ty);
                 }
+                if body
+                    && tokens.get(i + 1).is_some_and(|s| s == "(")
+                    && let Some(name) = t.strip_prefix("hc_external_")
+                    && self.imports.contains_key(name)
+                {
+                    deps.push(format!("foreign/{name}"));
+                }
                 let call = format!("fn/{t}");
                 if body && tokens.get(i + 1).is_some_and(|s| s == "(") && ids.contains(&call) {
                     deps.push(call);
@@ -311,6 +324,40 @@ impl Graph {
             }
         }
         if let Some(source) = &p.pointer {
+            if let Some(app) = &c.application {
+                for f in app.foreign_nodes() {
+                    let package = format!("package/{}", f.package);
+                    if !g.nodes.contains_key(&package) {
+                        g.insert(&package, "package", "Foreign.md", f.pin, vec![])?;
+                    }
+                    let mut deps = vec![];
+                    for (symbol, prototype) in f.declarations {
+                        let id = format!("extern/{}/{symbol}", f.package);
+                        if !g.nodes.contains_key(&id) {
+                            g.insert(
+                                &id,
+                                "extern",
+                                "Foreign.md",
+                                prototype,
+                                vec![package.clone()],
+                            )?;
+                            g.declarations.insert(id.clone(), prototype.clone());
+                        }
+                        deps.push(id);
+                    }
+                    g.insert(
+                        &format!("foreign/{}", f.name),
+                        "foreign",
+                        "Foreign.md",
+                        (f.definition, f.import),
+                        deps,
+                    )?;
+                    if let Some(import) = f.import {
+                        g.imports.insert(f.name.into(), import.clone());
+                    }
+                    g.merge_foreign(f.name, f.examples)?;
+                }
+            }
             g.typed(source)?;
 
             for (input, out) in &source.tests {
@@ -339,6 +386,13 @@ impl Graph {
                 );
             }
             g.reconcile(&old, &c.evolution)?;
+            for (name, cases) in old.foreign {
+                ensure!(
+                    g.foreign.contains_key(&name),
+                    "removed verified foreign operation {name}"
+                );
+                g.merge_foreign(&name, &cases)?;
+            }
             g.outputs = old.outputs;
             g.carry_properties(old.properties)?;
             for (key, out) in old.tasks {
@@ -400,6 +454,39 @@ impl Graph {
         }
         extra += &g.property_cases(c)?;
         Ok((g, extra))
+    }
+
+    fn merge_foreign(
+        &mut self,
+        name: &str,
+        cases: &[crate::application::ForeignExample],
+    ) -> Result<()> {
+        let suite = self.foreign.entry(name.into()).or_default();
+        for case in cases {
+            if let Some(prev) = suite.iter().find(|e| e.args == case.args) {
+                ensure!(
+                    prev.expected == case.expected,
+                    "conflicting example for foreign/{name}"
+                );
+            } else {
+                suite.push(case.clone());
+            }
+        }
+        Ok(())
+    }
+    pub fn check_foreign(&self, dir: &Path, filter: Option<&String>) -> Result<usize> {
+        let mut count = 0;
+        for (name, cases) in &self.foreign {
+            if filter.is_some_and(|id| id != name && id != &format!("foreign/{name}")) {
+                continue;
+            }
+            for case in cases {
+                case.run(dir, name, true)
+                    .with_context(|| format!("linked command {name} failed"))?;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     fn rows(&mut self, rows: &str) -> Result<()> {
@@ -518,13 +605,16 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
             cases.push('\n');
         }
     }
-    ensure!(!cases.is_empty(), "no matching verification tasks");
+
     let stage = tempfile::tempdir_in(root.join("build"))?;
     let candidate = stage.path().join("candidate");
     fs::write(&candidate, executable)?;
     fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
-    native::check(stage.path(), &cases)?;
-    let mut count = cases.lines().count();
+    if !cases.is_empty() {
+        native::check(stage.path(), &cases)?;
+    }
+    let mut count = cases.lines().count() + g.check_foreign(stage.path(), filter)?;
+    ensure!(count > 0, "no matching verification tasks");
     if filter.is_none_or(|id| g.resolve(id) == "run") {
         g.check_outputs(stage.path(), false)?;
         count += g.outputs.len();

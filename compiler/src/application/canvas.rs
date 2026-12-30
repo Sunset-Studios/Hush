@@ -1,4 +1,4 @@
-//! Lower validated callbacks to one typed numeric dispatch function. The Rust
+//! Lower validated callbacks to typed numeric functions. The Rust
 //! runtime receives only descriptors, never expressions or executable text.
 use super::*;
 use std::collections::BTreeMap;
@@ -36,6 +36,8 @@ pub(super) struct Circle {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    #[serde(skip)]
+    pub(super) imports: std::collections::BTreeSet<String>,
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) count: usize,
@@ -68,6 +70,7 @@ fn identifier(s: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct Kernels {
+    imports: std::collections::BTreeSet<String>,
     fields: Vec<String>,
     code: Vec<String>,
 }
@@ -101,7 +104,12 @@ impl Kernels {
             return Ok(format!("Op::Literal({n:?})"));
         }
         let mut terms = vec![];
-        for token in pointers::lex(text)? {
+        let mut tokens = pointers::lex(text)?.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            if self.imports.contains(&token) && tokens.peek().is_some_and(|t| t == "(") {
+                terms.push(format!("hc_external_{token}"));
+                continue;
+            }
             let slot = CONTEXT.iter().position(|s| *s == token).or_else(|| {
                 self.fields
                     .iter()
@@ -187,6 +195,7 @@ impl Plan {
             );
         }
         let mut k = Kernels {
+            imports: self.imports.clone(),
             fields: self.init.keys().cloned().collect(),
             code: vec![],
         };
@@ -254,13 +263,24 @@ impl Plan {
 
     pub(super) fn source(&self) -> Result<pointers::Source> {
         let (kernels, _) = self.lower()?;
+        let mut definitions = Documents::new();
         let mut run = String::from("double run() {");
         for (n, code) in kernels.code.iter().enumerate() {
+            let call;
+            let code = if kernels.imports.is_empty() {
+                code
+            } else {
+                let name = format!("callback_{n}");
+                definitions.insert(name.clone(), format!("double {name}() {{return {code};}}"));
+                call = format!("{name}()");
+                &call
+            };
             run += &format!("if(input[0]=={}){{return {code};}}\n", n + 1);
         }
         run += "return 0.0;}";
+        definitions.insert("run".into(), run);
         Ok(pointers::Source {
-            definitions: Documents::from([("run".into(), run)]),
+            definitions,
             workers: 1,
             shared: None,
             data: vec![],
@@ -269,8 +289,14 @@ impl Plan {
     }
 
     pub fn runtime(&self) -> Result<String> {
-        let (_, data) = self.lower()?;
+        let (k, data) = self.lower()?;
+        let counters = if k.imports.is_empty() {
+            2
+        } else {
+            k.code.len() + 2
+        };
         Ok(template(include_str!("canvas.rs.in"))
+            .replace("/* counters */", &counters.to_string())
             .replace("/* grid */", include_str!("spatial.rs.in"))
             .replace("/* descriptors */", &data)
             .replace(
@@ -289,6 +315,7 @@ mod tests {
     #[test]
     fn checked_callbacks_have_no_memory_or_source_access() {
         let mut kernels = Kernels {
+            imports: Default::default(),
             fields: vec!["level".into()],
             code: vec![],
         };

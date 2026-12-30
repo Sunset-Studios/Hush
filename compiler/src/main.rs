@@ -689,7 +689,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let mut units = vec![];
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
-            let (ir, runtime) = source.compile()?;
+            let (ir, runtime) = if let Some(app) = &self.application {
+                source.compile_with(app.imports())?
+            } else {
+                source.compile()?
+            };
             units = self.typed_units(dir, &ir, &mut graph)?;
             for (input, expected) in &source.tests {
                 cases += &format!(
@@ -743,9 +747,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 &libraries,
             )?;
             native::check(dir, &cases)?;
-            if let Some(app) = &self.application {
-                app.check_foreign(dir)?;
-            }
+            graph.check_foreign(dir, None)?;
             graph.check_outputs(dir, true)?;
         } else {
             fs::write(

@@ -652,6 +652,95 @@ function qoiPixels(data, width, height) {
   return rgb;
 }
 
+async function foreignIr() {
+  const folder = mkdtempSync(path.join(tmpdir(), "curve-"));
+  const local = (name) => path.join(folder, name);
+  const read = (name) => readFileSync(local(".hush/" + name), "utf8");
+  process.env.HUSHC_SOURCES = path.resolve("tools/tests/hushc_live_sources.json");
+  try {
+    writeFileSync(
+      local("Canvas.md"),
+      "Make a 320 by 180 black canvas with four cyan rectangles. Each item has progress initially 0.25*i and level initially 0. Every tick update only level to 16 * curve(progress). Use the supplied curve function by name. Draw each at x=40*i, y=20, width 20, height level. No actions."
+    );
+    let prior;
+    for (const [kind, symbol, expected] of [
+      ["quadratic", "QuadraticEaseIn", [0, 1, 4, 9]],
+      ["cubic", "CubicEaseIn", [0, 0.25, 2, 6.75]],
+    ]) {
+      revision = "curve-" + kind;
+      writeFileSync(
+        local("Foreign.md"),
+        `## curve
+Use AHEasing to compute the ${kind} ease-in curve of one progress value. Only ease in.
+- ["0"] => 0
+${prior ? "" : '- ["1"] => 1'}
+`
+      );
+      const start = turns.length;
+      await command("/hushc build", folder);
+      const graph = JSON.parse(read("graph.json"));
+      const lock = JSON.parse(read("hushc.lock"));
+      const calls = turns.slice(start);
+      const proposal = calls.filter((t) => t.input.startsWith("Use AHEasing")).at(-1);
+      assert.ok(proposal && !proposal.input.includes('["0"]'));
+      assert.deepEqual(
+        JSON.parse(
+          proposal.answer.slice(proposal.answer.indexOf("{"), proposal.answer.lastIndexOf("}") + 1)
+        ),
+        lock.foreign[0].workflow
+      );
+      assert.deepEqual(lock.foreign[0].workflow.calls, [symbol]);
+      assert.equal(graph.imports.curve.symbol, symbol);
+      const declaration = "extern/aheasing/" + symbol;
+      assert.deepEqual(graph.nodes["foreign/curve"].dependencies, [declaration]);
+      assert.deepEqual(graph.nodes[declaration].dependencies, ["package/aheasing"]);
+      assert.equal(graph.declarations[declaration].result, "double");
+      const caller = Object.keys(graph.nodes).find((id) =>
+        graph.nodes[id].dependencies.includes("foreign/curve")
+      );
+      assert.ok(caller && graph.nodes["fn/run"].dependencies.includes(caller));
+      assert.ok(read("run.ir").includes("ForeignCall") && read("run.ir").includes(symbol));
+      assert.match(read("run.s"), new RegExp("(bl|call)\\s+_?" + symbol + "\\b"));
+      const exe = local("build/program");
+      const arch = execFileSync("file", [exe], { encoding: "utf8" });
+      assert.match(arch, /Mach-O 64-bit executable arm64/);
+      const state = JSON.parse(execFileSync(exe, ["--state", "1"], { encoding: "utf8" }));
+      const levels = state.rows.map((row) => row[state.fields.indexOf("level")]);
+      assert.deepEqual(levels, expected);
+      assert.equal(graph.foreign.curve.length, 2);
+      await command("/hushc verify curve", folder);
+      if (prior) {
+        assert.ok(calls.every((t) => t.input.startsWith("Use AHEasing")));
+        assert.equal(lock.fingerprint, prior.lock.fingerprint);
+        assert.notEqual(graph.units[caller], prior.graph.units[caller]);
+        assert.ok(graph.reused.some((id) => id.startsWith("fn/callback_")));
+        for (const id of ["foreign/curve", caller, "fn/run"])
+          assert.ok(graph.affected.includes(id));
+        assert.ok(!graph.affected.includes("package/aheasing"));
+      } else
+        assert.ok(calls.some((t) => t.input.includes("320 by 180") && t.answer.includes("curve(")));
+      prior = { graph, lock };
+      evidence(revision, { graph, lock, state, arch, ir: read("run.ir"), assembly: read("run.s") });
+      console.log(
+        "VERIFIED",
+        revision,
+        symbol,
+        levels,
+        arch.trim(),
+        "affected",
+        graph.affected,
+        "reused",
+        graph.reused
+      );
+    }
+    const start = turns.length;
+    await command("/hushc build", folder);
+    assert.equal(turns.length, start);
+  } finally {
+    delete process.env.HUSHC_SOURCES;
+  }
+}
+
 async function discoverForeign() {
   revision = "foreign";
   const folder = mkdtempSync(path.join(tmpdir(), "foreign-"));
@@ -684,6 +773,19 @@ Use inih to parse a zero-terminated INI string already in memory. Return all row
     const calls = turns.slice(start);
     const lock = JSON.parse(readFileSync(local(".hush/hushc.lock"), "utf8"));
     assert.equal(lock.foreign.length, 2);
+    const graph = JSON.parse(readFileSync(local(".hush/graph.json"), "utf8"));
+    const ir = readFileSync(local(".hush/run.ir"), "utf8");
+    for (const symbol of ["te_compile", "te_eval", "te_free"]) {
+      const id = "extern/tinyexpr/" + symbol;
+      assert.ok(graph.nodes["foreign/calculate"].dependencies.includes(id));
+      assert.ok(ir.includes("Declare " + id + " "));
+    }
+    assert.ok(
+      graph.nodes["foreign/settings"].dependencies.some((s) =>
+        s.startsWith("extern/inih/ini_parse_string")
+      )
+    );
+    await command("/hushc verify settings", folder);
     for (const entry of lock.foreign) {
       const last = calls
         .filter((t) => t.input.toLowerCase().startsWith("use " + entry.package + " "))
@@ -1070,6 +1172,7 @@ async function meters() {
   console.log("VERIFIED meters, exact RGB, boost and cap", arch.trim(), stats.trim());
 }
 if (scene === "fireflies") {
+  await foreignIr();
   await discoverForeign();
   await discoverCodec();
   await meters();

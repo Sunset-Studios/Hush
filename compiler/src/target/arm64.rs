@@ -169,6 +169,19 @@ pub(super) fn emit_code(code: &[Inst], macho: bool, unit: Option<&str>) -> Resul
             Branch(c, ref l) => emit!("b.{} {l}", cc(c)),
             IfZero(a, ref l) => emit!("cbz {}, {l}", reg(a)),
             IfNonzero(a, ref l) => emit!("cbnz {}, {l}", reg(a)),
+            ForeignCall(ref f) => {
+                for (i, width) in f.params.iter().enumerate() {
+                    emit!("fmov d{i}, x{i}");
+                    if *width == Width::F32 {
+                        emit!("fcvt s{i}, d{i}");
+                    }
+                }
+                emit!("bl {prefix}{}", f.symbol);
+                if f.result == Width::F32 {
+                    emit!("fcvt d0, s0");
+                }
+                emit!("fmov x0, d0");
+            }
             Call(ref l) => emit!("bl {l}"),
             Enter(n) => {
                 let n = n.next_multiple_of(16);

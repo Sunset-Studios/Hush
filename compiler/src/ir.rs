@@ -2,6 +2,30 @@
 //! Each function has integer and f64 temporaries. Slots 0..7 carry argument
 //! words, 0..2 carry results. Runtime state lives across internal calls.
 //! Frames, spills, argument placement and native symbols belong to the target.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Width {
+    F32,
+    F64,
+}
+
+/// Module declaration shared by command adapters and native expressions.
+/// Parameter names are retained because they inform buffer/length pairing.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Prototype {
+    pub result: String,
+    pub args: Vec<(String, String)>,
+}
+
+/// Public C prototype resolved from the pinned header. Arguments and the
+/// result travel as f64 bits in the IR, with conversion at the ABI boundary.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Foreign {
+    pub name: String,
+    pub symbol: String,
+    pub params: Vec<Width>,
+    pub result: Width,
+}
+
 pub type Slot = usize;
 pub const INPUT: Slot = 16;
 pub const LENGTH: Slot = 17;
@@ -91,6 +115,7 @@ pub enum Inst {
     IfZero(Slot, String),
     IfNonzero(Slot, String),
     Call(String),
+    ForeignCall(Foreign),
     CallHelper { name: String, nested: bool },
     Resize(Slot, usize),
     Enter(usize),

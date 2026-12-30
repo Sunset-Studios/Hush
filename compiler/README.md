@@ -44,6 +44,9 @@ including them in the app.
 For other [C library operations](REFERENCE.md#discover-c-library-operations),
 add `Foreign.md` with a command description and examples. hushc can chain
 calls, release owned handles and collect rows from synchronous callbacks.
+In `Canvas.md`, you can also [use a discovered function](REFERENCE.md#use-a-function-in-a-canvas)
+in an expression like `16 * curve(progress)`. Run `hushc verify my-app curve`
+to recheck its examples independently.
 
 ## How changes work
 

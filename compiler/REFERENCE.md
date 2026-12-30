@@ -586,8 +586,10 @@ my-app/build/program --call settings $'[display]\nwidth=1600'
 
 The commands print `17` and `[["display","width","1600"]]`. Inspect
 `.hush/foreign.c` for generated C and `.hush/hushc.lock` for proposals and
-verified status conventions. Rebuilding rechecks cached proposals. Changed
-examples run again even if the request itself stayed the same.
+verified status conventions. Rebuilding rechecks cached proposals. After a successful build,
+hushc retains each operation's examples across edits. Removing a verified
+operation or changing the answer for an existing input fails the build.
+Use `hushc verify my-app settings` to replay one command against the saved binary.
 
 **Trust boundary.** Set `HUSHC_SOURCES` to an absolute path you control.
 The [sample inventory](../tools/tests/hushc_live_sources.json) contains
@@ -605,5 +607,49 @@ and one synchronous integer callback with a context pointer and string or
 numeric columns. Callback output is buffered up to 64 KiB. It assumes optional
 pointer/count pairs may be empty and callback data is borrowed for the duration
 of the call. Variadic calls, asynchronous callbacks, general struct passing and
-arbitrary pointer ownership are outside this interface. Commands are exposed
-through `--call`, separate from the simulation's per-frame update.
+arbitrary pointer ownership are outside this interface. All commands remain available
+through `--call`.
+
+### Use a function in a canvas
+
+With the same inventory, start a separate folder called `bars`. Put this in
+`bars/Foreign.md` to give a library function a local name.
+
+```md
+## curve
+Use AHEasing to compute the quadratic ease-in curve of one progress value. Only ease in.
+
+- ["0"] => 0
+- ["1"] => 1
+```
+
+In `bars/Canvas.md`, describe where the result goes.
+
+> Make a 320 by 180 black canvas with four cyan rectangles. Each item has
+> progress initially 0.25*i and level initially 0. Every tick update only
+> level to 16 * curve(progress). Use the supplied curve function by name.
+> Draw each at x=40*i, y=20, width 20, height level. No actions.
+
+```sh
+hushc build bars --model NAME
+bars/build/program --state 1
+hushc verify bars curve
+hushc inspect bars --graph
+hushc inspect bars --ir
+```
+
+The expected levels are 0, 1, 4 and 9. Change “quadratic” to “cubic” and rebuild.
+The levels should become 0, 0.25, 2 and 6.75. The graph links each callback to
+`foreign/curve` when it uses that name. That operation depends on a public
+declaration such as `extern/aheasing/CubicEaseIn` and its pinned package.
+Changing the selected symbol changes the calling function's cache key.
+The other callbacks can reuse their compiled code.
+
+The IR lists public declarations for commands, including cleanup functions.
+For direct calls, look for `ForeignCall` in the IR and the library symbol in
+`hushc inspect bars --assembly`. Direct calls currently require a single
+function with up to eight named floating-point arguments, a floating-point
+result and no cleanup. Both `float` and `double` are supported on ARM64 and
+x86-64. Choose functions appropriate for repeated calls on every item.
+Operations that need text, handles, callbacks or multiple steps use the
+generated command adapter.

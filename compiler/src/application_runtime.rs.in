@@ -9,7 +9,7 @@ mod application {
     const N: usize = /* population */;
     const DT: f64 = 1.0 / 60.0;
 
-    /// The application frontend emits one arithmetic-only function. It cannot
+    /// Generated callbacks share one counter per function plus the runtime slot. They cannot
     /// allocate records or access the output stream. Keep its counters on stack.
     fn evaluate<const M: usize>(args: [f64; M]) -> Result<f64, String> {
         unsafe extern "C" {
@@ -23,7 +23,7 @@ mod application {
                 output: *mut Output,
             ) -> Outcome;
         }
-        let mut stats = [0usize; 2];
+        let mut stats = [0usize; /* counters */];
         let mut output = Output {
             data: std::ptr::null_mut(),
             length: 0,

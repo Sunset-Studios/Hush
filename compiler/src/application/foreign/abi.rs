@@ -2,11 +2,7 @@
 //! resolves conditional declarations, attributes, calling conventions and typedefs.
 use super::*;
 
-#[derive(Debug)]
-struct Function {
-    result: String,
-    args: Vec<(String, String)>,
-}
+use crate::ir::Prototype as Function;
 #[derive(Default)]
 pub(super) struct Api {
     functions: BTreeMap<String, Function>,
@@ -51,8 +47,15 @@ impl Api {
     }
     fn parse(text: &str) -> Result<Self> {
         let mut api = Self::default();
+        let mut aliases = BTreeMap::<String, String>::new();
         for decl in text.split(';') {
             let decl = decl.trim().trim_start_matches("extern ");
+            if let Some((ty, name)) = decl.strip_prefix("typedef ").and_then(split_name) {
+                if matches!(ty.as_str(), "double" | "float") {
+                    aliases.insert(name, ty);
+                }
+                continue;
+            }
             let Some((prefix, params)) = decl.strip_suffix(')').and_then(|d| d.split_once('('))
             else {
                 continue;
@@ -95,10 +98,58 @@ impl Api {
                 };
                 args
             };
-            table.insert(name, Function { result, args });
+            let resolve = |ty: String| aliases.get(&ty).cloned().unwrap_or(ty);
+            let args = args
+                .into_iter()
+                .map(|(ty, arg)| (resolve(ty), arg))
+                .collect();
+            table.insert(
+                name,
+                Function {
+                    result: resolve(result),
+                    args,
+                },
+            );
         }
         ensure!(!api.functions.is_empty(), "no supported public prototypes");
         Ok(api)
+    }
+    // Record only actual public functions, excluding callback type names.
+    pub(super) fn declarations(&self, plan: &Workflow) -> BTreeMap<String, Function> {
+        plan.calls
+            .iter()
+            .chain(&plan.cleanup)
+            .filter_map(|symbol| {
+                self.functions
+                    .get(symbol)
+                    .map(|f| (symbol.clone(), f.clone()))
+            })
+            .collect()
+    }
+    pub(super) fn import(&self, name: &str, plan: &Workflow) -> Option<crate::ir::Foreign> {
+        use crate::ir::{Foreign, Width};
+        let [symbol] = plan.calls.as_slice() else {
+            return None;
+        };
+        let f = self.functions.get(symbol)?;
+        if !plan.cleanup.is_empty() || f.args.len() > 8 {
+            return None;
+        }
+        let width = |ty: &str| match ty {
+            "float" => Some(Width::F32),
+            "double" => Some(Width::F64),
+            _ => None,
+        };
+        Some(Foreign {
+            name: name.into(),
+            symbol: symbol.clone(),
+            params: f
+                .args
+                .iter()
+                .map(|(ty, _)| width(ty))
+                .collect::<Option<_>>()?,
+            result: width(&f.result)?,
+        })
     }
     fn lookup(&self, symbol: &str) -> Result<&Function> {
         self.functions
@@ -348,6 +399,26 @@ mod tests {
         ] {
             assert!(api.generate("test", &bad).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn scalar_imports_require_a_complete_floating_point_prototype() -> Result<()> {
+        use crate::ir::Width::*;
+        let api = Api::parse(
+            "typedef float Weight; Weight blend(double a, Weight b); int count(int x); double text(const char *s); double many(double a,double b,double c,double d,double e,double f,double g,double h,double i);",
+        )?;
+        let import = |calls: &[&str]| api.import("test", &workflow(calls, &[]));
+        let blend = import(&["blend"]).unwrap();
+        assert_eq!(blend.params, [F64, F32]);
+        assert_eq!(blend.result, F32);
+        for symbol in ["count", "text", "unknown", "many", "blend()"] {
+            assert!(import(&[symbol]).is_none());
+        }
+        assert!(import(&["blend", "blend"]).is_none());
+        assert!(
+            api.import("test", &workflow(&["blend"], &["drop"]))
+                .is_none()
+        );
         Ok(())
     }
     #[test]

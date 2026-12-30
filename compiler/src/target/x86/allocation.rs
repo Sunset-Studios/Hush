@@ -44,7 +44,7 @@ impl Allocation {
         let mut private = matches!(code.first(), Some(Run(_)));
         for (i, op) in code.iter().enumerate() {
             // Do not put live state in a caller-saved register across an ABI call.
-            if matches!(op, CallHelper { .. } | Resize(..)) {
+            if matches!(op, CallHelper { .. } | ForeignCall(_) | Resize(..)) {
                 private = false;
             }
             let (read, write) = effects(op);

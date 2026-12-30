@@ -13,6 +13,7 @@ mod bindings;
 mod canvas;
 mod discovery;
 mod foreign;
+pub use foreign::Example as ForeignExample;
 pub const FOREIGN: &str = include_str!("../prompts/foreign.md");
 pub const DISCOVER: &str = include_str!("../prompts/discover_binding.md");
 mod packages;
@@ -82,19 +83,55 @@ impl Compiler {
         ensure!(!brief.is_empty(), "describe the application in {name}");
         let canvas = name == "Canvas.md";
         let prompt = if canvas { CANVAS } else { PROMPT };
+        let saved = if self.fresh {
+            None
+        } else {
+            read_json::<Value>(&self.lock_path(root))?
+                .filter(|v| v.get("plan").is_some())
+                .map(serde_json::from_value::<Plan>)
+                .transpose()?
+        };
+        let locks = if let Some(text) = foreign {
+            self.foreign(text, saved.as_ref().map_or(&[], |s| s.foreign.as_slice()))?
+        } else {
+            vec![]
+        };
+        let mut imports = std::collections::BTreeSet::new();
+        let mut signatures = vec![];
+        if canvas {
+            for f in locks.iter().filter_map(|l| l.import.as_ref()) {
+                ensure!(
+                    !matches!(
+                        f.name.as_str(),
+                        "min" | "max" | "sqrt" | "i" | "tick" | "value" | "dt"
+                    ),
+                    "reserved callback name {}",
+                    f.name
+                );
+                imports.insert(f.name.clone());
+                let args = (0..f.params.len())
+                    .map(|i| format!("x{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                signatures.push(format!("{}({args})", f.name));
+            }
+        }
+        let extended;
+        let brief = if signatures.is_empty() {
+            brief
+        } else {
+            extended = format!(
+                "Additional numeric functions available in arithmetic expressions: {}. Use these names exactly when requested.\n\n{brief}",
+                signatures.join(", ")
+            );
+            &extended
+        };
         let fingerprint = if canvas {
             hash((prompt, brief))?
         } else {
             hash((prompt, EXCHANGE, brief))?
         };
-        let cached = if self.fresh {
-            None
-        } else {
-            read_json::<Value>(&self.lock_path(root))?
-                .filter(|v| v.get("fingerprint").and_then(Value::as_str) == Some(&fingerprint))
-                .map(serde_json::from_value::<Plan>)
-                .transpose()?
-        };
+        let cached = saved.filter(|s| s.fingerprint == fingerprint);
         let mut snapshot = if let Some(saved) = cached {
             self.event("Reusing application");
             saved
@@ -163,11 +200,8 @@ impl Compiler {
         } else {
             None
         };
-        snapshot.foreign = if let Some(text) = foreign {
-            self.foreign(text, &snapshot.foreign)?
-        } else {
-            vec![]
-        };
+        snapshot.foreign = locks;
+        snapshot.plan.imports = imports;
         let source = snapshot.plan.source()?;
         source.validate(&source.definitions)?;
         let bytes = serde_json::to_vec_pretty(&snapshot)?;

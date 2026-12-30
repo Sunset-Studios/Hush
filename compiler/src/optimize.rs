@@ -59,6 +59,7 @@ pub fn effects(inst: &Inst) -> (Mask, Mask) {
         Store(a, b, o) => (bit(a) | bit(b) | offset(o), 0),
         StoreByte(a, b, i) => (bit(a) | bit(b) | bit(i), 0),
         Resize(n, _) => (bit(n) | bit(5), bit(6) | bit(7)),
+        ForeignCall(ref f) => ((1 << f.params.len()) - 1, ((1 << INPUT) - 1) | FLAGS),
         CallHelper { .. } => (bit(0) | bit(1) | bit(4), bit(0) | bit(1) | bit(4)),
         Enter(_) | Leave => (bit(FRAME), bit(FRAME)),
         Return => (bit(0) | bit(1) | bit(4), 0),
