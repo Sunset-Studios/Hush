@@ -989,3 +989,39 @@ test(
     assert.equal(answers.length, 0);
   }
 );
+
+test(
+  "exact output checks survive source removal and reject a change with the same return value",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    const write = (name, body) => writeFile(path.join(project, name), body);
+    await rm(path.join(project, "Math.md"));
+    const graph = () => readFile(path.join(project, ".hush/graph.json"), "utf8");
+    const spec = (value) =>
+      write("Project.md", `# Binary sample\n## Entry\nWrite the byte ${value}. [] gives [1].`);
+    await spec(42);
+    await write(
+      "Properties.md",
+      "# Properties\n## run\n- Preserve the exact output bytes for [].\n"
+    );
+    input.messages[0].content = "/hushc build";
+    const answers = [42, 43];
+    gateway.request = async () => {
+      assert.ok(answers.length);
+      return {
+        choices: [{ message: { content: `int run(){byte(${answers.shift()});return 1;}` } }],
+      };
+    };
+    await run();
+    const before = await graph();
+    assert.match(JSON.parse(before).outputs["[]"], /^[a-f0-9]{64}$/);
+    await rm(path.join(project, "Properties.md"));
+    await spec(43);
+    await assert.rejects(run, /output bytes changed for \[\]/);
+    assert.equal(answers.length, 0);
+    assert.equal(await graph(), before);
+    input.messages[0].content = "/hushc verify run";
+    assert.match((await run()).choices[0].message.content, /Verified 2 cases/);
+  }
+);

@@ -205,7 +205,7 @@ jobs:
       fail-fast: false
       matrix:
         project: ${{ fromJSON(contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
-    runs-on: macos-26
+    runs-on: ${{ matrix.project == 'switchback' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 75
     env:
       HUSHC_EVOLUTION: ${{ matrix.project }}

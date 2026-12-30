@@ -177,6 +177,23 @@ With a model, hushc can translate other wording into these checks. Inspect
 are rejected before linking. A counterexample blocks publication. These are
 sampled tests, not proofs. Verified properties persist even if the file is removed.
 
+### Keep exported files identical
+
+For deterministic output, add this to a properties file before changing a
+known-good program. The example protects Tidepool's one-sample preview.
+
+```md
+# Properties
+## run
+- Preserve the exact output bytes for [1].
+```
+
+The first successful native build records a BLAKE3 digest for that input.
+Later builds and `verify run` regenerate the file in temporary storage and
+compare every byte through its digest. A mismatch blocks publication even
+when the return value still matches. Use up to eight inputs. Each export
+has a 60-second timeout and runs separately from numeric checks.
+
 ### Rename, split or merge
 
 For a public rename, change the operation in the specification and add a

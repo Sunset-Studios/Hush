@@ -20,7 +20,8 @@ recursive data structures and parallel computation.
 
 Keep related specifications in one folder. hushc compiles functions separately
 and rechecks examples and [executable properties](compiler/README.md#protect-behavior-across-edits)
-on every native build. Use `hushc inspect FOLDER --graph`
+on every native build. You can also protect exact file output for specific
+inputs. Use `hushc inspect FOLDER --graph`
 to see what changed or `hushc verify FOLDER` to retest the last verified binary.
 
 Start with [Tidepool](compiler/examples/tidepool/Project.md), a CPU path
