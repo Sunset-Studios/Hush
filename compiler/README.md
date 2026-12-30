@@ -20,6 +20,11 @@ hushc supports integer and floating-point math, arrays, records, pointers,
 recursion, parallel workers and binary file output. [Tidepool](REFERENCE.md#render-tidepool)
 uses these features to trace rays through a 3D scene and save the rendered image.
 
+For an interactive example, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
+Its [Application.md](examples/fireflies/Application.md) describes a 2D particle
+simulation in plain English. You can edit the rules, rebuild and reload the
+new executable while keeping the particles in motion.
+
 ## How changes work
 
 hushc tracks dependencies between functions and remembers verified examples

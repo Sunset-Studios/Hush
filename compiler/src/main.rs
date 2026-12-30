@@ -562,11 +562,10 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.properties = semantic::extract_properties(&mut docs)?;
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
-        if let Some(brief) = docs.get("Application.md") {
-            ensure!(
-                docs.len() == 1,
-                "use Application.md alone with optional verification files"
-            );
+        if docs.len() == 1
+            && let Some(brief) = docs.get("Application.md")
+            && !brief.trim_start().starts_with("# Program ")
+        {
             return self.application(root, brief);
         }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
@@ -944,8 +943,15 @@ fn main() -> Result<()> {
             Command::new(&path).arg("--out").arg(output).arg("[]"),
         )?);
     } else if action == "run" {
-        let mut cmd = Command::new(path);
+        let mut cmd = Command::new(&path);
+        if compiler.application.is_some() && rest.is_empty() && bridge {
+            compiler.event(format!("Run {} --live in a terminal", path.display()));
+            return Ok(());
+        }
         match rest {
+            [] if compiler.application.is_some() => {
+                cmd.arg("--live");
+            }
             [] => {
                 cmd.args(["run", "[]"]);
             }

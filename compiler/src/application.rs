@@ -164,3 +164,24 @@ impl Compiler {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_is_limited_to_numeric_policy_expressions() {
+        for value in [
+            "x; return 7",
+            "input[1]",
+            "v++",
+            "d // hidden",
+            "alloc(B)",
+            "NaN",
+            "d*dt",
+        ] {
+            assert!(expression(value, &["d"]).is_err(), "{value}");
+        }
+        assert!(expression("12 / (d*d)", &["d"]).is_ok());
+    }
+}

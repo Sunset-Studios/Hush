@@ -73,7 +73,11 @@ pub fn runtime(
     };
     include_str!("runtime.rs.in")
         .replace("/* application commands */", if records.contains("mod application {") {
-            r#"if args.is_empty() || args[0].starts_with("--") && args[0] != "--hush-check" { return application::start(&args); }"#
+            r#"if args.first().is_some_and(|a| a == "--hush-check") {
+                application::verify()?;
+            } else if args.is_empty() || args[0].starts_with("--") {
+                return application::start(&args);
+            }"#
         } else {""})
         .replace("/* numeric defaults */", defaults)
         .replace(

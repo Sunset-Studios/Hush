@@ -271,3 +271,75 @@ folder. Select it in Hush and send `/hushc rebuild`, then `/hushc export test.pp
 The model gets the brief and scene API. It supplies the light transport
 function and can invent tested helpers. Geometry, camera, sampling utilities and output stay fixed. Inspect
 `.hush/hushc.lock` for the proposals. The checks test ray behavior, not physical accuracy.
+
+## Run a 2D simulation
+
+Fireflies is the first application supported by the experimental 2D runtime.
+Run the bundled version offline from the repository root.
+
+```sh
+hushc run compiler/examples/fireflies
+```
+
+The live terminal view shows particle density. Type a command and press Enter.
+Use `pause` to toggle motion, `push` to add rightward velocity, `reset` to
+restart, `reload` to switch to a newly built executable or `quit` to exit.
+
+### Build it from a paragraph
+
+Create a folder called `fireflies` and save just this text as `Application.md`.
+
+```md
+Make an interactive two-dimensional simulation of 256 gold particles (color FFD166).
+Use a 1600 by 900 canvas. Scatter them with random velocities. Each particle has radius one pixel and unit mass.
+They move at constant velocity and bounce off the walls. Let me pause, reset, or push them to the right.
+```
+
+Select the folder in Hush and send `/hushc build`, or use
+`hushc build fireflies --model NAME`. Start `./fireflies/build/program`
+in a terminal. Leave that session open and append this request to the file.
+
+> Add gravitational attraction between particles within four pixels. The acceleration is 12 divided by the square of the distance. Particles still pass through one another.
+
+Build again, then type `reload` in the running session. Repeat with this edit.
+
+> Increase the population to 100000 particles. Replace pass-through behavior with perfectly elastic collisions between touching particles.
+
+Reload transfers positions, velocities and the tick over a pipe to the new
+process. It keeps as many bodies as fit and seeds any extras. The simulation
+resumes unpaused. A failed build leaves the last verified executable available.
+
+### Render and measure
+
+```sh
+./fireflies/build/program --frames 240 final.ppm
+./fireflies/build/program --isolated '[20,20,3,2,22,20,-1,-3]'
+```
+
+The first command advances 240 fixed steps of 1/60 second and rasterizes
+each frame to an RGB buffer. It reports average throughput, mean and 95th
+percentile frame times, and how many frames exceeded 16.67 ms. Saving the
+last frame to a new file happens outside the timer. Terminal display, window
+presentation and disk I/O are separate from this benchmark. To pipe all
+frames to a video encoder, use `--rgb 240` for tightly packed RGB24 on stdout.
+
+The second command advances two bodies by one step. Each group of four
+numbers gives x, y and the two velocity components. With elastic collisions,
+the horizontal velocities swap and the vertical velocities stay the same.
+Use `--pair` to enable attraction too.
+
+### What the model controls
+
+The model chooses the canvas, population, color, radius, interaction range
+and equations for motion, radial acceleration and contact impulses. hushc
+validates the plan and compiles the equations to native assembly. A build
+runs a frame and checks the numeric rules before publishing the executable.
+
+The runtime supplies equal masses, reflecting walls, seeded initial conditions,
+input, a uniform grid, parallel processing of large populations and rendering.
+Gravity in this example stops beyond four pixels. Inside one diameter, the
+force uses the diameter as its minimum distance. Contacts are sampled at
+discrete steps, so fast bodies can tunnel and dense clusters can exceed the
+pair budget. This first application format targets 2D simulations with those
+capabilities. General window layouts and arbitrary event handlers are outside
+its current scope.

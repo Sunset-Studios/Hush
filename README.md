@@ -26,7 +26,7 @@ hushc init scores
 hushc run scores '[8,5,2]'  # [15]
 ```
 
-[Write your first program](compiler/README.md) · [Protect behavior across edits](compiler/REFERENCE.md#protect-behavior-across-edits) · [Render the Tidepool path tracer](compiler/REFERENCE.md#render-tidepool)
+[Write your first program](compiler/README.md) · [Run a 2D simulation](compiler/REFERENCE.md#run-a-2d-simulation) · [Protect behavior across edits](compiler/REFERENCE.md#protect-behavior-across-edits) · [Render the Tidepool path tracer](compiler/REFERENCE.md#render-tidepool)
 
 ## Run Hush
 

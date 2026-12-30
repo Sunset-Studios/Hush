@@ -573,3 +573,49 @@ fn scoreboard_tutorial_runs_offline() {
     assert!(String::from_utf8_lossy(&failure.stderr).contains("--model NAME"));
     assert!(invoke(&root, "verify").status.success());
 }
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn application_renders_checks_and_keeps_the_last_verified_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["Application.md", "hushc.lock"] {
+        fs::copy(Path::new("examples/fireflies").join(name), root.join(name)).unwrap();
+    }
+    let out = invoke(root, "build");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let program = root.join("build/program");
+    let frame = root.join("sample.ppm");
+    let render = Command::new(&program)
+        .args(["--frames", "2"])
+        .arg(&frame)
+        .output()
+        .unwrap();
+    assert!(render.status.success());
+    let pixels = fs::read(&frame).unwrap();
+    assert!(pixels.starts_with(b"P6\n1600 900\n255\n"));
+    assert!(pixels.windows(3).any(|p| p == [255, 209, 102]));
+    let pair = Command::new(&program)
+        .args(["--pair", "[1,2,-3,0,20,10,0,6]"])
+        .output()
+        .unwrap();
+    let after: Vec<f64> = serde_json::from_slice(&pair.stdout).unwrap();
+    assert_eq!(after, [1., 2., 3., 0., 20., 10.1, 0., 6.]);
+    let before = fs::read(&program).unwrap();
+    let lock = root.join("hushc.lock");
+    let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+    plan["plan"]["impact"] = serde_json::json!("u / (u - 1.0)");
+    fs::write(&lock, serde_json::to_vec(&plan).unwrap()).unwrap();
+    let fail = invoke(root, "build");
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr).contains("verification failed"));
+    assert_eq!(before, fs::read(&program).unwrap());
+    assert!(invoke(root, "verify").status.success());
+}
