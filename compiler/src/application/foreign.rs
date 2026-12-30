@@ -30,6 +30,30 @@ struct Workflow {
     callback_return: i32,
 }
 
+impl Workflow {
+    /// A repair can move an earlier release back into the call list while
+    /// correcting another one. Keep only explicit model selections, and only
+    /// when both proposals still describe the same sequence of value producers.
+    fn reconcile_releases(&mut self, previous: &Self) {
+        let releases: BTreeSet<_> = self.cleanup.iter().chain(&previous.cleanup).collect();
+        let values = |plan: &Self| {
+            plan.calls
+                .iter()
+                .filter(|s| !releases.contains(s))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if values(self) != values(previous) {
+            return;
+        }
+        for symbol in &previous.cleanup {
+            if self.calls.contains(symbol) && !self.cleanup.contains(symbol) {
+                self.cleanup.push(symbol.clone());
+            }
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Lock {
@@ -278,9 +302,10 @@ impl Compiler {
                 .iter()
                 .find(|l| l.name == name && l.fingerprint == fingerprint);
             let mut prompt = input.clone();
+            let mut incomplete = None;
             for attempt in 0..3 {
                 let result = (|| -> Result<Lock> {
-                    let workflow = if let Some(lock) = cached.take() {
+                    let mut workflow = if let Some(lock) = cached.take() {
                         self.event(format!("Rechecking {name}"));
                         lock.workflow.clone()
                     } else {
@@ -293,6 +318,9 @@ impl Compiler {
                             &self.request(FOREIGN, Value::String(prompt.clone()))?,
                         )?
                     };
+                    if let Some(previous) = incomplete.take() {
+                        workflow.reconcile_releases(&previous);
+                    }
                     let mut candidate = workflow.clone();
                     let mut last_error = None;
                     let initial = [workflow.success, workflow.callback_return];
@@ -304,7 +332,9 @@ impl Compiler {
                             continue;
                         }
                         [candidate.success, candidate.callback_return] = convention;
-                        let mut scope = api.scope(&candidate)?;
+                        let mut scope = api.scope(&candidate).inspect_err(|_| {
+                            incomplete = Some(workflow.clone());
+                        })?;
                         if persistent {
                             scope.retain_root()?;
                         }

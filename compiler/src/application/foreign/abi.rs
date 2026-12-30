@@ -171,6 +171,19 @@ impl Api {
                 continue;
             }
             let f = self.lookup(symbol)?;
+            if f.result == "void" {
+                if let [(ty, _)] = f.args.as_slice()
+                    && owners.contains_key(ty)
+                {
+                    let mut cleanup = plan.cleanup.clone();
+                    cleanup.push(symbol.clone());
+                    anyhow::bail!(
+                        "{symbol} returns void and takes the owned {ty}. If it releases that handle, set \"cleanup\":{} and omit all cleanup functions from \"calls\"",
+                        serde_json::to_string(&cleanup)?
+                    );
+                }
+                anyhow::bail!("void function {symbol} cannot produce a value");
+            }
             let mut args = vec![];
             let mut context = false;
             let mut callback = false;
@@ -328,7 +341,8 @@ impl Api {
         }
         ensure!(
             owners.is_empty(),
-            "every owned pointer needs exactly one matching release"
+            "missing cleanup for {:?}. Include one unary void release per owned handle in cleanup",
+            owners.keys().collect::<Vec<_>>()
         );
         scope.releases.sort_by_key(|r| std::cmp::Reverse(r.owner));
         Ok(scope)
@@ -361,6 +375,8 @@ mod tests {
             "Buffer *open_buffer(const char *s); int count(const Buffer *b); void drop_buffer(Buffer *b); void wrong(Other *b);",
         )?;
         let calls = ["open_buffer", "count", "drop_buffer"];
+        let err = api.scope(&workflow(&calls, &[])).unwrap_err().to_string();
+        assert!(err.contains("drop_buffer") && err.contains("Buffer*") && err.contains("cleanup"));
         let source = api.generate("size", &workflow(&calls, &["drop_buffer"]))?;
         assert_eq!(source.matches("drop_buffer(").count(), 1);
         assert!(source.contains("count(v0)"));
@@ -393,6 +409,26 @@ mod tests {
             api.import("test", &workflow(&["blend"], &["drop"]))
                 .is_none()
         );
+        Ok(())
+    }
+    #[test]
+    fn repair_can_preserve_individually_selected_releases() -> Result<()> {
+        let api = Api::parse(
+            "A *open_a(void); B *open_b(A *a); int size(B *b); void free_b(B *b); void free_a(A *a);",
+        )?;
+        let first = workflow(
+            &["open_a", "open_b", "size", "free_b", "free_a"],
+            &["free_b"],
+        );
+        let mut next = workflow(&["open_a", "open_b", "size", "free_b"], &["free_a"]);
+        assert!(api.scope(&first).is_err() && api.scope(&next).is_err());
+        next.reconcile_releases(&first);
+        let scope = api.scope(&next)?;
+        assert_eq!(scope.releases[0].symbol, "free_b");
+        assert_eq!(scope.releases[1].symbol, "free_a");
+        let mut other = workflow(&["open_a", "size", "free_b"], &["free_a"]);
+        other.reconcile_releases(&first);
+        assert_eq!(other.cleanup, ["free_a"]);
         Ok(())
     }
     #[test]
