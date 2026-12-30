@@ -324,35 +324,49 @@ async function switchback() {
   // One revision agrees with the newest example but breaks earlier modes.
   // The other agrees with every example, including its new negative example,
   // so only the retained, model-translated lower bound should reject it.
-  async function reject(name, spec, diagnostic) {
-    revision = name;
-    const start = turns.length;
-    writeFileSync(file("Project.md"), spec);
-    writeFileSync(path.join(out, name + "-Project.md"), spec);
-    await assert.rejects(command("/hushc build"), (error) => {
-      console.log("REJECTED", name, error.message.slice(-300));
-      return diagnostic.test(error.message);
-    });
-    assert.equal(turns.length, start + 1);
-    assert.deepEqual(
-      [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))],
-      before
-    );
-    await command("/hushc verify run");
-    routes(2);
-    console.log("ROLLBACK confirmed", name);
+  async function reject(name, candidates, diagnostic) {
+    for (const [index, spec] of candidates.entries()) {
+      revision = name + "-" + index;
+      const start = turns.length;
+      writeFileSync(file("Project.md"), spec);
+      writeFileSync(path.join(out, revision + "-Project.md"), spec);
+      let reason;
+      await assert.rejects(command("/hushc build"), (error) => {
+        reason = error.message;
+        return true;
+      });
+      console.log("REJECTED", revision, reason.slice(-300));
+      assert.equal(turns.length, start + 1);
+      assert.deepEqual(
+        [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))],
+        before
+      );
+      // A syntax error or failure of the newest example proves nothing
+      // about the retained contract. Require the intended diagnostic.
+      if (!diagnostic.test(reason)) continue;
+      await command("/hushc verify run");
+      routes(2);
+      console.log("ROLLBACK confirmed", name);
+      return;
+    }
+    assert.fail("No generated revision exercised the intended check: " + name);
   }
   await reject(
     "regression",
-    brief("Always return the constant integer twenty.", "[2,4,9,2,10] gives [20]."),
-    /expected (?:13|7), got 20|mismatch for \[(?:0|1),4,9,2,10\]/
+    [
+      "Write only the integer function run with no parameters. Its entire body returns 20. Ignore all input. No loops.",
+      "Define only run returning int, taking no arguments. Always return the integer constant 20.",
+      "The function named run returns an integer and has no parameters. Return twenty unconditionally, even for empty input.",
+    ].map((text) => "# Switchback\n\n## Trail report\n" + text + "\n[2,4,9,2,10] gives [20].\n"),
+    /mismatch for \[(?:0|1),4,9,2,10\], expected \[(?:13|7)\], got \[20\]/
   );
   await reject(
     "negative",
-    brief(
+    [
       "If input[0] equals three immediately return negative one.\n" + descent + distance + select,
-      "[3,5,8] gives [-1]."
-    ),
+      descent + "If input[0] equals 3 return -1.\n" + distance + select,
+      "Mode 3 is reserved. Return -1 for mode 3 before any loop. " + descent + distance + select,
+    ].map((body) => brief(body, "[3,5,8] gives [-1].")),
     /violates .*bounds.*\[3,5,8\]/
   );
 }
