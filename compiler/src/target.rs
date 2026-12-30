@@ -1,5 +1,6 @@
 //! Target boundary. Backends consume only the validated register instruction
 //! stream. Object format and runtime linkage follow the native host.
+mod arm64;
 mod x86;
 use crate::native::command;
 use anyhow::{Result, bail, ensure};
@@ -30,14 +31,27 @@ impl Target {
         }
         Ok(arch)
     }
-    pub fn lower(self, code: &str) -> Result<String> {
+    #[cfg(test)]
+    pub fn lower(self, code: &[crate::ir::Inst]) -> Result<String> {
+        self.emit(code, true)
+    }
+    pub fn emit(self, code: &[crate::ir::Inst], optimize: bool) -> Result<String> {
         match self {
-            Self::X86_64 => x86::lower(code, cfg!(target_os = "macos")),
-            Self::Arm64 if cfg!(all(target_os = "linux", target_arch = "aarch64")) => Ok(code
-                .replace(".globl _", ".globl ")
-                .replace("bl _", "bl ")
-                .replace("\n_", "\n")),
-            Self::Arm64 => Ok(code.into()),
+            Self::X86_64 => x86::lower(code, cfg!(target_os = "macos"), optimize),
+            Self::Arm64 => arm64::lower(
+                code,
+                !cfg!(all(target_os = "linux", target_arch = "aarch64")),
+            ),
+        }
+    }
+    pub fn unit(self, code: &[crate::ir::Inst], optimize: bool, name: &str) -> Result<String> {
+        match self {
+            Self::X86_64 => x86::emit_code(code, cfg!(target_os = "macos"), optimize, Some(name)),
+            Self::Arm64 => arm64::emit_code(
+                code,
+                !cfg!(all(target_os = "linux", target_arch = "aarch64")),
+                Some(name),
+            ),
         }
     }
     pub fn version(self) -> Result<String> {

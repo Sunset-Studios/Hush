@@ -1,4 +1,4 @@
-//! Single-document projects. Definitions are independently reusable, while
+//! Section-based projects. Definitions are independently reusable, while
 //! numeric tables are compiled verbatim and never sent to a model.
 use crate::{Compiler, Program, hash, read_json, spec::Documents};
 use anyhow::{Context, Result, ensure};

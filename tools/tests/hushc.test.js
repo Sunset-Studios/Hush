@@ -12,6 +12,12 @@ const can_build =
 test("only explicit compiler commands invoke hushc", () => {
   const command = (content) => compiler_command([{ role: "user", content }]);
   assert.equal(command("discuss /hushc build"), null);
+  assert.deepEqual(command("/hushc verify"), ["verify"]);
+  assert.deepEqual(command("/hushc verify sum"), ["verify", "sum"]);
+  assert.deepEqual(command("/hushc inspect --graph"), ["inspect", "--graph"]);
+  assert.throws(() => command("/hushc verify --bridge"));
+  assert.throws(() => command("/hushc verify sum other"));
+  assert.throws(() => command("/hushc inspect --graph --bridge"));
   assert.deepEqual(command("/hushc export scene.ppm"), ["export", "scene.ppm"]);
   for (const file of ["../x", "/tmp/x", "--out", ".hush", "a b"])
     assert.throws(() => command("/hushc export " + file));
@@ -118,6 +124,14 @@ test(
     const response = await run();
     assert.match(response.choices[0].message.content, /\n20$/);
     assert.equal(responses.length, 0);
+    gateway.request = async () => assert.fail("snapshot commands cannot call the model");
+    input.messages[0].content = "/hushc verify maximum";
+    assert.match((await run()).choices[0].message.content, /Verified 1 cases/);
+    input.messages[0].content = "/hushc inspect --graph";
+    assert.match(
+      (await run()).choices[0].message.content,
+      /Last verified build[\s\S]*maximum \(scalar\)/
+    );
   }
 );
 
@@ -311,7 +325,7 @@ test("custom kernels resize typed scratch storage and check field accesses", asy
   assert.equal(replies.length, 0);
   const asm = await readFile(path.join(project, ".hush", "scratch.s"), "utf8");
   assert.match(asm, /bl _hc_resize|call _?hc_resize/);
-  assert.match(asm, /str x0, \[x4, #8\]|lea r10,\[r10\+8\]/);
+  assert.match(asm, /str x0, \[x4, #8\]|mov \[r10\+8\],rax/);
   if (native) assert.match(result.choices[0].message.content, /\[7, 0, 0\]$/);
 });
 
@@ -855,8 +869,8 @@ test("recursive decomposition tests descendants first, repairs locally and repla
   assert.deepEqual(Object.keys(lock.bodies), ["delta", "near"]);
   assert.equal(lock.trace.length, prompts.length - 1);
   const assembly = await readFile(path.join(directory, "run.s"), "utf8");
-  assert.match(assembly, /(bl|call) Lfn_delta/);
-  assert.match(assembly, /(bl|call) Lfn_near/);
+  assert.match(assembly, /(bl|call) _hc_Lfn_delta/);
+  assert.match(assembly, /(bl|call) _hc_Lfn_near/);
   await run();
   if (native) assert.equal(events.filter((e) => e.label?.startsWith("Verified helper")).length, 4);
 });
@@ -917,12 +931,97 @@ test(
     assert.equal((await cli("run", file, "--", "run", "[4.5]")).stdout.trim(), "[9]");
     await cli("test", file);
     assert.equal(requests.length, 3);
+    const ir = (await cli("inspect", file, "--ir")).stdout;
+    assert.match(ir, /Call\("Lfn_twice"\)/);
     for (const [target, pattern] of [
-      ["arm64", /bl Lfn_twice/],
-      ["x86_64", /call Lfn_twice/],
+      ["arm64", /bl _hc_Lfn_twice/],
+      ["x86_64", /call _hc_Lfn_twice/],
     ]) {
       await cli("emit", file, "--target", target);
+      assert.equal((await cli("inspect", file, "--ir")).stdout, ir);
       assert.match((await cli("inspect", file, "--assembly")).stdout, pattern);
     }
+  }
+);
+
+test(
+  "typed object reuse, private rename and retained model-translated properties",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    input.messages[0].content = "/hushc build";
+    const props = path.join(project, "Laws.md");
+    await writeFile(props, "# Properties\n## run\n- A valid answer cannot fall below zero.\n");
+    const answers = [
+      "int run(){return plus(2);}",
+      "int plus(int x){return x+1;}",
+      '[{"min":0}]',
+      "int plus(int x){if(x==0){return 0;} return 1+x;}",
+      "int run(){return next(2);}",
+      "int next(int x){if(x==0){return 0;} return 1+x;}",
+    ];
+    gateway.request = async (_, body) => {
+      if (body.messages[0].content.includes("Translate this single"))
+        assert.match(body.messages[1].content, /below zero/);
+      else assert.doesNotMatch(body.messages[1].content, /below zero/);
+      assert.ok(answers.length, "unexpected model request");
+      return { choices: [{ message: { content: answers.shift() } }] };
+    };
+    const build = async (callee, detail) => {
+      await writeFile(
+        path.join(project, "Project.md"),
+        `# Example\n## Entry\nCall ${callee} with two. [] gives [3].\n## Helper\n${callee} adds one. ${detail}\n`
+      );
+      await run();
+      return JSON.parse(await readFile(path.join(project, ".hush/graph.json"), "utf8"));
+    };
+    const first = await build("plus", "");
+    await rm(props);
+    const second = await build("plus", "Zero stays zero.");
+    assert.equal(first.units["fn/run"], second.units["fn/run"]);
+    assert.notEqual(first.units["fn/plus"], second.units["fn/plus"]);
+    assert.ok(second.reused.includes("fn/run"));
+    assert.ok(second.affected.includes("fn/run"));
+    const third = await build("next", "Zero stays zero.");
+    assert.equal(third.aliases["fn/plus"], "fn/next");
+    assert.deepEqual(third.properties, first.properties);
+    assert.equal(answers.length, 0);
+  }
+);
+
+test(
+  "exact output checks survive source removal and reject a change with the same return value",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    const write = (name, body) => writeFile(path.join(project, name), body);
+    await rm(path.join(project, "Math.md"));
+    const graph = () => readFile(path.join(project, ".hush/graph.json"), "utf8");
+    const spec = (value) =>
+      write("Project.md", `# Binary sample\n## Entry\nWrite the byte ${value}. [] gives [1].`);
+    await spec(42);
+    await write(
+      "Properties.md",
+      "# Properties\n## run\n- Preserve the exact output bytes for [].\n"
+    );
+    input.messages[0].content = "/hushc build";
+    const answers = [42, 43];
+    gateway.request = async () => {
+      assert.ok(answers.length);
+      return {
+        choices: [{ message: { content: `int run(){byte(${answers.shift()});return 1;}` } }],
+      };
+    };
+    await run();
+    const before = await graph();
+    assert.match(JSON.parse(before).outputs["[]"], /^[a-f0-9]{64}$/);
+    await rm(path.join(project, "Properties.md"));
+    await spec(43);
+    await assert.rejects(run, /output bytes changed for \[\]/);
+    assert.equal(answers.length, 0);
+    assert.equal(await graph(), before);
+    input.messages[0].content = "/hushc verify run";
+    assert.match((await run()).choices[0].message.content, /Verified 2 cases/);
   }
 );

@@ -101,23 +101,23 @@ impl ArrayOp {
     /// A scan carries the helper result. Adjacent pairs carry the original right operand.
     pub fn lower(&self) -> Vec<String> {
         let mut lines = vec![
-            "len x9",
-            "cbz x9, Ldone",
-            "mov x10, #0",
-            "load x0, x10",
+            "len r9",
+            "cbz r9, Ldone",
+            "mov r10, #0",
+            "load r0, r10",
             "Lnext:",
-            "add x10, x10, #1",
-            "cmp x10, x9",
+            "add r10, r10, #1",
+            "cmp r10, r9",
             "b.hs Ldone",
-            "load x1, x10",
+            "load r1, r10",
         ];
         if self.mode == Mode::Adjacent {
-            lines.push("mov x11, x1");
+            lines.push("mov r11, r1");
         }
         let call = format!("call {}", self.helper);
-        lines.extend([&call, "store x0, x10"]);
+        lines.extend([&call, "store r0, r10"]);
         if self.mode == Mode::Adjacent {
-            lines.push("mov x0, x11");
+            lines.push("mov r0, r11");
         }
         lines.extend(["b Lnext", "Ldone:", "ret"]);
         lines.into_iter().map(String::from).collect()
@@ -144,7 +144,7 @@ pub fn number_examples<T: serde::de::DeserializeOwned>(doc: &str) -> Vec<(Vec<T>
 
 #[cfg(test)]
 mod tests {
-    use crate::arm64::function;
+    use crate::operations::function;
     #[test]
     fn rejects_raw_addresses_and_undeclared_calls() {
         for line in [
@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn checks_each_access_on_hardware() {
         use crate::native;
-        use std::{fs, process::Command};
+        use std::process::Command;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         let operations = [
@@ -185,8 +185,8 @@ mod tests {
         ];
         for (name, lines) in operations {
             let text = function(name, &lines.map(String::from), Some("")).unwrap();
-            fs::write(path.join(format!("{name}.s")), text).unwrap();
-            native::assemble(path, name).unwrap();
+
+            native::assemble(path, name, &text).unwrap();
         }
         native::link(path, &[], &["past", "negative", "copy"]).unwrap();
         for (op, input) in [("negative", "[42]"), ("past", "[1,2]"), ("copy", "[]")] {

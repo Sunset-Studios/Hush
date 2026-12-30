@@ -201,7 +201,15 @@ export async function sah_test(gateway, model, root, native) {
   console.log("SAH inference", built.turn_usage);
   assert.ok(built.turn_usage.requests >= docs.length && built.turn_usage.output > 0);
   const asm = await readFile(path.join(project, ".hush/run.s"), "utf8");
-  for (const op of ["fadd", "fmul", "fsqrt", "fdiv", "fcmp", "bl Lfn_build", "bl Lfn_trace"])
+  for (const op of [
+    "fadd",
+    "fmul",
+    "fsqrt",
+    "fdiv",
+    "fcmp",
+    "bl _hc_Lfn_build",
+    "bl _hc_Lfn_trace",
+  ])
     assert.ok(asm.includes(op), op);
   if (!native) return;
   const file = path.join(project, "build/program");

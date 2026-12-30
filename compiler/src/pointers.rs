@@ -3,6 +3,7 @@
 //! The arena never moves or frees individual objects during one invocation.
 mod local_array;
 mod vector;
+use crate::ir::{Inst::*, Offset::*, Value::*, *};
 use crate::spec::Documents;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,13 @@ pub const NUMERIC: &str = include_str!("../prompts/numeric.md");
 pub const PROMPT: &str = include_str!("../prompts/pointers.md");
 
 impl crate::Compiler {
-    pub fn pointer_program(&self, docs: &Documents, prompt: &str) -> Result<crate::Program> {
+    pub fn pointer_program(
+        &self,
+        docs: &Documents,
+        prompt: &str,
+        graph: Option<&crate::semantic::Graph>,
+        previous: Option<&Source>,
+    ) -> Result<crate::Program> {
         let mut definitions = Documents::new();
         let tests = docs
             .values()
@@ -59,6 +66,15 @@ impl crate::Compiler {
             "give input and expected result arrays on one line"
         );
         for (name, text) in docs {
+            if !self.fresh
+                && let Some(graph) = graph
+                && graph.inputs.get(name) == Some(&self.inputs[name])
+                && let Some(code) = previous.and_then(|p| p.definitions.get(name))
+            {
+                self.event(format!("Reusing definition from {name}"));
+                definitions.insert(name.clone(), code.clone());
+                continue;
+            }
             self.event(format!("Generating definition from {name}"));
             let code = self.request(prompt, serde_json::Value::String(text.clone()))?;
             definitions.insert(name.clone(), code);
@@ -113,7 +129,7 @@ struct Emitter {
     functions: BTreeMap<String, Function>,
     locals: Vec<(String, Ty, usize, Option<usize>)>,
     frame_bytes: usize,
-    code: String,
+    code: Code,
     label: usize,
     nesting: usize,
     loops: Vec<(usize, usize)>,
@@ -348,31 +364,31 @@ impl Emitter {
         );
         Ok(())
     }
-    fn emit(&mut self, s: &str) {
-        self.code += "    ";
-        // Cold branches carry a local token offset back to the search loop.
-        // Library code keeps its normal diagnostics and never leaks source.
-        if self.kernel.contains(&self.pos) && s.contains("b.eq Lnonfinite") {
+    fn emit(&mut self, op: Inst) {
+        self.code.push(op)
+    }
+    fn check_finite(&mut self, reg: Slot) {
+        let target = if self.kernel.contains(&self.pos) {
             let offset = self.pos - self.kernel.start;
             self.sites.insert(offset);
-            self.code += &s.replace("b.eq Lnonfinite", &format!("b.eq Lfault{offset}"));
+            format!("Lfault{offset}")
         } else {
-            self.code += s;
-        }
-        self.code += "\n";
+            "Lnonfinite".into()
+        };
+        self.emit(CheckFinite(reg, target));
     }
     fn next_label(&mut self) -> usize {
         self.label += 1;
         self.label
     }
     fn mark(&mut self, id: usize) {
-        self.code += &format!("Lbranch{id}:\n");
+        self.emit(Label(format!("Lbranch{id}")));
     }
     fn push(&mut self) {
-        self.emit("str x0, [sp, #-16]!");
+        self.emit(Push(0));
     }
     fn pop(&mut self, r: usize) {
-        self.emit(&format!("ldr x{r}, [sp], #16"));
+        self.emit(Pop(r));
     }
     fn declare(&mut self, name: String, ty: Ty) -> Result<usize> {
         ensure!(
@@ -405,7 +421,7 @@ impl Emitter {
             .position(|(n, _)| n == &name)
             .with_context(|| format!("unknown field {name}"))?;
         let ty = fields[i].1;
-        self.emit("cbz x0, Lnull");
+        self.emit(IfZero(0, "Lnull".into()));
         Ok((i * 8, ty))
     }
     fn function(&mut self, name: &str) -> Result<()> {
@@ -413,20 +429,25 @@ impl Emitter {
         let (result, params, end, counter) = (f.result, f.params.clone(), f.end, f.counter * 8);
         self.pos = f.start;
         self.locals.clear();
-        self.code += &format!("Lfn_{name}:\n");
+        self.emit(Label(format!("Lfn_{name}")));
         // During setup the published root is null, so recursive calls still
         // execute the initializer. Afterwards even indirect calls reuse it.
         if self.shared.as_deref() == Some(name) {
-            self.emit("ldr x0, [x28, #40]\n    cbz x0, Lsetup\n    ret");
-            self.code += "Lsetup:\n";
+            self.emit(Load(0, CONTEXT, Bytes(40)));
+            self.emit(IfZero(0, "Lsetup".into()));
+            self.emit(Resume);
+            self.emit(Label("Lsetup".into()));
         }
-        self.emit("subs x23, x23, #1\n    b.lo Llimit\n    subs x24, x24, #1\n    b.lo Llimit");
-        self.emit(&format!(
-            "ldr x9, [x26, #{counter}]\n    add x9, x9, #1\n    str x9, [x26, #{counter}]"
-        ));
-        self.emit("stp x29, x30, [sp, #-16]!\n    mov x29, sp");
-        self.frame_bytes = 0;
+        self.emit(Binary(IntOp::SubFlags, FUEL, FUEL, Imm(1)));
+        self.emit(Branch(Cond::Below, "Llimit".into()));
+        self.emit(Binary(IntOp::SubFlags, DEPTH, DEPTH, Imm(1)));
+        self.emit(Branch(Cond::Below, "Llimit".into()));
+        self.emit(Load(9, STATS, Bytes(counter)));
+        self.emit(Binary(IntOp::Add, 9, 9, Imm(1)));
+        self.emit(Store(9, STATS, Bytes(counter)));
         let prologue = self.code.len();
+        self.emit(Enter(0));
+        self.frame_bytes = 0;
         let mut i = 0;
         for (arg, ty) in params {
             let slot = self.declare(arg, ty)?;
@@ -435,16 +456,8 @@ impl Emitter {
         }
         self.statement(result)?;
         ensure!(self.pos == end, "invalid body");
-        if self.frame_bytes > 0 {
-            self.code.insert_str(
-                prologue,
-                &format!(
-                    "    sub sp, sp, #{}\n",
-                    self.frame_bytes.next_multiple_of(16)
-                ),
-            );
-        }
-        self.emit("b Lmissing");
+        self.code[prologue] = Enter(self.frame_bytes);
+        self.emit(Jump("Lmissing".into()));
         Ok(())
     }
     fn statement(&mut self, result: Ty) -> Result<()> {
@@ -468,7 +481,8 @@ impl Emitter {
             let top = self.next_label();
             let end = self.next_label();
             self.mark(top);
-            self.emit("subs x23, x23, #1\n    b.lo Llimit");
+            self.emit(Binary(IntOp::SubFlags, FUEL, FUEL, Imm(1)));
+            self.emit(Branch(Cond::Below, "Llimit".into()));
             self.condition()?;
             // Parse the step in the initializer's scope, emit it after the body.
             let step = if counted {
@@ -477,31 +491,31 @@ impl Emitter {
                 self.simple(false)?;
                 self.code.split_off(start)
             } else {
-                String::new()
+                Vec::new()
             };
             self.need(")")?;
-            self.emit(&format!("cbz x0, Lbranch{end}"));
+            self.emit(IfZero(0, format!("Lbranch{end}")));
             let next = self.next_label();
             self.loops.push((next, end));
             self.statement(result)?;
             self.loops.pop();
             self.mark(next);
-            self.code += &step;
+            self.code.extend(step);
             self.locals.truncate(before);
-            self.emit(&format!("b Lbranch{top}"));
+            self.emit(Jump(format!("Lbranch{top}")));
             self.mark(end);
         } else if self.eat("if") {
             self.need("(")?;
             self.condition()?;
             self.need(")")?;
             let skip = self.next_label();
-            self.emit(&format!("cbz x0, Lbranch{skip}"));
+            self.emit(IfZero(0, format!("Lbranch{skip}")));
             let before = self.locals.len();
             self.statement(result)?;
             self.locals.truncate(before);
             if self.eat("else") {
                 let end = self.next_label();
-                self.emit(&format!("b Lbranch{end}"));
+                self.emit(Jump(format!("Lbranch{end}")));
                 self.mark(skip);
                 self.statement(result)?;
                 self.locals.truncate(before);
@@ -518,11 +532,12 @@ impl Emitter {
                 next
             };
             self.need(";")?;
-            self.emit(&format!("b Lbranch{target}"));
+            self.emit(Jump(format!("Lbranch{target}")));
         } else if self.eat("return") {
             self.value(result)?;
             self.need(";")?;
-            self.emit("mov sp, x29\n    ldp x29, x30, [sp], #16\n    add x24, x24, #1\n    ret");
+            self.emit(Binary(IntOp::Add, DEPTH, DEPTH, Imm(1)));
+            self.emit(Leave);
         } else {
             self.simple(true)?;
             self.need(";")?;
@@ -546,9 +561,10 @@ impl Emitter {
                 if self.eat("=") {
                     self.value(ty)?
                 } else {
-                    self.emit("mov x0, #0");
+                    self.emit(Copy(0, Imm(0)));
                     if ty == Vec3 {
-                        self.emit("mov x1,#0\n    mov x2,#0");
+                        self.emit(Copy(1, Imm(0)));
+                        self.emit(Copy(2, Imm(0)));
                     }
                 }
                 let slot = self.declare(name, ty)?;
@@ -583,7 +599,7 @@ impl Emitter {
             let rhs = if op.ends_with('=') {
                 self.expr(0)?
             } else {
-                self.emit("mov x0, #1");
+                self.emit(Copy(0, Imm(1)));
                 Int
             };
             self.pop_left(ty);
@@ -609,14 +625,17 @@ impl Emitter {
     fn truth(&mut self, ty: Ty) -> Result<()> {
         ensure!(ty != Vec3, "condition requires a scalar");
         if ty == Real {
-            self.emit("fmov d0, x0\n    fcmp d0, #0.0\n    cset x0, ne");
+            self.emit(FromBits(0, 0));
+            self.emit(CompareFloat(0, None));
+            self.emit(Bool(0, Cond::Ne));
         }
         Ok(())
     }
     fn value(&mut self, expected: Ty) -> Result<()> {
         let actual = self.expr(0)?;
         if actual == Int && expected == Real {
-            self.emit("scvtf d0, x0\n    fmov x0, d0");
+            self.emit(ToFloat(0, 0));
+            self.emit(FloatBits(0, 0));
         } else {
             ensure!(
                 actual == expected || (matches!(expected, Ptr(_)) && actual == Null),
@@ -640,10 +659,21 @@ impl Emitter {
             self.need(")")?;
             ensure!(matches!(ty, Int | Real), "byte needs a number");
             if ty == Real {
-                self.emit("fmov d0, x0\n    fcvtzs x0, d0");
+                self.emit(FromBits(0, 0));
+                self.emit(ToInt(0, 0));
             }
             self.writes = true;
-            self.emit("cmp x0, #255\n    b.hi Lbyte\n    ldp x9, x10, [x28]\n    ldr x11, [x28, #16]\n    cmp x10, x11\n    b.hs Lbyte\n    strb w0, [x9, x10]\n    add x10, x10, #1\n    str x10, [x28, #8]\n    mov x0, #0");
+            self.emit(Compare(0, Imm(255)));
+            self.emit(Branch(Cond::Above, "Lbyte".into()));
+            self.emit(Load(9, CONTEXT, Bytes(0)));
+            self.emit(Load(10, CONTEXT, Bytes(8)));
+            self.emit(Load(11, CONTEXT, Bytes(16)));
+            self.emit(Compare(10, Reg(11)));
+            self.emit(Branch(Cond::AtLeast, "Lbyte".into()));
+            self.emit(StoreByte(0, 9, 10));
+            self.emit(Binary(IntOp::Add, 10, 10, Imm(1)));
+            self.emit(Store(10, CONTEXT, Bytes(8)));
+            self.emit(Copy(0, Imm(0)));
             return Ok(Int);
         }
         if name == "alloc" {
@@ -656,23 +686,37 @@ impl Emitter {
                 self.type_id(&ty)?
             };
             self.need(")")?;
-            self.emit("cmp x21, x22\n    b.hs Lfull\n    mov x0, x21");
-            self.emit(&format!("add x21, x21, #{}", self.stride() * 8));
+            self.emit(Compare(ARENA, Reg(LIMIT)));
+            self.emit(Branch(Cond::AtLeast, "Lfull".into()));
+            self.emit(Copy(0, Reg(ARENA)));
+            self.emit(Binary(
+                IntOp::Add,
+                ARENA,
+                ARENA,
+                Imm((self.stride() * 8) as u64),
+            ));
             let offset = (1 + self.functions.len()) * 8;
-            self.emit(&format!("ldr x9, [x26]\n    add x10, x26, #{offset}\n    mov x11, #{id}\n    str x11, [x10, x9, lsl #3]\n    add x9, x9, #1\n    str x9, [x26]"));
+            self.emit(Load(9, STATS, Bytes(0)));
+            self.emit(Binary(IntOp::Add, 10, STATS, Imm((offset) as u64)));
+            self.emit(Copy(11, Imm((id) as u64)));
+            self.emit(Store(11, 10, Index(9)));
+            self.emit(Binary(IntOp::Add, 9, 9, Imm(1)));
+            self.emit(Store(9, STATS, Bytes(0)));
             return Ok(Ptr(id));
         }
         if name == "abs" {
             let arg = self.expr(0)?;
             if arg == Real {
                 self.need(")")?;
-                self.emit("and x0, x0, #0x7fffffffffffffff");
+                self.emit(Binary(IntOp::And, 0, 0, Imm(0x7fffffffffffffff)));
                 return Ok(Real);
             }
             ensure!(arg == Int, "expected scalar");
             self.need(")")?;
             // Negating the minimum signed integer must fault even for abs.
-            self.emit("negs x9, x0\n    b.vs Loverflow\n    csel x0, x9, x0, gt");
+            self.emit(Unary(UnaryOp::NegFlags, 9, 0));
+            self.emit(Branch(Cond::Overflow, "Loverflow".into()));
+            self.emit(Select(0, 9, 0, Cond::Gt));
             return Ok(Int);
         }
         if name == "pow" {
@@ -688,9 +732,10 @@ impl Emitter {
             );
             self.pos += 1;
             self.need(")")?;
-            self.emit("fmov d0,x0\n    fmov d1,x0");
+            self.emit(FromBits(0, 0));
+            self.emit(FromBits(1, 0));
             for _ in 1..power as usize {
-                self.emit("fmul d0,d0,d1");
+                self.emit(Float(FloatOp::Mul, 0, 0, 1));
             }
             self.finite();
             return Ok(Real);
@@ -698,7 +743,8 @@ impl Emitter {
         if name == "sqrt" {
             self.value(Real)?;
             self.need(")")?;
-            self.emit("fmov d0, x0\n    fsqrt d0, d0");
+            self.emit(FromBits(0, 0));
+            self.emit(Sqrt(0, 0));
             self.finite();
             return Ok(Real);
         }
@@ -727,7 +773,7 @@ impl Emitter {
             }
             self.value(*ty)?;
             for j in 0..ty.words() {
-                self.emit(&format!("str x{j}, [sp, #-16]!"));
+                self.emit(Push(j));
             }
         }
         ensure!(
@@ -739,44 +785,46 @@ impl Emitter {
         for i in (0..params.iter().map(|p| p.1.words()).sum::<usize>()).rev() {
             self.pop(i)
         }
-        self.emit(&format!("bl Lfn_{name}"));
+        self.emit(Call(format!("Lfn_{name}")));
         Ok(result)
     }
     fn atom(&mut self, assign: bool) -> Result<Ty> {
         if self.eat("!") {
             let t = self.expr(7)?;
             self.truth(t)?;
-            self.emit("cmp x0, #0\n    cset x0, eq");
+            self.emit(Compare(0, Imm(0)));
+            self.emit(Bool(0, Cond::Eq));
             return Ok(Int);
         }
         if self.eat("-") {
             let ty = self.expr(7)?;
             if ty == Vec3 {
                 for i in 0..3 {
-                    self.emit(&format!("eor x{i}, x{i}, #0x8000000000000000"));
+                    self.emit(Binary(IntOp::Xor, i, i, Imm(0x8000000000000000)));
                 }
                 return Ok(Vec3);
             }
             if ty == Real {
-                self.emit("eor x0, x0, #0x8000000000000000");
+                self.emit(Binary(IntOp::Xor, 0, 0, Imm(0x8000000000000000)));
                 return Ok(Real);
             }
             ensure!(ty == Int, "cannot negate pointer");
-            self.emit("negs x0, x0\n    b.vs Loverflow");
+            self.emit(Unary(UnaryOp::NegFlags, 0, 0));
+            self.emit(Branch(Cond::Overflow, "Loverflow".into()));
             return Ok(Int);
         }
         if matches!(self.peek(), "true" | "false") {
             let v = usize::from(self.peek() == "true");
             self.pos += 1;
-            self.emit(&format!("mov x0, #{v}"));
+            self.emit(Copy(0, Imm((v) as u64)));
             return Ok(Int);
         }
         if self.eat("NULL") {
-            self.emit("mov x0, #0");
+            self.emit(Copy(0, Imm(0)));
             return Ok(Null);
         }
         if self.eat("length") {
-            self.emit("mov x0, x20");
+            self.emit(Copy(0, Reg(LENGTH)));
             return Ok(Int);
         }
         if matches!(self.peek(), "worker" | "lanes")
@@ -785,7 +833,7 @@ impl Emitter {
         {
             let offset = if self.peek() == "worker" { 24 } else { 32 };
             self.pos += 1;
-            self.emit(&format!("ldr x0, [x28, #{offset}]"));
+            self.emit(Load(0, CONTEXT, Bytes(offset)));
             return Ok(Int);
         }
         if self.peek() == "count"
@@ -793,29 +841,31 @@ impl Emitter {
             && self.tokens.get(self.pos + 1).is_none_or(|s| s != "(")
         {
             self.pos += 1;
-            self.emit(&format!("mov x0, #{}", self.data_len));
+            self.emit(Copy(0, Imm((self.data_len) as u64)));
             return Ok(Int);
         }
         if self.peek() == "data" && self.tokens.get(self.pos + 1).is_some_and(|s| s == "[") {
             self.pos += 2;
             ensure!(self.expr(0)? == Int, "integer data index required");
             self.need("]")?;
-            self.emit(&format!(
-                "mov x9, #{}\n    cmp x0, x9\n    b.hs Lbounds\n    ldr x0, [x27, x0, lsl #3]",
-                self.data_len
-            ));
+            self.emit(Copy(9, Imm((self.data_len) as u64)));
+            self.emit(Compare(0, Reg(9)));
+            self.emit(Branch(Cond::AtLeast, "Lbounds".into()));
+            self.emit(Load(0, DATA, Index(0)));
             return Ok(Real);
         }
         if self.eat("input") {
             if self.eat(".") {
                 self.need("length")?;
-                self.emit("mov x0, x20");
+                self.emit(Copy(0, Reg(LENGTH)));
                 return Ok(Int);
             }
             self.need("[")?;
             ensure!(self.expr(0)? == Int, "integer index required");
             self.need("]")?;
-            self.emit("cmp x0, x20\n    b.hs Lbounds\n    ldr x0, [x19, x0, lsl #3]");
+            self.emit(Compare(0, Reg(LENGTH)));
+            self.emit(Branch(Cond::AtLeast, "Lbounds".into()));
+            self.emit(Load(0, INPUT, Index(0)));
             return Ok(if self.real_input { Real } else { Int });
         }
         if self
@@ -835,13 +885,7 @@ impl Emitter {
             if ty == Real {
                 self.eat("f");
             }
-            self.emit(&format!("mov x0, #{}", n & 65535));
-            for shift in [16, 32, 48] {
-                let part = (n >> shift) & 65535;
-                if part != 0 {
-                    self.emit(&format!("movk x0, #{part}, lsl #{shift}"))
-                }
-            }
+            self.emit(Copy(0, Imm(n as u64)));
             return Ok(ty);
         }
         let mut ty = if self.eat("(") {
@@ -870,8 +914,8 @@ impl Emitter {
         if ty == Vec3 && self.eat(".") {
             match self.id()?.as_str() {
                 "x" | "r" => {}
-                "y" | "g" => self.emit("mov x0, x1"),
-                "z" | "b" => self.emit("mov x0, x2"),
+                "y" | "g" => self.emit(Copy(0, Reg(1))),
+                "z" | "b" => self.emit(Copy(0, Reg(2))),
                 _ => anyhow::bail!("invalid lane"),
             };
             return Ok(Real);
@@ -891,7 +935,7 @@ impl Emitter {
                 if op == "=" {
                     self.value(ty)?;
                 } else {
-                    self.emit(&format!("ldr x0, [x0, #{offset}]"));
+                    self.emit(Load(0, 0, Bytes(offset)));
                     self.push();
                     let rhs = self.expr(0)?;
                     self.pop(9);
@@ -903,12 +947,16 @@ impl Emitter {
                 self.pop(9);
                 if self.shared.is_some() {
                     // Only the current arena is writable, even through aliases.
-                    self.emit("ldr x10, [x28, #48]\n    cmp x9, x10\n    b.lo Lreadonly\n    cmp x9, x21\n    b.hs Lreadonly");
+                    self.emit(Load(10, CONTEXT, Bytes(48)));
+                    self.emit(Compare(9, Reg(10)));
+                    self.emit(Branch(Cond::Below, "Lreadonly".into()));
+                    self.emit(Compare(9, Reg(ARENA)));
+                    self.emit(Branch(Cond::AtLeast, "Lreadonly".into()));
                 }
-                self.emit(&format!("str x0, [x9, #{offset}]"));
+                self.emit(Store(0, 9, Bytes(offset)));
                 return Ok(ty);
             }
-            self.emit(&format!("ldr x0, [x0, #{offset}]"));
+            self.emit(Load(0, 0, Bytes(offset)));
         }
         Ok(ty)
     }
@@ -935,12 +983,13 @@ impl Emitter {
             if precedence <= 2 {
                 self.truth(ty)?;
                 let done = self.next_label();
-                let branch = if op == "||" { "cbnz" } else { "cbz" };
-                self.emit(&format!("{branch} x0, Lbranch{done}"));
+                let branch = if op == "||" { IfNonzero } else { IfZero };
+                self.emit(branch(0, format!("Lbranch{done}")));
                 let right = self.expr(precedence + 1)?;
                 self.truth(right)?;
                 self.mark(done);
-                self.emit("cmp x0, #0\n    cset x0, ne");
+                self.emit(Compare(0, Imm(0)));
+                self.emit(Bool(0, Cond::Ne));
             } else {
                 self.push_value(ty);
                 let rhs = self.expr(precedence + 1)?;
@@ -954,10 +1003,10 @@ impl Emitter {
             self.truth(ty)?;
             let no = self.next_label();
             let end = self.next_label();
-            self.emit(&format!("cbz x0, Lbranch{no}"));
+            self.emit(IfZero(0, format!("Lbranch{no}")));
             ty = self.expr(0)?;
             self.need(":")?;
-            self.emit(&format!("b Lbranch{end}"));
+            self.emit(Jump(format!("Lbranch{end}")));
             self.mark(no);
             self.value(ty)?;
             self.mark(end);
@@ -969,9 +1018,8 @@ impl Emitter {
 
 impl Emitter {
     fn finite(&mut self) {
-        self.emit(
-            "fmov x0, d0\n    ubfx x10, x0, #52, #11\n    cmp x10, #2047\n    b.eq Lnonfinite",
-        );
+        self.emit(FloatBits(0, 0));
+        self.check_finite(0);
     }
     fn binary(&mut self, op: &str, a: Ty, b: Ty) -> Result<Ty> {
         if a == Vec3 || b == Vec3 {
@@ -984,58 +1032,84 @@ impl Emitter {
         let real = a == Real || b == Real;
         if real {
             self.emit(if a == Real {
-                "fmov d0, x9"
+                FromBits(0, 9)
             } else {
-                "scvtf d0, x9"
+                ToFloat(0, 9)
             });
             self.emit(if b == Real {
-                "fmov d1, x0"
+                FromBits(1, 0)
             } else {
-                "scvtf d1, x0"
+                ToFloat(1, 0)
             });
         }
         if let Some(cond) = match op {
-            "==" => Some("eq"),
-            "!=" => Some("ne"),
-            "<" => Some("lt"),
-            ">" => Some("gt"),
-            "<=" => Some("le"),
-            ">=" => Some("ge"),
+            "==" => Some(Cond::Eq),
+            "!=" => Some(Cond::Ne),
+            "<" => Some(Cond::Lt),
+            ">" => Some(Cond::Gt),
+            "<=" => Some(Cond::Le),
+            ">=" => Some(Cond::Ge),
             _ => None,
         } {
-            self.emit(if real { "fcmp d0, d1" } else { "cmp x9, x0" });
-            self.emit(&format!("cset x0, {cond}"));
+            self.emit(if real {
+                CompareFloat(0, Some(1))
+            } else {
+                Compare(9, Reg(0))
+            });
+            self.emit(Bool(0, cond));
             return Ok(Int);
         }
         if real {
             let inst = match op {
-                "+" => "fadd",
-                "-" => "fsub",
-                "*" => "fmul",
-                "/" => "fdiv",
-                "min" => "fmin",
-                "max" => "fmax",
+                "+" => FloatOp::Add,
+                "-" => FloatOp::Sub,
+                "*" => FloatOp::Mul,
+                "/" => FloatOp::Div,
+                "min" => FloatOp::Min,
+                "max" => FloatOp::Max,
                 _ => anyhow::bail!("unsupported floating operation {op}"),
             };
             if op == "/" {
-                self.emit("fcmp d1, #0.0\n    b.eq Ldiv")
+                self.emit(CompareFloat(1, None));
+                self.emit(Branch(Cond::Eq, "Ldiv".into()))
             }
-            self.emit(&format!("{inst} d0, d0, d1"));
+            self.emit(Float(inst, 0, 0, 1));
             self.finite();
             return Ok(Real);
         }
         match op {
-            "min"=>self.emit("cmp x9, x0\n    csel x0, x9, x0, lt"),
-            "max"=>self.emit("cmp x9, x0\n    csel x0, x9, x0, gt"),
-            "+"=>self.emit("adds x0, x9, x0\n    b.vs Loverflow"),
-            "-"=>self.emit("subs x0, x9, x0\n    b.vs Loverflow"),
-            "*"=>self.emit("smulh x10, x9, x0\n    mul x0, x9, x0\n    cmp x10, x0, asr #63\n    b.ne Loverflow"),
-            "/"|"%"=> {
-                self.emit("cbz x0, Ldiv\n    sdiv x10, x9, x0");
-                self.emit("cmn x0, #1\n    ccmp x9, #1, #0, eq\n    b.vs Loverflow");
-                self.emit(if op=="/"{"mov x0, x10"}else{"msub x0, x10, x0, x9"});
+            "min" => {
+                self.emit(Compare(9, Reg(0)));
+                self.emit(Select(0, 9, 0, Cond::Lt))
             }
-            _=>anyhow::bail!("unknown operation {op}"),
+            "max" => {
+                self.emit(Compare(9, Reg(0)));
+                self.emit(Select(0, 9, 0, Cond::Gt))
+            }
+            "+" => {
+                self.emit(Binary(IntOp::AddFlags, 0, 9, Reg(0)));
+                self.emit(Branch(Cond::Overflow, "Loverflow".into()))
+            }
+            "-" => {
+                self.emit(Binary(IntOp::SubFlags, 0, 9, Reg(0)));
+                self.emit(Branch(Cond::Overflow, "Loverflow".into()))
+            }
+            "*" => {
+                self.emit(Binary(IntOp::HighMul, 10, 9, Reg(0)));
+                self.emit(Binary(IntOp::Mul, 0, 9, Reg(0)));
+                self.emit(CheckProduct(10, 0))
+            }
+            "/" | "%" => {
+                self.emit(IfZero(0, "Ldiv".into()));
+                self.emit(Binary(IntOp::Div, 10, 9, Reg(0)));
+                self.emit(CheckDivision(9, 0));
+                self.emit(if op == "/" {
+                    Copy(0, Reg(10))
+                } else {
+                    MulSub(0, 10, 0, 9)
+                });
+            }
+            _ => anyhow::bail!("unknown operation {op}"),
         }
         Ok(Int)
     }
@@ -1064,7 +1138,7 @@ impl Source {
         }
         Ok(())
     }
-    pub fn compile(&self) -> Result<(String, String)> {
+    pub fn compile(&self) -> Result<(Code, String)> {
         ensure!(
             self.data.len() <= 16384 && self.data.iter().all(|v| v.is_finite()),
             "invalid data buffer"
@@ -1116,29 +1190,53 @@ impl Source {
         e.tokens = bodies;
         e.pos = 0;
         e.signatures()?;
-        let entry = if let Some(name) = &self.shared {
+        e.emit(Run(0));
+        if let Some(name) = &self.shared {
             ensure!(
                 e.functions
                     .get(name)
                     .is_some_and(|f| f.params.is_empty() && matches!(f.result, Ptr(_))),
                 "Shared must name a zero-argument function returning a record pointer"
             );
-            format!(
-                "ldr x9, [x28, #40]\n    cbnz x9, Lworker\n    bl Lfn_{name}\n    b Lsuccess\nLworker:\n    bl Lfn_run"
-            )
-        } else {
-            "bl Lfn_run".to_owned()
-        };
-        e.code = include_str!("pointer_entry.s").replace("// ENTRY", &entry);
+            e.emit(Load(9, CONTEXT, Bytes(40)));
+            e.emit(IfNonzero(9, "Lworker".into()));
+            e.emit(Call(format!("Lfn_{name}")));
+            e.emit(Jump("Lsuccess".into()));
+            e.emit(Label("Lworker".into()));
+        }
+        e.emit(Call("Lfn_run".into()));
+        for (label, status) in [
+            ("success", 0),
+            ("readonly", 10),
+            ("byte", 9),
+            ("null", 6),
+            ("bounds", 4),
+            ("full", 5),
+            ("div", 1),
+            ("limit", 3),
+            ("overflow", 2),
+            ("nonfinite", 8),
+            ("missing", 7),
+        ] {
+            e.emit(Label(format!("L{label}")));
+            e.emit(Copy(1, Imm(status)));
+            e.emit(Jump("Lfinish".into()));
+        }
+        e.emit(Label("Lfinish".into()));
+        e.emit(Finish);
         let mut names = vec![""; e.functions.len()];
         let ordered = e.functions.keys().cloned().collect::<Vec<_>>();
         for name in &ordered {
             names[e.functions[name].counter - 1] = name;
             e.function(name).with_context(|| format!("in {name}"))?;
         }
-        for index in &e.sites {
-            e.code +=
-                &format!("Lfault{index}:\n    mov x0, #{index}\n    mov x1, #11\n    b Lfinish\n");
+        for &index in &e.sites {
+            e.code.extend([
+                Label(format!("Lfault{index}")),
+                Copy(0, Imm(index as u64)),
+                Copy(1, Imm(11)),
+                Jump("Lfinish".into()),
+            ]);
         }
         let layouts = e
             .layouts
@@ -1161,16 +1259,13 @@ impl Source {
             })
             .collect::<Vec<_>>()
             .join(",");
-        e.code = e.code.replace(
-            "FUEL_LIMIT",
-            if e.writes && self.shared.is_some() {
-                "0x80000000"
-            } else if e.writes {
-                "0x4000000"
-            } else {
-                "65535"
-            },
-        );
+        e.code[0] = Run(if e.writes && self.shared.is_some() {
+            0x80000000
+        } else if e.writes {
+            0x4000000
+        } else {
+            65535
+        });
         ensure!((1..=8).contains(&self.workers), "Workers must be 1 to 8");
         ensure!(
             self.workers == 1 || e.functions["run"].result == Int,
@@ -1267,7 +1362,12 @@ mod tests {
     fn nominal_layouts_and_numeric_types() {
         let (asm, _) = pair(PAIR).compile().unwrap();
         for op in ["scvtf", "fmul", "fsqrt", "fdiv", "fadd"] {
-            assert!(asm.contains(op))
+            assert!(
+                crate::target::Target::Arm64
+                    .lower(&asm)
+                    .unwrap()
+                    .contains(op)
+            )
         }
         for body in [
             "A *a = alloc(B); return 1;",
@@ -1297,12 +1397,12 @@ mod tests {
     #[test]
     fn native_float_records_and_faults() {
         use crate::native;
-        use std::{fs, process::Command};
+        use std::process::Command;
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let (asm, runtime) = pair(PAIR).compile().unwrap();
-        fs::write(dir.join("run.s"), asm).unwrap();
-        native::assemble(dir, "run").unwrap();
+
+        native::assemble(dir, "run", &asm).unwrap();
         native::link_program(dir, &[], &[], &runtime, true).unwrap();
         native::check(dir, "run [2.25] [1.5]\nrun [-1.25,5] [-0.25]\n").unwrap();
         for input in ["[NaN]", "[1e999]", "[-1]", "[1,-0.0]", "[1e308,2]"] {
@@ -1320,7 +1420,12 @@ mod tests {
         let (asm, _) = source("int run() { return abs(input[0]); }")
             .compile()
             .unwrap();
-        assert!(asm.contains("negs x9, x0\n    b.vs Loverflow"));
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("negs x9, x0\n    b.vs Loverflow")
+        );
         assert!(source("int run() { return abs(NULL); }").compile().is_err());
     }
 
@@ -1391,8 +1496,18 @@ mod tests {
         ))
         .compile()
         .unwrap();
-        assert!(asm.contains("sub sp, sp, #352"));
-        assert!(asm.contains("sub x15, x29, #344"));
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("sub sp, sp, #352")
+        );
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("sub x15, x29, #344")
+        );
         assert!(
             source("int run(){int a=0;int a=1;return a;}")
                 .compile()
@@ -1439,8 +1554,18 @@ mod tests {
         let mut example = source(SHARED);
         example.shared = Some("prepare".into());
         let (asm, _) = example.compile().unwrap();
-        assert!(asm.contains("bl Lfn_prepare"));
-        assert!(asm.contains("b.lo Lreadonly"));
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("bl Lfn_prepare")
+        );
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("b.lo Lreadonly")
+        );
     }
 
     const SHARED: &str = r#"
@@ -1469,15 +1594,15 @@ mod tests {
     #[test]
     fn shared_arena_is_frozen_and_rebuilt_per_invocation() {
         use crate::native;
-        use std::{fs, process::Command};
+        use std::process::Command;
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let mut example = source(SHARED);
         example.shared = Some("prepare".into());
         example.workers = 3;
         let (asm, runtime) = example.compile().unwrap();
-        fs::write(dir.join("run.s"), asm).unwrap();
-        native::assemble(dir, "run").unwrap();
+
+        native::assemble(dir, "run", &asm).unwrap();
         native::link_program(dir, &[], &[], &runtime, true).unwrap();
         native::check(dir, "run [5] [18]\nrun [9] [30]\n").unwrap();
         for (input, reason) in [("[]", "returned null"), ("[1,2]", "write to shared record")] {
@@ -1501,8 +1626,18 @@ mod tests {
         }
         example.workers = 3;
         let (assembly, runtime) = example.compile().unwrap();
-        assert!(assembly.contains("ldr x0, [x28, #24]"));
-        assert!(assembly.contains("ldr x0, [x28, #32]"));
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&assembly)
+                .unwrap()
+                .contains("ldr x0, [x28, #24]")
+        );
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&assembly)
+                .unwrap()
+                .contains("ldr x0, [x28, #32]")
+        );
         assert!(runtime.contains("const WORKERS: usize = 3;"));
         let mut real = source("double run() { return 1.0; }");
         real.workers = 2;
@@ -1530,8 +1665,8 @@ mod tests {
         );
         example.workers = 3;
         let (asm, runtime) = example.compile().unwrap();
-        fs::write(dir.join("run.s"), asm).unwrap();
-        native::assemble(dir, "run").unwrap();
+
+        native::assemble(dir, "run", &asm).unwrap();
         native::link_program(dir, &[], &[], &runtime, true).unwrap();
         native::check(dir, "run [] [12]\n").unwrap();
         let export = |name: &str, input: &str| {
@@ -1570,8 +1705,18 @@ mod tests {
     #[test]
     fn typed_links_and_recursive_calls() {
         let (asm, _) = source(LIST).compile().unwrap();
-        assert!(asm.contains("bl Lfn_sum"));
-        assert!(asm.contains("cbz x0, Lnull"));
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("bl Lfn_sum")
+        );
+        assert!(
+            crate::target::Target::Arm64
+                .lower(&asm)
+                .unwrap()
+                .contains("cbz x0, Lnull")
+        );
         for body in [
             "Cell *p = input[0]; return 1;",
             "Cell *p = alloc(); p->next = 1; return 1;",
@@ -1600,12 +1745,12 @@ mod tests {
     #[test]
     fn native_list_aliases_cycles_and_faults() {
         use crate::native;
-        use std::{fs, process::Command};
+        use std::process::Command;
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let (asm, runtime) = source(LIST).compile().unwrap();
-        fs::write(dir.join("run.s"), asm).unwrap();
-        native::assemble(dir, "run").unwrap();
+
+        native::assemble(dir, "run", &asm).unwrap();
         native::link_program(dir, &[], &[], &runtime, true).unwrap();
         native::check(dir, "run [] [0]\nrun [11,-4] [7]\n").unwrap();
         for (input, reason) in [

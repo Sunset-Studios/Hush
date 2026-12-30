@@ -24,7 +24,8 @@ export async function bvh_test(gateway, model, root, native) {
   const spec = JSON.parse(await read("manifest.json"));
   console.log(spec.pointer.definitions);
   const asm = await read("run.s");
-  for (const name of ["build", "count"]) assert.ok(asm.split("bl Lfn_" + name + "\n").length >= 4);
+  for (const name of ["build", "count"])
+    assert.ok(asm.split("bl _hc_Lfn_" + name + "\n").length >= 4);
   if (!native) return;
   const binary = path.join(project, "build/program");
   const arch = execFileSync("file", [binary], { encoding: "utf8" });

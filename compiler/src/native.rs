@@ -25,14 +25,25 @@ pub fn command(cmd: &mut Command) -> Result<String> {
     any(target_os = "macos", target_os = "linux"),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-pub fn assemble(dir: &Path, name: &str) -> Result<()> {
+pub fn assemble(dir: &Path, name: &str, code: &crate::ir::Code) -> Result<()> {
     let target = crate::target::Target::select("host", true)?;
     let file = dir.join(format!("{name}.s"));
-    fs::write(&file, target.lower(&fs::read_to_string(&file)?)?)?;
+    fs::write(&file, target.lower(code)?)?;
     target.assemble(dir, name)
 }
 
-pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
+pub fn runtime(
+    names: &[&str],
+    arrays: &[&str],
+    records: &str,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut redirects = String::new();
+    for (old, new) in aliases {
+        if crate::identifier(old) && crate::identifier(new) {
+            redirects += &format!("{old:?} => {new:?},\n");
+        }
+    }
     let mut arms = String::new();
     for name in names {
         assert!(super::identifier(name));
@@ -80,6 +91,7 @@ pub fn runtime(names: &[&str], arrays: &[&str], records: &str) -> String {
                 }
             }"#
         } else {""})
+        .replace("/* aliases */", &redirects)
         .replace("/* operations */", &arms)
         .replace("/* arrays */", &kernels)
 }
@@ -95,12 +107,31 @@ pub fn link_program(
     records: &str,
     pointer: bool,
 ) -> Result<()> {
-    fs::write(dir.join("main.rs"), runtime(names, arrays, records))?;
+    let units = if pointer {
+        vec!["run".to_string()]
+    } else {
+        vec![]
+    };
+    link_units(dir, names, arrays, records, &units, &Default::default())
+}
+
+pub fn link_units(
+    dir: &Path,
+    names: &[&str],
+    arrays: &[&str],
+    records: &str,
+    units: &[String],
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    fs::write(
+        dir.join("main.rs"),
+        runtime(names, arrays, records, aliases),
+    )?;
     let mut cmd = Command::new("rustc");
     cmd.current_dir(dir)
         .args(["main.rs", "--edition=2024", "-o", "candidate"]);
-    if pointer {
-        cmd.arg("-Clink-arg=run.o");
+    for unit in units {
+        cmd.arg(format!("-Clink-arg={unit}.o"));
     }
     for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));
@@ -112,20 +143,47 @@ pub fn link_program(
 pub fn check(dir: &Path, cases: &str) -> Result<()> {
     let input = dir.join("cases");
     fs::write(&input, cases)?;
-    let mut child = Command::new(dir.join("candidate"))
+    let child = Command::new(dir.join("candidate"))
         .arg("--hush-check")
         .env_clear()
         .stdin(fs::File::open(input)?)
         .stderr(Stdio::piped())
         .spawn()?;
-    if child
-        .wait_timeout(Duration::from_secs(if cfg!(target_arch = "x86_64") {
-            60
-        } else {
-            5
-        }))?
-        .is_none()
-    {
+    // A retained example and its property check each execute the full
+    // program. Keep a bounded budget when several renders share a suite.
+    let runs = cases
+        .lines()
+        .filter(|line| line.starts_with("run ") || line.starts_with("probe "))
+        .count()
+        .clamp(1, 12) as u64;
+    let timeout = if cfg!(target_arch = "x86_64") {
+        60
+    } else {
+        5 * runs
+    };
+    finish(child, timeout)
+}
+
+pub fn output_digest(dir: &Path, args: &str) -> Result<String> {
+    let tmp = tempfile::tempdir_in(dir)?;
+    let output = tmp.path().join("output");
+    let child = Command::new(dir.join("candidate"))
+        .arg("--out")
+        .arg(&output)
+        .arg(args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    finish(child, 60)?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut fs::File::open(output)?, &mut hasher)?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
+    if child.wait_timeout(Duration::from_secs(timeout))?.is_none() {
         child.kill()?;
         child.wait()?;
         anyhow::bail!("native verification timed out")

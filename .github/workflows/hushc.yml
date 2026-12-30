@@ -1,7 +1,7 @@
 name: hushc native
 on:
   push:
-    branches: [experimental/hushc-phase1]
+    branches: [experimental/hushc-phase1, experimental/hushc-phase2]
     paths:
       - "compiler/**"
       - "desktop/gateway_compiler.js"
@@ -13,8 +13,16 @@ on:
 permissions:
   contents: read
 jobs:
-  linux-x86:
-    runs-on: ubuntu-latest
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cpu: x86_64
+          - os: macos-26
+            cpu: arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -27,17 +35,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: test "$(uname -m)" = x86_64
+      - run: test "$(uname -m)" = "${{ matrix.cpu }}"
       - run: cargo test --locked --manifest-path compiler/Cargo.toml
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: HUSHC_BIN="$PWD/compiler/target/debug/hushc" node --test tools/tests/hushc.test.js
-      - run: compiler/target/debug/hushc build compiler/examples/tidepool/Project.md
+      - name: Compare native Tidepool renders with and without optimization
+        run: |
+          project=compiler/examples/tidepool/Project.md
+          program=compiler/examples/tidepool/.Project.md.hushc/build/program
+          compiler/target/debug/hushc build "$project" --no-opt
+          "$program" --out "$RUNNER_TEMP/baseline.ppm" '[1]'
+          compiler/target/debug/hushc build "$project"
+          "$program" --out "$RUNNER_TEMP/optimized.ppm" '[1]'
+          cmp "$RUNNER_TEMP/baseline.ppm" "$RUNNER_TEMP/optimized.ppm"
 
   native:
     # Give the model trials the first two Mac slots. Run the regression suite
     # even if a model rejects or fails the challenge.
     needs: transport
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.ref_name == 'experimental/hushc-phase1' }}
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +163,7 @@ jobs:
           if-no-files-found: error
 
   transport:
+    if: github.ref_name == 'experimental/hushc-phase1'
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
@@ -180,4 +197,43 @@ jobs:
           name: transport-${{ matrix.model }}-${{ matrix.mode }}
           path: ${{ runner.temp }}/discovery
           include-hidden-files: true
+          if-no-files-found: warn
+
+  evolution:
+    if: github.ref_name == 'experimental/hushc-phase2' && (contains(github.event.head_commit.message, '[live-phase2]') || contains(github.event.head_commit.message, '[live-switchback]') || contains(github.event.head_commit.message, '[live-tidepool]'))
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(contains(github.event.head_commit.message, '[live-switchback]') && '["switchback"]' || contains(github.event.head_commit.message, '[live-tidepool]') && '["tidepool"]' || '["tidepool","switchback"]') }}
+    runs-on: ${{ matrix.project == 'switchback' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 75
+    env:
+      HUSHC_EVOLUTION: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            compiler
+            desktop
+            tools/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Isolate Markdown and build the native compiler
+        run: |
+          test "$(uname -m)" = arm64
+          mv compiler/examples/tidepool/Project.md "$RUNNER_TEMP/Tidepool.md"
+          mv compiler/examples "$RUNNER_TEMP/offline-examples"
+          mv compiler/tests/fixtures "$RUNNER_TEMP/offline-fixtures"
+          cargo build --locked --manifest-path compiler/Cargo.toml
+      - name: Compile successive Markdown revisions with Qwen through Hush
+        env:
+          HUSHC_EVIDENCE: ${{ runner.temp }}/evolution
+        run: bash tools/tests/hushc_live.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase2-${{ matrix.project }}-arm64
+          path: ${{ runner.temp }}/evolution
           if-no-files-found: warn

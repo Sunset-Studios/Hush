@@ -32,7 +32,11 @@ run_route() {
     if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
     if curl -fs http://127.0.0.1:18085/health >/dev/null; then
       export HUSH_CONTEXT_TOKENS=4096 HUSHC_BIN="$PWD/compiler/target/debug/hushc"
-      node tools/tests/hushc_live.mjs "$@"
+      if [[ -n ${HUSHC_EVOLUTION:-} ]]; then
+        node tools/tests/hushc_live_evolution.mjs
+      else
+        node tools/tests/hushc_live.mjs "$@"
+      fi
       grep 'POST /v1/chat/completions' "$work/server.log"
       kill "$server_pid"
       wait "$server_pid" || true
@@ -46,5 +50,6 @@ run_route() {
 
 echo "Direct Hush gateway"
 run_route --direct
+[[ -z ${HUSHC_EVOLUTION:-} ]] || exit 0
 echo "Hush with LiteLLM"
 run_route

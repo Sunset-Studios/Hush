@@ -1,14 +1,20 @@
-mod arm64;
 mod arrays;
+mod flow;
 mod grid;
+mod ir;
 mod model;
 mod native;
+mod operations;
+mod optimize;
 mod pointers;
 mod project;
 mod records;
+mod semantic;
 mod spec;
+mod ssa;
 mod structured;
 mod target;
+mod units;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -34,7 +40,12 @@ struct Assembly {
 }
 
 struct Compiler {
+    properties: semantic::Requests,
+    evolution: semantic::Evolution,
+    inputs: spec::Documents,
+    verification: std::collections::BTreeMap<String, String>,
     target: target::Target,
+    optimize: bool,
     model: Option<String>,
     offline: bool,
     file: Option<PathBuf>,
@@ -82,6 +93,23 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 }
 
 impl Compiler {
+    // Phase 1 keyed responses by the exact model prompt. A compatibility
+    // hit still passes through the parser and normal verification before
+    // being saved under the current key. Never send old prompts to a model.
+    fn cached_instructions(
+        &self,
+        path: &Path,
+        previous: impl FnOnce() -> Result<String>,
+    ) -> Result<Option<Assembly>> {
+        if self.fresh {
+            return Ok(None);
+        }
+        if path.exists() {
+            return read_json(path);
+        }
+        read_json(&self.cache.join(previous()?))
+    }
+
     fn lock_path(&self, root: &Path) -> PathBuf {
         if self.bridge {
             self.cache.join("hushc.lock")
@@ -136,7 +164,7 @@ impl Compiler {
             .into())
     }
 
-    fn analyze(&self, docs: spec::Documents) -> Result<Program> {
+    fn analyze(&mut self, docs: spec::Documents) -> Result<Program> {
         let array_project = docs.values().any(|s| {
             s.split(|c: char| !c.is_alphanumeric()).any(|word| {
                 matches!(
@@ -220,6 +248,11 @@ impl Compiler {
 For temporary records declare top-level "structures":[{"id":"pair","fields":["left","right"]}] using the requested names in field order. Set "scratch":"pair" on the custom array operation to use a resizable table of these records. All fields are signed i64."#;
         }
         let key = hash((&docs, &prompt, self.bridge, env!("CARGO_PKG_VERSION")))?;
+        if pointer_project {
+            for (name, text) in &docs {
+                self.inputs.insert(name.clone(), hash((&prompt, text))?);
+            }
+        }
         let manifest = self.cache.join("manifest.json");
         let previous: Option<Program> = read_json(&manifest)?;
         let mut program = if !self.fresh
@@ -229,9 +262,22 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             self.event("Reusing manifest");
             cached
         } else {
+            // An emit may have replaced manifest.json with a preview. Only
+            // inherit examples from a verified native build when available.
+            let graph: Option<semantic::Graph> = read_json(&self.cache.join("graph.json"))?;
+            let previous = if let Some(g) = &graph {
+                Some(g.baseline(&self.cache)?)
+            } else {
+                previous
+            };
             self.event(format!("Analyzing {} documents", docs.len()));
             let mut p: Program = if self.bridge && pointer_project {
-                self.pointer_program(&docs, &prompt)?
+                self.pointer_program(
+                    &docs,
+                    &prompt,
+                    graph.as_ref(),
+                    previous.as_ref().and_then(|p| p.pointer.as_ref()),
+                )?
             } else if self.bridge && index_project {
                 self.index_program(&docs)?
             } else if self.bridge {
@@ -265,6 +311,29 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         program.invariants.sort();
         save(&self.cache.join("pending"), key.as_bytes())?;
         Ok(program)
+    }
+
+    // Stage both representations together. Only publish after verification.
+    fn lower(&self, dir: &Path, id: &str, code: &[ir::Inst]) -> Result<()> {
+        use std::io::BufWriter;
+        let optimized;
+        let code = if self.optimize {
+            optimized = optimize::optimize(code);
+            &optimized[..]
+        } else {
+            code
+        };
+        let asm = self.target.emit(code, self.optimize)?;
+        let mut dump = BufWriter::new(fs::File::create(dir.join(format!("{id}.ir")))?);
+        for inst in code {
+            writeln!(dump, "{inst:?}")?;
+        }
+        dump.flush()?;
+        fs::write(dir.join(format!("{id}.s")), &asm)?;
+        if self.native {
+            self.object(dir, id, &asm)?;
+        }
+        Ok(())
     }
 
     fn object(&self, dir: &Path, id: &str, text: &str) -> Result<()> {
@@ -302,19 +371,25 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                     .collect::<Vec<_>>()
             );
         }
-        let generator = if program.indexes.iter().any(|index| {
+        let (generator, previous) = if program.indexes.iter().any(|index| {
             index
                 .keys
                 .iter()
                 .any(|key| key.helper.as_deref() == Some(id))
         }) {
-            include_str!("../prompts/project.md")
+            (
+                include_str!("../prompts/project.md"),
+                include_str!("../prompts/phase1/project.md"),
+            )
         } else {
-            GENERATE
+            (GENERATE, include_str!("../prompts/phase1/generate.md"))
         };
         let key = hash((&contract, generator, self.bridge, env!("CARGO_PKG_VERSION")))?;
         let cache = self.cache.join(format!("{key}.json"));
-        let mut cached: Option<Assembly> = if self.fresh { None } else { read_json(&cache)? };
+        let mut cached = self.cached_instructions(&cache, || {
+            let old = hash((&contract, previous, self.bridge, env!("CARGO_PKG_VERSION")))?;
+            Ok(format!("{old}.json"))
+        })?;
         let mut failure = Value::Null;
         for attempt in 0..=3 {
             let response = if let Some(assembly) = cached.take() {
@@ -328,7 +403,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                     format!("{generator}\n{REPAIR}")
                 };
                 if !allowed.is_empty() {
-                    prompt += "\nUse call NAME for declared dependencies. Pass x0 and x1. x0 receives the result. x1 is cleared and x9 to x15 survive. Errors propagate.";
+                    prompt += "\nUse call NAME for declared dependencies. Pass r0 and r1. r0 receives the result. r1 is cleared and r9 to r15 survive. Errors propagate.";
                 }
                 self.request(
                     &prompt,
@@ -342,11 +417,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             };
             let result = (|| -> Result<()> {
                 let body: Assembly = structured::decode(&response)?;
-                let text = arm64::generate(id, &body.instructions, false, &allowed, &[])?;
-                let text = self.target.lower(&text)?;
-                fs::write(dir.join(format!("{id}.s")), &text)?;
+                let ir = operations::generate(id, &body.instructions, false, &allowed, &[])?;
+                self.lower(dir, id, &ir)?;
                 if self.native {
-                    self.object(dir, id, &text)?;
                     native::link(dir, linked, &[])?;
                     native::check(dir, tests)?;
                 }
@@ -394,8 +467,17 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let key = hash((op, &contracts, &program.invariants, KERNEL, fields))?;
         let cache = self.cache.join(format!("kernel-{key}.json"));
         let custom = op.mode == arrays::Mode::Custom;
-        let mut cached: Option<Assembly> = if custom && !self.fresh {
-            read_json(&cache)?
+        let mut cached = if custom {
+            self.cached_instructions(&cache, || {
+                let old = hash((
+                    op,
+                    &contracts,
+                    &program.invariants,
+                    include_str!("../prompts/phase1/kernel.md"),
+                    fields,
+                ))?;
+                Ok(format!("kernel-{old}.json"))
+            })?
         } else {
             None
         };
@@ -416,11 +498,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             };
             let result = (|| -> Result<()> {
                 let code: Assembly = structured::decode(&body)?;
-                let text = arm64::generate(id, &code.instructions, true, &allowed, fields)?;
-                let text = self.target.lower(&text)?;
-                fs::write(dir.join(format!("{id}.s")), &text)?;
+                let ir = operations::generate(id, &code.instructions, true, &allowed, fields)?;
+                self.lower(dir, id, &ir)?;
                 if self.native {
-                    self.object(dir, id, &text)?;
                     native::link(dir, &helpers, &[id])?;
                     native::check(dir, tests)?;
                 }
@@ -445,14 +525,14 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         unreachable!()
     }
 
-    fn build(&self, root: &Path) -> Result<PathBuf> {
+    fn build(&mut self, root: &Path) -> Result<PathBuf> {
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.cache.join("lock"))?;
         lock.try_lock().context("another hushc build is running")?;
-        let docs = if let Some(file) = &self.file {
+        let mut docs = if let Some(file) = &self.file {
             ensure!(
                 file.metadata()?.len() <= 65536,
                 "Markdown file exceeds 64 KiB"
@@ -473,6 +553,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             spec::documents(root)?
         };
+        self.properties = semantic::extract_properties(&mut docs)?;
+        self.evolution = semantic::Evolution::extract(&mut docs)?;
+        self.verification = semantic::extract(&mut docs)?;
         if let Some(text) = docs.get("Task.md") {
             ensure!(docs.len() == 1, "use Task.md alone");
             return self.task(root, text, false);
@@ -501,11 +584,19 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             && text.lines().any(|line| line.starts_with("## "))
             && !text.starts_with("# Program ")
         {
-            ensure!(
-                docs.len() == 1,
-                "use only Project.md in a section-based project"
-            );
-            let (program, bytes) = self.project(root, text)?;
+            let mut project = text.clone();
+            for (name, body) in &docs {
+                if name == "Project.md" {
+                    continue;
+                }
+                ensure!(
+                    body.trim_start().starts_with("## "),
+                    "start {name} with a ## section heading"
+                );
+                project.push('\n');
+                project.push_str(body.trim_start());
+            }
+            let (program, bytes) = self.project(root, &project)?;
             (program, Some(bytes))
         } else {
             (self.analyze(docs)?, None)
@@ -520,6 +611,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         lockfile: Option<Vec<u8>>,
         checks: &str,
     ) -> Result<PathBuf> {
+        let (mut graph, retained) = semantic::Graph::plan(self, &program, checks)?;
         let output = directory(&root.join("build"))?;
         let stage = tempfile::tempdir_in(&output)?;
         let dir = stage.path();
@@ -527,32 +619,33 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let mut cases = String::new();
         for op in program.order()? {
             let tests = spec::cases(op);
-            self.operation(
-                op,
-                &program,
-                &program.dependencies(&[&op.id])?,
-                &program.invariants,
-                dir,
-                &tests,
-            )?;
+            if !graph.reuse(self, dir, &op.id)? {
+                self.operation(
+                    op,
+                    &program,
+                    &program.dependencies(&[&op.id])?,
+                    &program.invariants,
+                    dir,
+                    &tests,
+                )?;
+            }
             names.push(op.id.as_str());
             cases += &tests;
         }
         let mut kernels = vec![];
         for op in &program.arrays {
             let tests = op.cases()?;
-            self.kernel(op, &program, dir, &tests)?;
+            if !graph.reuse(self, dir, &op.id)? {
+                self.kernel(op, &program, dir, &tests)?;
+            }
             kernels.push(op.id.as_str());
             cases += &tests;
         }
+        let mut units = vec![];
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
-            let (assembly, runtime) = source.compile()?;
-            let assembly = self.target.lower(&assembly)?;
-            fs::write(dir.join("run.s"), &assembly)?;
-            if self.native {
-                self.object(dir, "run", &assembly)?;
-            }
+            let (ir, runtime) = source.compile()?;
+            units = self.typed_units(dir, &ir, &mut graph)?;
             for (input, expected) in &source.tests {
                 cases += &format!(
                     "run {} {}\n",
@@ -580,18 +673,20 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             }
         }
         cases.push_str(checks);
+        cases.push_str(&retained);
         let path = output.join(&program.name);
         if self.native {
             self.event(format!(
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link_program(dir, &names, &kernels, &records, program.pointer.is_some())?;
+            native::link_units(dir, &names, &kernels, &records, &units, &graph.aliases)?;
             native::check(dir, &cases)?;
+            graph.check_outputs(dir, true)?;
         } else {
             fs::write(
                 dir.join("main.rs"),
-                native::runtime(&names, &kernels, &records),
+                native::runtime(&names, &kernels, &records, &graph.aliases),
             )?;
             fs::write(dir.join("cases"), cases)?;
         }
@@ -600,8 +695,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             .chain(kernels)
             .chain(program.pointer.as_ref().map(|_| "run"))
         {
-            let file = format!("{name}.s");
-            fs::rename(dir.join(&file), self.cache.join(file))?;
+            graph.record(dir, name)?;
+            for extension in ["s", "ir"] {
+                let file = format!("{name}.{extension}");
+                fs::rename(dir.join(&file), self.cache.join(file))?;
+            }
         }
         for file in ["main.rs", "cases"] {
             fs::rename(dir.join(file), self.cache.join(file))?;
@@ -621,8 +719,8 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             fs::rename(self.cache.join("pending"), self.cache.join("input"))?;
         }
+        graph.publish(self, dir, &path)?;
         if self.native {
-            fs::rename(dir.join("candidate"), &path)?;
             Ok(path)
         } else {
             Ok(self.cache.clone())
@@ -635,6 +733,7 @@ fn main() -> Result<()> {
     let mut raw = env::args().skip(1);
     let mut model = None;
     let mut arch = None;
+    let mut optimize = true;
     while let Some(arg) = raw.next() {
         match arg.as_str() {
             "--" => {
@@ -643,17 +742,18 @@ fn main() -> Result<()> {
                 break;
             }
             "--model" => model = Some(raw.next().context("missing model name")?),
+            "--no-opt" => optimize = false,
             "--target" => arch = Some(raw.next().context("missing architecture")?),
             _ => args.push(arg),
         }
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!(
-            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc inspect PROJECT [--assembly] Show definitions or cached assembly\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
+            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64 --no-opt\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc verify PROJECT [OP]    Check the last verified binary without rebuilding\n  hushc inspect PROJECT [--assembly|--ir|--graph] Show definitions, IR, assembly or dependencies\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
         );
         return Ok(());
     }
-    let usage = "hushc <export|build|emit|test|run|inspect|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
+    let usage = "hushc <export|build|emit|test|run|inspect|verify|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
     let [action, project, extra @ ..] = args.as_slice() else {
         bail!("{usage}")
     };
@@ -685,9 +785,26 @@ fn main() -> Result<()> {
         root
     };
     let cache = directory(&root.join(".hush"))?;
+    if action == "verify" {
+        ensure!(extra.len() <= 1, "use hushc verify PROJECT [OP]");
+        return semantic::verify(&root, &cache, extra.first());
+    }
     if action == "inspect" {
+        if extra == ["--graph"] {
+            let graph = cache.join("graph.json");
+            println!(
+                "{}",
+                fs::read_to_string(if graph.exists() {
+                    graph
+                } else {
+                    cache.join("preview.json")
+                })?
+            );
+            return Ok(());
+        }
         let manifest = fs::read_to_string(cache.join("manifest.json"))?;
-        if extra == ["--assembly"] {
+        if extra == ["--assembly"] || extra == ["--ir"] {
+            let ext = if extra == ["--ir"] { "ir" } else { "s" };
             let program: Program = serde_json::from_str(&manifest)?;
             for name in program
                 .order()?
@@ -698,12 +815,15 @@ fn main() -> Result<()> {
             {
                 ensure!(identifier(name), "invalid cached operation");
                 println!(
-                    "// {name}.s\n{}",
-                    fs::read_to_string(cache.join(format!("{name}.s")))?
+                    "// {name}.{ext}\n{}",
+                    fs::read_to_string(cache.join(format!("{name}.{ext}")))?
                 );
             }
         } else {
-            ensure!(extra.is_empty(), "use hushc inspect PROJECT [--assembly]");
+            ensure!(
+                extra.is_empty(),
+                "use hushc inspect PROJECT [--assembly|--ir]"
+            );
             println!("{manifest}");
         }
         return Ok(());
@@ -759,8 +879,13 @@ fn main() -> Result<()> {
     let changed_model = model
         .as_ref()
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
-    let compiler = Compiler {
+    let mut compiler = Compiler {
+        properties: Default::default(),
+        evolution: Default::default(),
+        inputs: Default::default(),
+        verification: Default::default(),
         target,
+        optimize,
         file,
         offline,
         bridge: bridge || model.is_some() || offline,

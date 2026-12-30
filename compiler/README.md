@@ -80,6 +80,7 @@ OpenAI-compatible server, use the model name served by your endpoint.
 hushc build Math.md --model qwen2.5-coder:7b
 hushc test Math.md
 hushc run Math.md -- '[-2.5,1,1.5,1.5]'
+hushc inspect Math.md --ir
 hushc inspect Math.md --assembly
 ```
 
@@ -105,6 +106,115 @@ The compiler zeroes omitted elements, checks indices and exposes `bins.length`.
 Each call has its own storage with a 4,080-byte limit across locals.
 Arrays stay inside the function. Input buffers can still vary in length.
 
+## Change a program safely
+
+Build a directory to work across multiple Markdown files. Public operation names
+are stable identities, so you can move an operation to another file. For a
+section-based project, keep the title in `Project.md` and start each additional
+file with a unique `## Section` heading. A single-file build has its own history.
+
+Try adding a file called `Checks.md` to a copy of `examples/totals` after
+building it once. The first line reserves the file for independent tests.
+hushc excludes these examples from the planning prompt.
+
+```md
+# Verification
+## add
+- 20 22 -> 42
+## sum
+- [2, 4] -> [2, 6]
+```
+
+```sh
+hushc build totals
+hushc inspect totals --graph
+hushc verify totals sum
+```
+
+In Hush, use `/hushc inspect --graph` for a summary and `/hushc verify sum` to
+recheck one operation. Omit `sum` to run every check.
+
+The graph shows dependencies, changed components and their callers (`affected`),
+and which compiled units were reused (`reused`). Scalar and array operations
+compile separately. The typed frontend still checks the whole program, then
+optimizes and assembles one object per function plus a runtime entry object.
+A caller can be affected and still reuse its object if its IR is unchanged.
+Every native build links and runs the full suite.
+`verify` runs all checks or one operation against the last verified binary
+without rebuilding or contacting a model. Use `run` as the operation for
+typed programs, including output byte probes.
+
+Keep `.hush/` with your project. It stores the verified graph, previous
+examples and history locally. Removing an example leaves its check in force.
+Contradictory expected results, missing public operations, removed manifest
+invariants and failed checks block publication. General manifest invariants
+are compared as text. For an intentional
+breaking change, start a new project directory with the revised specifications.
+`emit` writes a preview and never advances the verified graph.
+
+## Protect behavior across edits
+
+Add a Markdown file starting with `# Properties` to test behavior beyond
+individual examples. For the totals example, try the following.
+
+```md
+# Properties
+## add
+- Swapping the inputs must not change the result.
+## sum
+- Preserve length.
+```
+
+Binary integer operations support commutativity and idempotence
+(`f(x, x) = x`). Arrays support length preservation, sorted output and
+permutations. Use `The result must be at least 0.` or `The result must be at most 100.`
+for inclusive integer bounds on successful results. Checks cover recorded
+inputs, an 81-pair integer grid and five sample arrays where applicable.
+Typed `run` and index bounds use recorded inputs only.
+
+With a model, hushc can translate other wording into these checks. Inspect
+`properties` in the graph to review that interpretation. Conflicting bounds
+are rejected before linking. A counterexample blocks publication. These are
+sampled tests, not proofs. Verified properties persist even if the file is removed.
+
+### Keep exported files identical
+
+For deterministic output, add this to a properties file before changing a
+known-good program. The example protects Tidepool's one-sample preview.
+
+```md
+# Properties
+## run
+- Preserve the exact output bytes for [1].
+```
+
+The first successful native build records a BLAKE3 digest for that input.
+Later builds and `verify run` regenerate the file in temporary storage and
+compare every byte through its digest. A mismatch blocks publication even
+when the return value still matches. Use up to eight inputs. Each export
+has a 60-second timeout and runs separately from numeric checks.
+
+### Rename, split or merge
+
+For a public rename, change the operation in the specification and add a
+separate Markdown file like this one.
+
+```md
+# Evolution
+- sum -> prefix
+```
+
+The old command still works. Its examples and properties follow `prefix`.
+For a split, use `- sum -> prefix, helper`. The first target owns the old
+contract and both record their origins. For a merge, use `- left, right -> combined`.
+Both contracts must pass. Apply one transition per build. After a successful
+build the graph remembers aliases, so you can remove the migration file.
+
+hushc automatically recognizes unique private function and record renames
+when only the name changes. Use `fn/name` and `type/Name` for explicit
+private mappings. Record layouts, call signatures, counters and compiler
+settings can affect object reuse.
+
 ## Assembly targets
 
 `hushc emit Math.md --target x86_64` generates assembly without linking or
@@ -112,11 +222,37 @@ running checks. Use `arm64` (the emit default) or `host` for other targets.
 Inspect the result with `hushc inspect Math.md --assembly`. Native commands
 require a matching host. Cross-linking and 32-bit x86 are unsupported.
 
-To add an ISA, extend [Target](src/target.rs) with selection, lowering and
-assembler options. The [x86-64 backend](src/target/x86.rs) translates the
-validated A64 instruction subset into System V assembly using stack slots
-for virtual registers. This favors correctness over speed. The [runtime and
-linker](src/native.rs) are shared across targets.
+Both frontends produce the same [intermediate representation](src/ir.rs)
+(IR). It describes virtual registers, operations, branches, memory access
+and function calls. `hushc inspect Math.md --ir` shows the last successful
+build or emit. This diagnostic format can change between compiler versions.
+
+The [ARM64](src/target/arm64.rs) and [x86-64](src/target/x86.rs) backends
+each translate IR directly to native assembly. Each owns its calling convention,
+frame layout and instruction selection. To add an ISA, implement the IR
+operations in a new backend and register it in [Target](src/target.rs).
+The [runtime and linker](src/native.rs) are shared.
+
+## Compare optimized builds
+
+Optimization is on by default. The shared pass folds integer constants,
+removes overwritten values and replaces short stack round trips with copies
+when safe. A control-flow graph and integer static single assignment (SSA)
+analysis propagate constants through branches and loops when incoming values
+agree. The x86-64 backend uses liveness to share registers among scratch slots,
+spills excess values and tracks when comparisons need saving across branches. ARM64 keeps its existing register mapping.
+
+Use `--no-opt` with `build`, `test`, `run` or `emit` to disable these passes.
+Both paths run the same checks during native builds. Inspect each result
+before the next build replaces it.
+
+```sh
+hushc emit Math.md --target x86_64 --no-opt
+hushc inspect Math.md --ir > before.ir
+hushc emit Math.md --target x86_64
+hushc inspect Math.md --ir > after.ir
+diff -u before.ir after.ir
+```
 
 ## Render Tidepool
 
