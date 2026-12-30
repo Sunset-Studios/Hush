@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub const EXCHANGE: &str = include_str!("../prompts/exchange.md");
 pub const PROMPT: &str = include_str!("../prompts/application.md");
 
+pub(crate) mod behavior;
 mod bindings;
 mod canvas;
 mod discovery;
@@ -38,22 +39,36 @@ impl Plan {
             None => String::from(
                 "const POOL:Option<(usize,usize,[u8;3])>=None;
                  const PANEL:Option<[usize;4]>=None;
-                 fn batch(_: &mut [Row])->Result<(),String>{Ok(())}",
+                 #[derive(Default)] struct Native; impl Native {fn remove(&self,_:usize){} fn step(&mut self,_: &mut [Row])->Result<(),String>{Ok(())}}",
             ),
         };
-        Ok(self.plan.runtime()?.replace("/* batch */", &batch).replace(
-            "/* window */",
-            &bindings::emit(
-                self.bindings.as_ref(),
-                self.discovery.as_ref(),
-                &self.foreign,
-            )?,
-        ))
+        Ok(self
+            .plan
+            .runtime()?
+            .replace("/* batch */", &batch)
+            .replace(
+                "/* rules */",
+                &self
+                    .behavior
+                    .as_ref()
+                    .map(behavior::Lock::emit)
+                    .unwrap_or_default(),
+            )
+            .replace(
+                "/* window */",
+                &bindings::emit(
+                    self.bindings.as_ref(),
+                    self.discovery.as_ref(),
+                    &self.foreign,
+                )?,
+            ))
     }
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) behavior: Option<behavior::Lock>,
     fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) batch: Option<batch::Lock>,
@@ -94,11 +109,14 @@ impl Compiler {
         library: Option<&str>,
         foreign: Option<&str>,
     ) -> Result<PathBuf> {
+        let (brief, behavior) = brief
+            .split_once("\n## Behavior\n")
+            .map_or((brief, None), |(a, b)| (a, Some(b.trim())));
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
         let canvas = name == "Canvas.md";
         let prompt = if canvas { CANVAS } else { PROMPT };
-        let saved = if self.fresh {
+        let mut saved = if self.fresh {
             None
         } else {
             read_json::<Value>(&self.lock_path(root))?
@@ -106,7 +124,8 @@ impl Compiler {
                 .map(serde_json::from_value::<Plan>)
                 .transpose()?
         };
-        let batch = if canvas && foreign.is_none() {
+        let previous = saved.as_mut().and_then(|s| s.behavior.take());
+        let mut batch = if canvas && foreign.is_none() {
             self.batch(brief, saved.as_ref().and_then(|s| s.batch.as_ref()))?
         } else {
             None
@@ -159,6 +178,7 @@ impl Compiler {
             Plan {
                 fingerprint,
                 plan: b.canvas()?,
+                behavior: None,
                 batch: None,
                 bindings: cached.and_then(|c| c.bindings),
                 discovery: None,
@@ -172,6 +192,7 @@ impl Compiler {
             self.event("Planning the 2D application");
             let mut reply = self.request(prompt, Value::String(brief.into()))?;
             Plan {
+                behavior: None,
                 batch: None,
                 bindings: None,
                 discovery: None,
@@ -256,6 +277,20 @@ impl Compiler {
         } else {
             None
         };
+        if let Some(text) = behavior {
+            ensure!(!text.is_empty(), "describe the behavior");
+            snapshot.behavior = Some(self.behavior(
+                text,
+                &snapshot.plan,
+                batch.as_ref().map(|b| b.pin.as_str()),
+                previous,
+            )?);
+        }
+        if let (Some(b), Some(flow)) = (&mut batch, &mut snapshot.behavior)
+            && flow.removes()
+        {
+            b.bind_release(self, &mut flow.release)?;
+        }
         snapshot.batch = batch;
         snapshot.foreign = locks;
         snapshot.plan.imports = imports;

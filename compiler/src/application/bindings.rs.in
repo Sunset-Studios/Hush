@@ -99,7 +99,7 @@
     fn run_commands(commands: &[String]) -> Result<(), String> {
         let mut w = World::create()?;
         for command in commands {
-            if let Some(n) = command.strip_prefix("step ") {
+            if command=="reset" { w=World::create()?; } else if let Some(n) = command.strip_prefix("step ") {
                 for _ in 0..frames(n)? {
                     w.step()?;
                 }
@@ -178,6 +178,7 @@
             if let Some(grid) = &mut self.grid {
                 grid.ids = ids;
             }
+            self.native=Native::default();
             self.rows = rows;
             self.tick = tick;
             Ok(())

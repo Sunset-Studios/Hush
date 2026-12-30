@@ -268,7 +268,7 @@ impl Graph {
         deps.extend(
             self.nodes
                 .iter()
-                .filter(|(_, n)| n.kind == "batch")
+                .filter(|(_, n)| matches!(n.kind.as_str(), "batch" | "behavior"))
                 .map(|(id, _)| id.clone()),
         );
         if let Some(shared) = &source.shared {
@@ -350,6 +350,14 @@ impl Graph {
                         b,
                         deps,
                     )?;
+                }
+                if let Some(flow) = &app.behavior {
+                    let deps = app
+                        .batch
+                        .iter()
+                        .map(|b| format!("batch/{}", b.package))
+                        .collect();
+                    g.insert("behavior/events", "behavior", "Behavior", flow, deps)?;
                 }
                 for f in app.foreign_nodes() {
                     let package = format!("package/{}", f.package);

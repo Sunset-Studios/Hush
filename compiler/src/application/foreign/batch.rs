@@ -1,4 +1,4 @@
-//! A synchronous batch owns its C handles for a single tick. Persistent
+//! A world owns a single library session until teardown or replacement. Its
 //! numeric columns can be saved, restored and replayed without C pointers.
 use super::*;
 use crate::ir::Prototype;
@@ -6,6 +6,7 @@ use abi::Api;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
+pub(crate) const RELEASE: &str = include_str!("../../../prompts/release.md");
 pub(crate) const SESSION: &str = include_str!("../../../prompts/session.md");
 pub(crate) const ARGUMENTS: &str = include_str!("../../../prompts/arguments.md");
 pub(crate) const RECORDS: &str = include_str!("../../../prompts/records.md");
@@ -60,6 +61,10 @@ pub(crate) struct Lock {
     sdk: PathBuf,
     #[serde(skip)]
     source: String,
+    #[serde(skip)]
+    header: String,
+    #[serde(skip)]
+    can_remove: bool,
 }
 
 fn paths(api: &Api, record: &str) -> Result<BTreeMap<String, String>> {
@@ -267,12 +272,12 @@ impl Pool {
     }
 }
 
-fn object(properties: Value) -> Value {
+pub(in crate::application) fn object(properties: Value) -> Value {
     let keys = properties.as_object().unwrap().keys().collect::<Vec<_>>();
     json!({"type":"object","properties":properties,"required":keys,"additionalProperties":false})
 }
 
-fn list(items: Value, min: usize, max: usize) -> Value {
+pub(in crate::application) fn list(items: Value, min: usize, max: usize) -> Value {
     json!({"type":"array","items":items,"minItems":min,"maxItems":max})
 }
 
@@ -383,7 +388,7 @@ fn pool_schema(fixed: bool) -> Value {
 }
 
 impl Compiler {
-    fn select_batch<T: DeserializeOwned>(
+    pub(in crate::application) fn select_batch<T: DeserializeOwned>(
         &self,
         system: &str,
         question: String,
@@ -601,6 +606,8 @@ impl Compiler {
             declarations,
             sdk,
             source: String::new(),
+            header: header.to_owned(),
+            can_remove: false,
         };
         lock.source = lock.emit(&api, header)?;
         Ok(Some(lock))
@@ -608,6 +615,75 @@ impl Compiler {
 }
 
 impl Lock {
+    pub(in crate::application) fn bind_release(
+        &mut self,
+        compiler: &Compiler,
+        saved: &mut Option<String>,
+    ) -> Result<()> {
+        let path = self.sdk.join("include").join(&self.header);
+        let api = Api::load(&path)?;
+        let handle = &self.declarations[&self.session.create].result;
+        let candidates = api
+            .functions
+            .iter()
+            .filter(|(_, f)| f.result == "void" && f.args.len() == 1 && &f.args[0].0 == handle)
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>();
+        ensure!(
+            !candidates.is_empty(),
+            "no single-object release declaration"
+        );
+        if saved.is_none() {
+            ensure!(compiler.bridge, "use a model to select a destructor");
+            #[derive(Deserialize)]
+            struct Choice {
+                release: Option<String>,
+            }
+            let docs = fs::read_to_string(path)?;
+            let options = docs
+                .lines()
+                .filter(|line| {
+                    candidates.iter().any(|n| line.contains(&format!(" {n}(")))
+                        && line.contains(");")
+                })
+                .take(32)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let choice: Choice = compiler.select_batch(
+                RELEASE,
+                format!(
+                    "{} returns {handle}. Candidates: {candidates:?}\n{options}",
+                    self.session.create
+                ),
+                object(json!({"release":{"anyOf":[{"enum":candidates},{"type":"null"}]}})),
+                |_: &Choice| Ok(()),
+            )?;
+            *saved = choice.release;
+        }
+        let name = saved
+            .as_deref()
+            .context("library has no documented individual release")?;
+        ensure!(
+            candidates.contains(&name),
+            "invalid destructor for {handle}"
+        );
+        self.declarations
+            .insert(name.to_owned(), api.functions[name].clone());
+        self.can_remove = true;
+        self.source += &format!(
+            r#"
+void hc_remove(size_t slot) {{
+    if(live && slot<{} && handles[slot]) {{
+        {name}(handles[slot]);
+        handles[slot]=NULL;
+        if(trace) fprintf(stderr,"native release %zu\n",slot);
+    }}
+}}
+"#,
+            self.pool.capacity
+        );
+        Ok(())
+    }
     fn names(&self) -> Vec<String> {
         self.columns
             .axes
@@ -669,12 +745,37 @@ impl Lock {
     }
 
     pub(crate) fn runtime(&self) -> Result<String> {
+        let remove = if self.can_remove {
+            "unsafe extern \"C\" { fn hc_remove(slot:usize); } if self.0 {unsafe {hc_remove(slot)}}"
+        } else {
+            "let _=slot;"
+        };
         Ok(format!(
             r#"
-            unsafe extern "C" {{fn hc_batch(data:*mut f64,count:usize)->i32;}}
-            fn batch(rows:&mut [Row])->Result<(),String>{{
-                if unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len())}}!=0{{return Err("native batch failed".into());}}
-                Ok(())
+            unsafe extern "C" {{
+                fn hc_batch(data:*mut f64,count:usize,first:i32)->i32;
+                fn hc_close();
+            }}
+            #[derive(Default)]
+            struct Native(bool);
+            impl Drop for Native {{
+                fn drop(&mut self) {{
+                    if self.0 {{ unsafe {{hc_close()}} }}
+                }}
+            }}
+            impl Native {{
+                fn remove(&self,slot:usize){{{remove}}}
+                fn step(&mut self,rows:&mut [Row])->Result<(),String>{{
+                    // C borrows the numeric rows only for this call. Only the owner
+                    // of a successfully opened global session may close it.
+                    let status=unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len(),i32::from(!self.0))}};
+                    self.0=status==0;
+                    match status {{
+                        0=>Ok(()),
+                        2=>Err("native session already owned".into()),
+                        _=>Err("native session failed".into())
+                    }}
+                }}
             }}
             const POOL:Option<(usize,usize,[u8;3])>=Some(({}, {}, {:?}));
             const PANEL:Option<[usize;4]>={:?};
@@ -696,8 +797,31 @@ impl Lock {
         let stride = self.names().len() + 1;
         let capacity = self.pool.capacity;
         let mut code = format!(
-            "#include <math.h>\n#include <stddef.h>\n#include <float.h>\n#include \"{header}\"\nint hc_batch(double *data,size_t n){{\nif(n>{capacity}) return 1;\n{ty} handles[{capacity}]={{0}};\nint status=1;\n{}();\n",
-            s.begin
+            r#"#include <math.h>
+#include <stddef.h>
+#include <float.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "{header}"
+static {ty} handles[{capacity}];
+static int live, trace;
+void hc_close(void) {{
+    if (!live) return;
+    {}();
+    for (size_t i=0;i<{capacity};i++) handles[i]=NULL;
+    live=0;
+    if(trace) fprintf(stderr,"native close\n");
+}}
+int hc_batch(double *data,size_t n,int first) {{
+    if(first && live) return 2;
+    if(n>{capacity}) goto done;
+    if(first) {{
+        trace=getenv("HUSHC_TRACE_NATIVE")!=NULL;
+        {}();
+        live=1;
+        if(trace) fprintf(stderr,"native open\n");
+"#,
+            s.end, s.begin
         );
         for (name, v) in &s.configure {
             code += &format!("{name}({});\n", args(v)?);
@@ -715,11 +839,12 @@ impl Lock {
                 code += &format!("fixed->{field}={};\n", literal(value)?);
             }
         }
+        code += "}\n";
         let (pair, _) = constructor(api, create)?;
         let rest = args(&c.args)?;
         let comma = if rest.is_empty() { "" } else { "," };
         code += &format!(
-            "for(size_t i=0;i<n;i++){{double *r=data+i*{stride};if(!r[{}])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h;\n",
+            "for(size_t i=0;i<n;i++){{double *r=data+i*{stride};if(handles[i] || !r[{}])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h; if(trace) fprintf(stderr,\"native create %zu\\n\",i);\n",
             self.index("occupied"),
             s.create,
             self.index(&c.axes[0]),
@@ -738,7 +863,7 @@ impl Lock {
                 self.index(field)
             );
         }
-        Ok(code + &format!("}}\nstatus=0;done:{}();return status;}}\n", s.end))
+        Ok(code + "}\nreturn 0;done:hc_close();return 1;}\n")
     }
     pub(crate) fn link(
         &self,

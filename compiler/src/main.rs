@@ -154,6 +154,8 @@ impl Compiler {
                 application::FOREIGN_MEMORY.as_str(),
                 application::CANVAS,
                 application::batch::SESSION,
+                application::batch::RELEASE,
+                application::behavior::PROMPT,
                 application::batch::ARGUMENTS,
                 application::batch::RECORDS,
                 application::batch::POOL,

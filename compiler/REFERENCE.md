@@ -795,7 +795,7 @@ cd compiler/examples/sandbox
 ./build/program --window
 ```
 
-Type `drop 320` and press Enter. Wait for contact, then drop a second disk.
+Type `twin` and press Enter to add two disks. Try `undo` to remove the last one, then `drop 320` to add another.
 Use `save scene.sqlite`, `reset` and `load scene.sqlite`. Press Space to pause.
 The build requires a running model provider. Only use reviewed libraries
 whose lifecycle matches the requested operations.
@@ -803,8 +803,38 @@ whose lifecycle matches the requested operations.
 For this mode name a trusted package directly in Canvas.md. hushc supports
 a global session with zero-argument start, update and shutdown calls, numeric
 configuration and constructors taking a two-component floating record followed
-by floating parameters. Each tick rebuilds the library session from occupied
-rows, advances it for 1–32 substeps, copies selected fields back and releases the session.
-Hidden solver state does not survive the tick. The collection starts empty and
-can hold up to 32 items plus an optional fixed instance. Use a smaller capacity
-when required by the library. Save files contain numeric state, never pointers.
+by floating parameters. The first update opens one global session. Each
+occupied slot acquires a handle on its first update. The session keeps those
+handles and library-internal state across frames. Removing an item uses a
+separately discovered destructor. A reset, successful load, clear, native
+failure or shutdown closes the session and releases its remaining objects.
+The library must own its objects until individual release or shutdown.
+Use `HUSHC_TRACE_NATIVE=1` to trace those transitions on stderr.
+
+The collection holds up to 32 items plus an optional fixed instance. Respect
+the library's capacity. Checkpoints and live reload preserve the tick and
+selected numeric fields. Native addresses and internal solver state stay in
+the process, so a restored simulation can diverge after complex contacts.
+
+### Describe event handlers
+
+Add an optional section after the main description in `Canvas.md` or
+`Application.md`, before inline features. For example, a canvas with a
+`boost` action can say
+
+```md
+## Behavior
+Every 60 frames, boost the bars.
+The command "double" boosts the bars twice.
+```
+
+The model composes existing actions into ordered rules. Each call can pass a
+number or forward the command argument. A timer runs before the normal update,
+starting at its first period. A rule can clear the world while keeping its
+clock, or skip a scheduled update. Native collections can branch on empty,
+nonempty, full or any highlighted item and remove the last item if the header
+provides a release function. Guards see changes made by earlier rules.
+
+Rules are bounded to 16 events with 16 calls apiece. Handlers cannot recursively
+invoke one another. Changing only this section reuses the base plan. The lock
+records the event program and the semantic graph tracks `behavior/events`.

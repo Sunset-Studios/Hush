@@ -853,3 +853,76 @@ fn native_bindings_replay_and_reject_invalid_checkpoints() {
     assert!(invoke(root, "build").status.success());
     assert_eq!(run(&["--do", "load"]).stdout, save.stdout);
 }
+
+#[test]
+fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let brief = fs::read_to_string("examples/meters/Canvas.md").unwrap();
+    fs::write(
+        root.join("Canvas.md"),
+        format!("{brief}\n## Behavior\nEvery second tick boost instead of updating."),
+    )
+    .unwrap();
+    let cache = root.join(".hush");
+    fs::create_dir(&cache).unwrap();
+    let lock = cache.join("hushc.lock");
+    fs::copy("examples/meters/hushc.lock", &lock).unwrap();
+    let compile = |reply: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
+            .arg("build")
+            .arg(root)
+            .arg("--bridge")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(text) = reply {
+            writeln!(
+                cmd.stdin.take().unwrap(),
+                "{}",
+                serde_json::to_string(text).unwrap()
+            )
+            .unwrap();
+        }
+        cmd.wait_with_output().unwrap()
+    };
+    // Synthetic bridge fixture for an unrelated canvas, independent of the live model challenge.
+    let out = compile(Some(
+        r#"{"rules":[{"event":"frame","every":2,"when":"always","actions":[{"call":"boost","value":0},{"call":"skip","value":0}]}]}"#,
+    ));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(compile(None).status.success());
+    let state = || {
+        let out = Command::new(root.join("build/program"))
+            .args(["--state", "3"])
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["rows"][0][0].as_f64().unwrap()
+    };
+    assert_eq!(state(), 22.);
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+    for (path, value) in [
+        ("/every", serde_json::json!(0)),
+        ("/event", serde_json::json!("reset")),
+        ("/actions/0/call", serde_json::json!("frame")),
+        ("/when", serde_json::json!("full")),
+    ] {
+        let mut bad = original.clone();
+        *bad["behavior"]["program"]["rules"][0]
+            .pointer_mut(path)
+            .unwrap() = value;
+        fs::write(&lock, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(!compile(None).status.success());
+    }
+    fs::write(root.join("Canvas.md"), brief).unwrap();
+    assert!(compile(None).status.success());
+    assert_eq!(state(), 13.);
+}

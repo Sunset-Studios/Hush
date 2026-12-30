@@ -1,0 +1,1 @@
+Identify the documented function that releases ONE live object returned by the constructor, leaving the rest of the session valid. Return {"release": "exact public function name"} or {"release": null} if none. Do not use a mutator, reset, or global shutdown.

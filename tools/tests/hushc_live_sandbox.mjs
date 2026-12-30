@@ -69,6 +69,7 @@ for (const symbol of [
   "CreatePhysicsBodyRectangle",
   "UpdatePhysics",
   "ClosePhysics",
+  "DestroyPhysicsBody",
 ]) {
   assert.ok(graph.nodes["extern/physac/" + symbol], symbol);
 }
@@ -82,6 +83,55 @@ const active = ({ fields, rows }) =>
 assert.equal(lock.batch.columns.fixed_set.enabled, false);
 assert.equal(lock.batch.session.steps, 10);
 assert.equal(active(scene("step 1")).length, 0);
+assert.ok(graph.nodes["behavior/events"]);
+assert.equal(active(scene("step 29")).length, 0);
+assert.equal(active(scene("step 30"))[0].position_x, 160);
+assert.equal(active(scene("step 60")).length, 1);
+assert.deepEqual(
+  active(scene("twin")).map((r) => r.position_x),
+  [200, 440]
+);
+assert.equal(active(scene("undo")).length, 0);
+const traced = spawnSync(
+  binary,
+  [
+    "--do",
+    "twin",
+    "step 4",
+    "undo",
+    "drop 350",
+    "step 4",
+    "save live.sqlite",
+    "step 2",
+    "load live.sqlite",
+    "step 1",
+    "reset",
+    "step 1",
+  ],
+  {
+    ...opts,
+    env: { ...process.env, HUSHC_TRACE_NATIVE: "1" },
+    encoding: "utf8",
+  }
+);
+assert.equal(traced.status, 0, traced.stderr);
+assert.deepEqual(traced.stderr.trim().split(/\r?\n/), [
+  "native open",
+  "native create 0",
+  "native create 1",
+  "native release 1",
+  "native create 1",
+  "native close",
+  "native open",
+  "native create 0",
+  "native create 1",
+  "native close",
+  "native open",
+  "native close",
+]);
+writeFileSync(path.join(out, "lifetime.log"), traced.stderr);
+assert.equal(active(JSON.parse(traced.stdout)).length, 0);
+assert.deepEqual(scene("twin", "step 4", "undo", "step 4"), scene("drop 200", "step 8"));
 const start = scene("drop 320");
 assert.equal(start.rows.length, 8);
 assert.equal(active(start).length, 1);
