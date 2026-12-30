@@ -1,5 +1,8 @@
 Select public C functions for one batch of records. Return a JSON object only.
-begin, advance, end: names of three different void(void) functions to initialize, update once and shut down the whole system.
+advance: function that updates the system one step.
+begin: function that initializes the system.
+end: function that closes the system and releases all resources.
+Select three distinct void(void) functions for these keys.
 create: name of the constructor for each interactive item.
 fixed: name of a constructor for a permanent background item, or null if none requested.
 configure: object mapping configuration function names to arrays of numeric arguments. Use the requested time units from the API. Omit unnecessary settings.

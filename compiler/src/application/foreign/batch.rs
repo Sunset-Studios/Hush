@@ -247,7 +247,14 @@ impl Pool {
         }
         if let Some([x, y, w, h]) = self.panel {
             ensure!(
-                x < self.width && y < self.height && w <= self.width - x && h <= self.height - y,
+                w > 0
+                    && h > 0
+                    && w <= self.width
+                    && h <= self.height
+                    && x >= w / 2
+                    && y >= h / 2
+                    && x - w / 2 <= self.width - w
+                    && y - h / 2 <= self.height - h,
                 "invalid background panel"
             );
         }
@@ -410,7 +417,7 @@ impl Compiler {
         ensure!(matches.next().is_none(), "name one batch package");
         let (sdk, header) = p.prepare()?;
         let pin = hash(p)?;
-        let fingerprint = hash((brief, &pin, SESSION, RECORDS, ARGUMENTS, POOL))?;
+        let fingerprint = hash(("center-v1", brief, &pin, SESSION, RECORDS, ARGUMENTS, POOL))?;
         let saved = saved.filter(|l| l.fingerprint == fingerprint);
         let path = sdk.join("include").join(header);
         let api = Api::load(&path)?;
@@ -428,7 +435,7 @@ impl Compiler {
             }
             let doc = docs
                 .lines()
-                .find(|line| line.contains(&format!("{name}(")))
+                .find(|line| line.contains(&format!(" {name}(")) && line.contains(");"))
                 .and_then(|l| l.split_once("//"))
                 .map_or("", |(_, d)| d.trim());
             functions += &format!(
@@ -518,7 +525,7 @@ impl Compiler {
                     .collect::<serde_json::Map<_, _>>();
                 let context = if fixed {
                     format!(
-                        "Fixed item for panel [left, top, width, height] = {:?}. Use its center.",
+                        "Fixed item for panel [center_x, center_y, width, height] = {:?}. Use its center.",
                         pool.panel
                     )
                 } else {
@@ -651,7 +658,9 @@ impl Lock {
             self.index("occupied"),
             self.index(&self.columns.signal),
             canvas::color(&self.pool.highlight)?,
-            self.pool.panel
+            self.pool
+                .panel
+                .map(|[x, y, w, h]| [x - w / 2, y - h / 2, w, h])
         ))
     }
 

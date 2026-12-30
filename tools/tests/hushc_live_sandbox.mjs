@@ -20,7 +20,7 @@ const file = (name) => path.join(project, name);
 console.log("Project", project);
 const binary = file("build/program");
 const gateway = new Gateway(file(".gateway-cache"));
-const model = "qwen2.5-coder-3b";
+const model = process.env.HUSHC_MODEL || "qwen2.5-coder-3b";
 gateway.url = "http://127.0.0.1:18085";
 gateway.router_key = "local";
 gateway.state = "ready";
