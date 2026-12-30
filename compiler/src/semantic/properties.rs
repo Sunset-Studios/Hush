@@ -139,8 +139,23 @@ impl Graph {
                 .nodes
                 .get(&target)
                 .with_context(|| format!("unknown property target {name}"))?;
-            let props = self.properties.entry(target).or_default();
             for text in texts {
+                if let Some(args) = text
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase()
+                    .strip_prefix("preserve the exact output bytes for ")
+                {
+                    ensure!(
+                        node.kind == "entry",
+                        "output checks require the typed run operation"
+                    );
+                    let inputs: Vec<Number> = serde_json::from_str(args)?;
+                    self.outputs
+                        .entry(serde_json::to_string(&inputs)?)
+                        .or_default();
+                    continue;
+                }
+                let props = self.properties.entry(target.clone()).or_default();
                 if !props.contains_key(text) {
                     props.insert(text.clone(), translate(c, &node.kind, text)?);
                 }

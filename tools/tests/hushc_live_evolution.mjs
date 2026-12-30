@@ -69,8 +69,21 @@ async function build(name, source, changed) {
   revision = name;
   writeFileSync(file("Project.md"), source);
   if (!previous) {
-    writeFileSync(file("Properties.md"), "# Properties\n## run\n- " + property + "\n");
-    assert.deepEqual(readdirSync(project).sort(), ["Project.md", "Properties.md"]);
+    writeFileSync(
+      file("Properties.md"),
+      "# Properties\n## run\n- " +
+        property +
+        "\n" +
+        (tide ? "- Preserve the exact output bytes for [1].\n" : "")
+    );
+    if (turns.length === 0)
+      assert.deepEqual(readdirSync(project).sort(), ["Project.md", "Properties.md"]);
+    else assert.ok(!readdirSync(file(".hush")).includes("hushc.lock"));
+  } else if (tide && name.startsWith("exposure")) {
+    writeFileSync(
+      file("Properties.md"),
+      "# Properties\n## run\n- Preserve the exact output bytes for [1,2].\n"
+    );
   } else rmSync(file("Properties.md"), { force: true });
   for (const f of readdirSync(project).filter((f) => f.endsWith(".md")))
     copyFileSync(file(f), path.join(out, name + "-" + f));
@@ -101,6 +114,11 @@ async function build(name, source, changed) {
   }
   assert.equal(calls.length, expected.length + Number(!tide && !previous));
   assert.deepEqual(graph.properties.run[property], [{ min: threshold }]);
+  if (tide) {
+    assert.equal(Object.keys(graph.outputs).length, previous ? 2 : 1);
+    for (const [args, digest] of Object.entries(previous?.graph.outputs ?? {}))
+      assert.equal(graph.outputs[args], digest);
+  }
   if (previous) {
     for (const [key, value] of Object.entries(previous.graph.tasks))
       assert.equal(graph.tasks[key], value);
@@ -121,6 +139,7 @@ async function build(name, source, changed) {
     reused: graph.reused.length,
     affected: graph.affected,
     properties: graph.properties,
+    outputs: graph.outputs,
     tasks: graph.tasks,
     sha256: sha(readFileSync(binary)),
   };
@@ -175,19 +194,57 @@ async function tidepool() {
   const base = readFileSync(path.join(temp, "Tidepool.md"), "utf8");
   await build("original", base);
   const normal = render([1], 1);
-  const dim = base.replace(
-    "For the ACES fit",
-    "If the global length is greater than one, multiply x by 0.5. For the ACES fit"
+  const state = () => [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))];
+  const original = state();
+  revision = "global-exposure";
+  rmSync(file("Properties.md"));
+  const broken = base.replace("0.64 times sum", "0.32 times sum");
+  writeFileSync(file("Project.md"), broken);
+  writeFileSync(path.join(out, revision + "-Project.md"), broken);
+  const start = turns.length;
+  await assert.rejects(command("/hushc build"), /output bytes changed for \[1\]/);
+  assert.equal(turns.length, start + 1);
+  assert.deepEqual(state(), original);
+  console.log("ROLLBACK confirmed for changed pixels with unchanged pixel count");
+  render([1], 1);
+  async function change(name, section, sources) {
+    const before = state();
+    for (const [i, spec] of sources.entries()) {
+      try {
+        await build(i ? name + "-retry" + i : name, spec, [section]);
+        return spec;
+      } catch (error) {
+        if (
+          i === sources.length - 1 ||
+          error.code === "ERR_ASSERTION" ||
+          !error.message.includes("Error:")
+        )
+          throw error;
+        console.log("RETRY", name, error.message.slice(-300));
+        assert.deepEqual(state(), before);
+      }
+    }
+  }
+  const dim = await change(
+    "exposure",
+    "Develop",
+    [
+      "If length is greater than one, set x to 0.5 times x. Use the input length variable named length, never count.",
+      "Only if length is greater than 1, halve x. The variable is named length.",
+      "Leave x alone for length zero or one. Otherwise set x to x times 0.5.",
+    ].map((line) => base.replace("For the ACES fit", "\n" + line + "\nFor the ACES fit"))
   );
-  await build("exposure", dim, ["Develop"]);
   render([1], 1);
   const low = render([1, 2], 1);
   assert.ok(low > 0 && low < normal);
-  const smooth = dim.replace(
-    "Start integer pixels",
-    "If length is greater than two change samples to two.\nStart integer pixels"
+  await change(
+    "sampling",
+    "Frame",
+    [
+      "If length is greater than two change samples to two.",
+      "When length equals three, set samples to 2. Use length and never count.",
+    ].map((line) => dim.replace("Start integer pixels", line + "\nStart integer pixels"))
   );
-  await build("sampling", smooth, ["Frame"]);
   render([1], 1);
   render([1, 2], 1);
   render([1, 2, 3], 2);
@@ -249,7 +306,7 @@ async function switchback() {
     }
   }
   const intro =
-    "# Switchback\n\n## Trail report\nWrite only the integer function run with no parameters. The global input contains a report mode at index zero followed by trail elevations. Use integers throughout. ";
+    "# Switchback\n\n## Trail report\nWrite only the integer function run with no parameters. The global input contains a report mode at index zero followed by trail elevations. The number of input values is the global integer length. Use length, never count. Use integers throughout. ";
   const gain =
     "Return the total of all positive rises between consecutive elevations. Start at index two and stop before length.";
   const descent =

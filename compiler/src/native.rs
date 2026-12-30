@@ -143,7 +143,7 @@ pub fn link_units(
 pub fn check(dir: &Path, cases: &str) -> Result<()> {
     let input = dir.join("cases");
     fs::write(&input, cases)?;
-    let mut child = Command::new(dir.join("candidate"))
+    let child = Command::new(dir.join("candidate"))
         .arg("--hush-check")
         .env_clear()
         .stdin(fs::File::open(input)?)
@@ -161,6 +161,28 @@ pub fn check(dir: &Path, cases: &str) -> Result<()> {
     } else {
         5 * runs
     };
+    finish(child, timeout)
+}
+
+pub fn output_digest(dir: &Path, args: &str) -> Result<String> {
+    let tmp = tempfile::tempdir_in(dir)?;
+    let output = tmp.path().join("output");
+    let child = Command::new(dir.join("candidate"))
+        .arg("--out")
+        .arg(&output)
+        .arg(args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    finish(child, 60)?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut fs::File::open(output)?, &mut hasher)?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
     if child.wait_timeout(Duration::from_secs(timeout))?.is_none() {
         child.kill()?;
         child.wait()?;

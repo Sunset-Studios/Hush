@@ -33,6 +33,8 @@ pub struct Graph {
     #[serde(default)]
     properties: properties::Properties,
     #[serde(default)]
+    outputs: BTreeMap<String, String>,
+    #[serde(default)]
     pub aliases: BTreeMap<String, String>,
     version: u32,
     manifest: String,
@@ -337,6 +339,7 @@ impl Graph {
                 );
             }
             g.reconcile(&old, &c.evolution)?;
+            g.outputs = old.outputs;
             g.carry_properties(old.properties)?;
             for (key, out) in old.tasks {
                 g.inherit(&key, &out)?;
@@ -435,6 +438,24 @@ impl Graph {
         Ok(())
     }
 
+    // Compare binary output before publishing either the executable or graph.
+    // Only new, explicitly requested inputs may establish a baseline.
+    pub fn check_outputs(&mut self, dir: &Path, enroll: bool) -> Result<()> {
+        ensure!(self.outputs.len() <= 8, "at most eight exact file checks");
+        for (args, expected) in &mut self.outputs {
+            let actual = native::output_digest(dir, args)?;
+            if enroll && expected.is_empty() {
+                *expected = actual;
+            } else {
+                ensure!(
+                    *expected == actual,
+                    "output bytes changed for {args}: expected {expected}, got {actual}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn publish(mut self, c: &Compiler, dir: &Path, path: &Path) -> Result<()> {
         if !c.native {
             return save(
@@ -475,7 +496,7 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
         receipt(&bytes)?.is_file(),
         "unrecognized snapshot, rebuild locally"
     );
-    let g: Graph = serde_json::from_slice(&bytes)?;
+    let mut g: Graph = serde_json::from_slice(&bytes)?;
     ensure!(spec::identifier(&g.name), "invalid binary name");
     let binary = root.join("build").join(&g.name);
     let executable = fs::read(&binary)?;
@@ -502,6 +523,11 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
     fs::write(&candidate, executable)?;
     fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
     native::check(stage.path(), &cases)?;
-    println!("Verified {} cases", cases.lines().count());
+    let mut count = cases.lines().count();
+    if filter.is_none_or(|id| g.resolve(id) == "run") {
+        g.check_outputs(stage.path(), false)?;
+        count += g.outputs.len();
+    }
+    println!("Verified {count} cases");
     Ok(())
 }

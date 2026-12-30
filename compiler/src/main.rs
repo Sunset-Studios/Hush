@@ -682,6 +682,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             ));
             native::link_units(dir, &names, &kernels, &records, &units, &graph.aliases)?;
             native::check(dir, &cases)?;
+            graph.check_outputs(dir, true)?;
         } else {
             fs::write(
                 dir.join("main.rs"),

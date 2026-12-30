@@ -142,6 +142,9 @@ export async function run_compiler(command, project, complete, on_event, signal)
       for (const [old, current] of Object.entries(graph.aliases ?? {})) {
         progress.push(`${old} now maps to ${current}`);
       }
+      for (const input of Object.keys(graph.outputs ?? {})) {
+        progress.push(`run — preserve exact output bytes for ${input}`);
+      }
       for (const [id, properties] of Object.entries(graph.properties ?? {})) {
         for (const [text, rules] of Object.entries(properties)) {
           progress.push(`${id} — ${text} (${JSON.stringify(rules)})`);
