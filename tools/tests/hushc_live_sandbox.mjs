@@ -130,6 +130,13 @@ assert.deepEqual(traced.stderr.trim().split(/\r?\n/), [
   "native close",
 ]);
 writeFileSync(path.join(out, "lifetime.log"), traced.stderr);
+const failed = spawnSync(binary, ["--do", "drop 150", "step 1", "drop 1e40", "step 1"], {
+  ...opts,
+  env: { ...process.env, HUSHC_TRACE_NATIVE: "1" },
+  encoding: "utf8",
+});
+assert.ok(failed.status && failed.stderr.includes("native session failed"), failed.stderr);
+assert.equal(failed.stderr.match(/native close/g)?.length, 1);
 assert.equal(active(JSON.parse(traced.stdout)).length, 0);
 assert.deepEqual(scene("twin", "step 4", "undo", "step 4"), scene("drop 200", "step 8"));
 const start = scene("drop 320");

@@ -74,8 +74,8 @@ impl Flow {
             for a in &r.actions {
                 ensure!(
                     plan.actions.contains_key(&a.call)
-                        || a.call == "clear"
-                        || (pool && a.call == "pop")
+                        || a.call == "clear_all"
+                        || (pool && a.call == "remove_last")
                         || (frame && a.call == "skip"),
                     "invalid call {}",
                     a.call
@@ -97,7 +97,7 @@ impl Lock {
         self.program
             .rules
             .iter()
-            .any(|r| r.actions.iter().any(|a| a.call == "pop"))
+            .any(|r| r.actions.iter().any(|a| a.call == "remove_last"))
     }
     pub(super) fn emit(&self) -> String {
         let mut s = String::new();
@@ -126,10 +126,10 @@ impl Compiler {
         let calls = plan.actions.keys().collect::<Vec<_>>();
         ensure!(
             !plan.actions.contains_key("skip")
-                && !plan.actions.contains_key("pop")
-                && !plan.actions.contains_key("clear")
+                && !plan.actions.contains_key("remove_last")
+                && !plan.actions.contains_key("clear_all")
                 && !plan.actions.contains_key("frame"),
-            "behavior reserves pop, skip, clear and frame"
+            "behavior reserves remove_last, skip, clear_all and frame"
         );
         let fingerprint = hash((PROMPT, batch::RELEASE, text, &calls, package))?;
         if let Some(lock) = saved.filter(|l| l.fingerprint == fingerprint) {
@@ -141,9 +141,9 @@ impl Compiler {
             self.event("Planning application events");
             let question = format!("Existing actions: {calls:?}\n{text}");
             let mut names = calls.into_iter().map(String::as_str).collect::<Vec<_>>();
-            names.extend(["clear", "skip"]);
+            names.extend(["clear_all", "skip"]);
             if pool {
-                names.push("pop");
+                names.push("remove_last");
             }
             let call = batch::object(
                 json!({"call":{"enum":names},"value":{"anyOf":[{"type":"number"},{"const":"input"}]}}),

@@ -59,7 +59,9 @@
             format!(
                 "fields={} actions={}",
                 FIELDS.join(","),
-                ACTIONS.iter().map(|a| a.0).collect::<Vec<_>>().join(",")
+                ACTIONS.iter().map(|a| a.0)
+                    .chain(RULES.iter().map(|r|r.event).filter(|name|*name!="frame"))
+                    .collect::<Vec<_>>().join(",")
             )
         }
 
@@ -163,67 +165,80 @@
                 .ok()
                 .filter(|v| v.is_finite() && words.next().is_none())
                 .ok_or("expected one finite argument")?;
-            if name!="frame" && RULES.iter().any(|r| r.event==name) {
-                self.dispatch(name,value)?;
+            if name != "frame" && RULES.iter().any(|r| r.event == name) {
+                self.dispatch(name, value)?;
                 return Ok(());
             }
-            self.builtin(name,value)
+            self.builtin(name, value)
         }
 
         // Rules execute in document order. Calls cannot recursively dispatch.
-        fn dispatch(&mut self, event:&str, input:f64)->Result<bool,String> {
-            let mut skip=false;
+        fn dispatch(&mut self, event: &str, input: f64) -> Result<bool, String> {
+            let mut skip = false;
             for rule in RULES {
-                if rule.event!=event || (self.tick+1)%rule.every!=0 { continue; }
-                if let Some((slot,signal,_))=POOL {
-                    let vacant=self.rows.iter().filter(|r|r[slot]==0.).count();
-                    let matches=match rule.guard {
-                        Guard::Always=>true,
-                        Guard::Empty=>vacant==self.rows.len(),
-                        Guard::Active=>vacant<self.rows.len(),
-                        Guard::Full=>vacant==0,
-                        Guard::Signal=>self.rows.iter().any(|r|r[slot]!=0. && r[signal]!=0.),
+                if rule.event != event || (self.tick + 1) % rule.every != 0 {
+                    continue;
+                }
+                if let Some((slot, signal, _)) = POOL {
+                    let vacant = self.rows.iter().filter(|r| r[slot] == 0.).count();
+                    let matches = match rule.guard {
+                        Guard::Always => true,
+                        Guard::Empty => vacant == self.rows.len(),
+                        Guard::Active => vacant < self.rows.len(),
+                        Guard::Full => vacant == 0,
+                        Guard::Signal => self.rows.iter().any(|r| r[slot] != 0. && r[signal] != 0.),
                     };
-                    if !matches { continue; }
+                    if !matches {
+                        continue;
+                    }
                     // Check the entire sequence before inserting its first item.
-                    let mut free=vacant;
-                    for &(call,_) in rule.actions {
+                    let mut free = vacant;
+                    for &(call, _) in rule.actions {
                         match call {
-                            "clear"=>free=self.rows.len(),
-                            "skip"=>(),
-                            "pop" if free<self.rows.len()=>free+=1,
-                            "pop"=>return Err("collection empty".into()),
-                            _=>free=free.checked_sub(1).ok_or("collection full")?,
+                            "clear_all" => free = self.rows.len(),
+                            "skip" => (),
+                            "remove_last" if free < self.rows.len() => free += 1,
+                            "remove_last" => return Err("collection empty".into()),
+                            _ => free = free.checked_sub(1).ok_or("collection full")?,
                         }
                     }
                 }
-                for &(call,arg) in rule.actions {
+                for &(call, arg) in rule.actions {
                     match call {
-                        "clear"=>{
-                            let tick=self.tick;
-                            *self=Self::create()?;
-                            self.tick=tick;
+                        "clear_all" => {
+                            let tick = self.tick;
+                            *self = Self::create()?;
+                            self.tick = tick;
                         }
-                        "skip"=>skip=true,
-                        "pop"=>{
-                            let slot=POOL.ok_or("no native collection")?.0;
-                            let i=self.rows.iter().rposition(|r|r[slot]!=0.).ok_or("collection empty")?;
+                        "skip" => skip = true,
+                        "remove_last" => {
+                            let slot = POOL.ok_or("no native collection")?.0;
+                            let i = self
+                                .rows
+                                .iter()
+                                .rposition(|r| r[slot] != 0.)
+                                .ok_or("collection empty")?;
                             self.native.remove(i);
-                            self.rows[i]=[0.;F];
+                            self.rows[i] = [0.; F];
                         }
-                        _=>self.builtin(call,arg.unwrap_or(input))?,
+                        _ => self.builtin(call, arg.unwrap_or(input))?,
                     }
                 }
             }
             Ok(skip)
         }
-        fn builtin(&mut self,name:&str,value:f64)->Result<(),String>{
+        fn builtin(&mut self, name: &str, value: f64) -> Result<(), String> {
             let Some((_, ops)) = ACTIONS.iter().find(|a| a.0 == name) else {
                 return Err(format!("unknown command {name}"));
             };
-            if let Some((slot,_,_))=POOL{
-                let (i,row)=self.rows.iter_mut().enumerate().find(|(_,r)|r[slot]==0.).ok_or("collection full")?;
-                *row=Self::callback(ops,row,i,self.tick,value)?;
+            if let Some((slot, _, _)) = POOL {
+                let (i, row) = self
+                    .rows
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, r)| r[slot] == 0.)
+                    .ok_or("collection full")?;
+                *row = Self::callback(ops, row, i, self.tick, value)?;
                 return Ok(());
             }
             self.apply(ops, value)
