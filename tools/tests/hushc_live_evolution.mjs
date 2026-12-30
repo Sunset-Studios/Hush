@@ -228,42 +228,40 @@ function routes(maxMode) {
   console.log("ROUTES", revision, rows.length, "passed");
 }
 async function switchback() {
+  async function revise(name, source) {
+    // Only prose is varied. A failed build must leave the verified graph intact.
+    const baseline = previous && sha(readFileSync(file(".hush/graph.json")));
+    for (const [attempt, hint] of [
+      "",
+      "Use an integer while loop. The input values are integers and need no casts.",
+      "Use the global integer length for the number of elements. Include just the definition of run. Do not use casts, local arrays, or other functions.",
+    ].entries()) {
+      const spec = hint ? source.replace("Use integers throughout.", hint) : source;
+      try {
+        await build(attempt ? name + "-retry" + attempt : name, spec, ["Trail report"]);
+        return;
+      } catch (error) {
+        if (attempt === 2 || error.code === "ERR_ASSERTION" || !error.message.includes("Error:"))
+          throw error;
+        console.log("RETRY", name, error.message.slice(-300));
+        if (baseline) assert.equal(sha(readFileSync(file(".hush/graph.json"))), baseline);
+      }
+    }
+  }
+  const intro =
+    "# Switchback\n\n## Trail report\nWrite only the integer function run with no parameters. The global input contains a report mode at index zero followed by trail elevations. Use integers throughout. ";
   const gain =
-    "## Climbing\nWrite only the integer function climb with no parameters. The global input contains a mode at index zero followed by trail elevations. Return the total of all positive rises between consecutive elevations. Start at index two and stop before length. Use integers throughout.";
+    "Return the total of all positive rises between consecutive elevations. Start at index two and stop before length.";
   const descent =
-    "## Descending\nWrite only the integer function drop with no parameters. The global input contains a mode at index zero followed by trail elevations. Return the total descent as a positive distance. From index two up to but excluding length, only count steps where the previous elevation is higher than the current one. Use integers throughout.";
-  const brief = (entry, examples, extra = "") =>
-    "# Switchback\n\n" +
-    gain +
-    "\n\n" +
-    extra +
-    "\n\n## Entry\nWrite only the integer function run with no parameters. The integer functions it calls already exist in separate files. Never define them here. " +
-    entry +
-    "\n" +
-    examples +
-    "\n";
-  await build(
-    "ascent",
-    brief(
-      "The only statement in run returns the value from calling the existing function climb without arguments.",
-      "[0,4,9,2,10] gives [13]."
-    )
-  );
+    "Start integer ascent and descent at zero. For each index i from two up to but excluding length, compute the elevation change by subtracting input[i-1] from input[i]. Add positive changes to ascent. For negative changes subtract the change from descent. ";
+  const select = "If input[0] equals one return descent. Otherwise return ascent.";
+  const distance = "If input[0] equals two return ascent plus descent.\n";
+  const brief = (body, example) => intro + body + "\n" + example + "\n";
+  await revise("ascent", brief(gain, "[0,4,9,2,10] gives [13]."));
   routes(0);
-  const second =
-    "If the first value input[0] equals one return drop called with no arguments. Otherwise return climb called with no arguments.";
-  await build("descent", brief(second, "[1,4,9,2,10] gives [7].", descent), [
-    "Descending",
-    "Entry",
-  ]);
+  await revise("descent", brief(descent + select, "[1,4,9,2,10] gives [7]."));
   routes(1);
-  const third = brief(
-    "If input at index zero equals two return the sum of climb and drop, both called with no arguments. " +
-      second,
-    "[2,4,9,2,10] gives [20].",
-    descent
-  );
-  await build("distance", third, ["Entry"]);
+  await revise("distance", brief(descent + distance + select, "[2,4,9,2,10] gives [20]."));
   routes(2);
   const before = [sha(readFileSync(binary)), sha(readFileSync(file(".hush/graph.json")))];
   // One revision agrees with the newest example but breaks earlier modes.
@@ -289,17 +287,15 @@ async function switchback() {
   }
   await reject(
     "regression",
-    brief("Always return the constant integer twenty.", "[2,4,9,2,10] gives [20].", descent),
+    brief("Always return the constant integer twenty.", "[2,4,9,2,10] gives [20]."),
     /expected (?:13|7), got 20|mismatch for \[(?:0|1),4,9,2,10\]/
   );
   await reject(
     "negative",
-    third
-      .replace(
-        "If input at index zero equals two",
-        "If input at index zero equals three return negative one. If input at index zero equals two"
-      )
-      .replace("[2,4,9,2,10] gives [20].", "[3,5,8] gives [-1]."),
+    brief(
+      "If input[0] equals three immediately return negative one.\n" + descent + distance + select,
+      "[3,5,8] gives [-1]."
+    ),
     /violates .*bounds.*\[3,5,8\]/
   );
 }
