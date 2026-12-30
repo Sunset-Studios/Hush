@@ -20,6 +20,8 @@ pub struct Plan {
     rate: String,
     threshold: f64,
     exchange: String,
+    #[serde(skip)]
+    projection: Option<f64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -56,6 +58,7 @@ struct Query {
 #[serde(untagged, deny_unknown_fields)]
 enum Operation {
     Radial { amount: String },
+    Projection { projection: f64 },
     Count { count: String },
     Sum { sum: String, into: String },
 }
@@ -90,12 +93,11 @@ impl Plan {
 
     pub(super) fn resolve(&mut self, reply: &str) -> Result<()> {
         let review = structured::decode::<Review>(reply)?;
-        self.exchange = match review.transfer {
+        self.projection = Some(match review.transfer {
             Transfer::None => return Ok(()),
-            Transfer::Swap => "u",
-            Transfer::Average => "u / 2",
-        }
-        .into();
+            Transfer::Swap => -1.,
+            Transfer::Average => -0.5,
+        });
         ensure!(review.distance > 0., "exchange requires positive distance");
         self.threshold = review.distance;
         Ok(())
@@ -144,19 +146,21 @@ impl Plan {
             );
         }
         let mut queries = vec![];
-        for (within, term, scale) in [
-            (self.range, self.rate, "dt"),
-            (self.threshold, self.exchange, "-1"),
+        for (within, term, scale, projection) in [
+            (self.range, self.rate, "dt", None),
+            (self.threshold, self.exchange, "-1", self.projection),
         ] {
             ensure!((0.0..=8192.).contains(&within), "invalid cutoff");
             if within > 0. {
-                let term = expression(&term, &["d", "u"])?;
-                queries.push(Query {
-                    within,
-                    operation: Operation::Radial {
+                let operation = if let Some(projection) = projection {
+                    Operation::Projection { projection }
+                } else {
+                    let term = expression(&term, &["d", "u"])?;
+                    Operation::Radial {
                         amount: format!("({term}) * ({scale})"),
-                    },
-                });
+                    }
+                };
+                queries.push(Query { within, operation });
             }
         }
         Ok(canvas::Plan {
@@ -216,6 +220,13 @@ pub(super) fn layout(space: Option<&Space>, k: &mut Kernels) -> Result<String> {
             ensure!((0.0001..=8192.).contains(&r), "invalid query radius");
             extent = extent.max(r);
             let op = match &q.operation {
+                Operation::Projection { projection } => {
+                    ensure!(
+                        s.vector.is_some() && projection.is_finite(),
+                        "projection needs a vector and a finite scale"
+                    );
+                    format!("Reduce::Projection({projection:?})")
+                }
                 Operation::Radial { amount } => {
                     ensure!(s.vector.is_some(), "radial query needs a vector");
                     let code = expression(amount, &["d", "u", "dt"])?;

@@ -4,6 +4,7 @@
         Count(usize),
         Sum(usize, usize),
         Radial(usize),
+        Projection(f64),
     }
     enum Edge {
         None,
@@ -18,6 +19,7 @@
         (1 + (y * scale) as usize) * cols + 1 + (x * scale) as usize
     }
 
+    #[inline(always)]
     fn reduce_pair(a: &mut Row, b: &mut Row, mask: usize) -> Result<(), String> {
         let dx = b[AXES[0]] - a[AXES[0]];
         let dy = b[AXES[1]] - a[AXES[1]];
@@ -27,6 +29,10 @@
         }
         let d = r2.sqrt();
         let (vx, vy) = (VECTOR[0], VECTOR[1]);
+        let projection = |a: &Row, b: &Row| {
+            let dot = (a[vx] - b[vx]) * dx + (a[vy] - b[vy]) * dy;
+            (dot / d).max(0.)
+        };
         let mut amount = 0.;
         for (index, (limit, op)) in QUERIES.iter().enumerate() {
             if r2 > *limit || mask & (1 << index) == 0 {
@@ -41,9 +47,9 @@
                     a[out] += b[src];
                     b[out] += a[src];
                 }
+                Reduce::Projection(scale) if d > 0. => amount += scale * projection(a, b),
                 Reduce::Radial(id) if d > 0. => {
-                    let dot = (a[vx] - b[vx]) * dx + (a[vy] - b[vy]) * dy;
-                    amount += evaluate([id as f64, d, (dot / d).max(0.), DT])?;
+                    amount += evaluate([id as f64, d, projection(a, b), DT])?;
                 }
                 _ => {}
             }
@@ -128,11 +134,18 @@
                 self.scale,
                 usize::MAX,
             )?;
-            map_rows(
-                &mut self.items[first..last],
-                &self.order[first..last],
-                self.tick,
-            )
+            if INDEXED_MAP {
+                map_rows(
+                    &mut self.items[first..last],
+                    &self.order[first..last],
+                    self.tick,
+                )
+            } else {
+                for row in &mut self.items[first..last] {
+                    World::map_row(row, 0, self.tick)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -251,10 +264,12 @@
                 strip.offsets.clear();
                 strip.offsets.extend_from_slice(&heads[band[0]..=band[1]]);
                 strip.items.clear();
-                strip.order.clear();
-                strip
-                    .order
-                    .extend_from_slice(&self.order[strip.base..heads[band[1]]]);
+                if INDEXED_MAP {
+                    strip.order.clear();
+                    strip
+                        .order
+                        .extend_from_slice(&self.order[strip.base..heads[band[1]]]);
+                }
                 strip.tick = tick;
                 strip
                     .items

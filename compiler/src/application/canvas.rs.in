@@ -50,6 +50,7 @@
             )
         }
 
+        #[inline(always)]
         fn callback<const K: usize>(
             ops: &[Op; K],
             row: &Row,
@@ -150,8 +151,12 @@
         }
 
         fn draw(&mut self) -> Result<(), String> {
-            for p in self.pixels.chunks_exact_mut(3) {
-                p.copy_from_slice(&BACKGROUND);
+            if BACKGROUND[0] == BACKGROUND[1] && BACKGROUND[1] == BACKGROUND[2] {
+                self.pixels.fill(BACKGROUND[0]);
+            } else {
+                for p in self.pixels.chunks_exact_mut(3) {
+                    p.copy_from_slice(&BACKGROUND);
+                }
             }
             let mut budget = 64_000_000usize;
             // A single fixed-color circle layer is order independent.

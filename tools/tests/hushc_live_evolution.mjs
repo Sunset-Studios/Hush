@@ -583,10 +583,19 @@ async function fireflies() {
         timeout: 120000,
       });
       if (name === "elastic") {
-        const fps = Number(stats.match(/fps=([\d.]+)/)[1]);
+        const samples = [stats];
+        for (let i = 0; i < 2; i++)
+          samples.push(
+            execFileSync(binary, ["--frames", "240"], { encoding: "utf8", timeout: 120000 })
+          );
+        const fps = samples
+          .map((sample) => Number(sample.match(/fps=([\d.]+)/)[1]))
+          .sort((a, b) => a - b);
+        evidence("throughput", { samples, median: fps[1], baseline: 118.77 });
+        console.log("240-frame samples", ...samples.map((s) => s.trim()));
         console.log(
-          "Headless throughput versus previous ARM64 run",
-          ((100 * fps) / 118.77).toFixed(1) + "%"
+          "Median headless throughput versus previous ARM64 run",
+          ((100 * fps[1]) / 118.77).toFixed(1) + "%"
         );
       }
       const image = readFileSync(frame);

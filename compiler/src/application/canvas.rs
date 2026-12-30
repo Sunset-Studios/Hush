@@ -204,6 +204,12 @@ impl Plan {
         }
         let init = k.assignments(&self.init, true)?;
         let update = k.assignments(&self.update, false)?;
+        let indexed = self.update.values().any(|e| match e {
+            Expr::Text(text) => text
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|v| v == "i"),
+            _ => false,
+        });
         let mut actions = vec![];
         for (name, assign) in &self.actions {
             ensure!(
@@ -227,6 +233,7 @@ impl Plan {
         let data = format!(
             "
             {space}
+            const INDEXED_MAP:bool={indexed};
             const CIRCLES:&[(usize,usize,usize,[u8;3])]=&[{}];
             const F:usize={};
             const FIELDS:[&str;F]={:?};
