@@ -67,8 +67,10 @@ fn hash(value: impl Serialize) -> Result<String> {
 }
 
 fn directory(path: &Path) -> Result<PathBuf> {
-    if !path.exists() {
-        fs::create_dir(path)?
+    if let Err(err) = fs::create_dir(path)
+        && err.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(err).with_context(|| format!("creating {}", path.display()));
     }
     ensure!(
         path.symlink_metadata()?.is_dir(),
@@ -1040,4 +1042,28 @@ fn probes(probes: &str) -> Result<String> {
         );
     }
     Ok(checks)
+}
+
+#[test]
+fn concurrent_cache_creation_still_rejects_non_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("objects");
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                assert_eq!(directory(&path).unwrap(), path);
+            });
+        }
+    });
+    let other = root.path().join("other");
+    fs::write(&other, "").unwrap();
+    assert!(directory(&other).is_err());
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(directory(&link).is_err());
+    }
 }
