@@ -596,8 +596,13 @@ async function fireflies() {
       assert.equal(turns.length, start + 2);
       if (!player) {
         player = spawn(binary, ["--live"]);
+        let partial = "";
         player.stderr.on("data", (chunk) => {
-          terminal = (terminal + chunk).slice(-40000);
+          const lines = (partial + chunk).split("\n");
+          partial = lines.pop();
+          for (const line of lines) {
+            if (line.includes(" records ")) terminal = (terminal + line + "\n").slice(-40000);
+          }
         });
         await waitFor(/256 records \| tick [1-9]/);
         player.stdin.write("pause\n" + push + "\n");

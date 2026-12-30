@@ -219,11 +219,27 @@
                 Self::info()
             )
             .unwrap();
+            // Sample the first non-background pixel in each tile so thin marks
+            // survive downsampling. Emit one color escape per run.
             for y in 0..24 {
+                let mut last = None;
                 for x in 0..80 {
-                    let k = 3 * ((y * SIZE.1 / 24) * SIZE.0 + x * SIZE.0 / 80);
-                    let p = &self.pixels[k..k + 3];
-                    write!(view, "\x1b[48;2;{};{};{}m ", p[0], p[1], p[2]).unwrap();
+                    let mut color = BACKGROUND;
+                    'search: for j in y * SIZE.1 / 24..(y + 1) * SIZE.1 / 24 {
+                        for i in x * SIZE.0 / 80..(x + 1) * SIZE.0 / 80 {
+                            let k = 3 * (j * SIZE.0 + i);
+                            let pixel = [self.pixels[k], self.pixels[k + 1], self.pixels[k + 2]];
+                            if pixel != BACKGROUND {
+                                color = pixel;
+                                break 'search;
+                            }
+                        }
+                    }
+                    if last != Some(color) {
+                        write!(view, "\x1b[48;2;{};{};{}m", color[0], color[1], color[2]).unwrap();
+                        last = Some(color);
+                    }
+                    view.push(' ');
                 }
                 view.push_str("\x1b[0m\n");
             }
