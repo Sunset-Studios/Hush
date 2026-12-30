@@ -518,12 +518,52 @@ function decodePng(data, width, height) {
 }
 
 function verifyBindings(plan, push) {
+  const isolated = mkdtempSync(path.join(project, "portable-"));
+  const standalone = path.join(isolated, "program");
+  copyFileSync(binary, standalone);
+  const deps = execFileSync("otool", ["-L", standalone], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .slice(1);
+  for (const dep of deps) {
+    assert.match(dep.trim(), /^\/(usr\/lib|System\/Library)\//);
+    assert.doesNotMatch(dep, /\/(?:lib)?(?:SDL2|sqlite3|png|z)[.0-9-]/i);
+  }
+  const env = {
+    HOME: isolated,
+    PATH: "/usr/bin:/bin",
+    DYLD_LIBRARY_PATH: isolated,
+    DYLD_FALLBACK_LIBRARY_PATH: isolated,
+    SDL_VIDEODRIVER: "dummy",
+  };
+  const generated = text(".hush/native.c");
+  const notices = execFileSync(standalone, ["--licenses"], { env, encoding: "utf8" });
+  for (const symbol of ["SDL_CreateWindow", "sqlite3_open_v2", "png_image_write_to_memory"])
+    assert.ok(generated.includes(symbol + "("));
+  for (const label of ["SDL2", "SQLite", "libpng", "zlib"])
+    assert.ok(notices.includes(label + ".txt"));
+  assert.ok(!text(".hush/main.rs").includes("dlsym"));
+  evidence("portable", {
+    deps,
+    bytes: readFileSync(standalone).length,
+    hash: sha(readFileSync(standalone)),
+  });
+  writeFileSync(path.join(out, "native.c"), generated);
+  writeFileSync(path.join(out, "licenses.txt"), notices);
+  console.log("VERIFIED standalone ARM64, generated calls and system-only dependencies", deps);
+
   const execute = (...args) =>
-    execFileSync(binary, args, { cwd: project, maxBuffer: 32 * 1024 * 1024, timeout: 30000 });
+    execFileSync(standalone, args, {
+      env,
+      cwd: project,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 30000,
+    });
   const operations = JSON.parse(execute("--bindings")).sort();
   assert.deepEqual(operations, ["libpng.screenshot", "sdl2.window", "sqlite.load", "sqlite.save"]);
-  execFileSync(binary, ["--window", "3"], {
-    env: { ...process.env, SDL_VIDEODRIVER: "dummy" },
+  execFileSync(standalone, ["--window", "3"], {
+    env,
+    cwd: isolated,
     timeout: 15000,
   });
   const save = "save checkpoint.sqlite";

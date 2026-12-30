@@ -334,9 +334,8 @@ cd compiler/examples/meters
 ./build/program --budget 240 60
 ```
 
-Both application types support `--window` with SDL2 installed (`brew install sdl2`
-on macOS). Press Space to pause, type a command and press Enter, or press
-Escape to exit. Live reload is terminal-only. SDL2 is optional for other modes.
+Both application types support `--window` with bundled SDL2. Press Space to pause, type a command and press Enter, or press
+Escape to exit. Live reload is terminal-only. Headless modes need no graphical session.
 
 Canvas apps expose `--state` to print field names and rows as JSON. Here,
 `boost` runs before three ticks, so the first height should be 23. Use
@@ -430,19 +429,19 @@ the file instead. Build the folder with `/hushc build` in Hush or
 fixed catalog. The lock records that selection separately from the simulation
 plan so you can change the feature request without regenerating the math.
 
-| User request | Operation | Runtime dependency | How to use it |
+| User request | Operation | Bundled library | How to use it |
 | --- | --- | --- | --- |
 | Window and keyboard | `sdl2.window` | SDL2 | Start with `--window` |
 | Save current state | `sqlite.save` | SQLite 3 | `save state.sqlite` |
 | Restore a save | `sqlite.load` | SQLite 3 | `load state.sqlite` |
 | Capture the current frame | `libpng.screenshot` | libpng 1.6 | `screenshot frame.png` |
 
-### Try Fireflies offline
+### Try Fireflies without a model
 
-On macOS, install SDL2 and libpng with `brew install sdl2 libpng`. The app
-uses the system SQLite library. On Linux, install the SDL2, SQLite 3 and
-libpng 1.6 shared libraries for the target architecture. Libraries load on
-first use. Terminal preview and raw RGB output work without those libraries.
+The first native app build needs network access and a C build toolchain
+(`cc`, `ar`, `make`, a shell, `curl`, `shasum`, `tar` and `unzip`). On macOS
+use the Xcode Command Line Tools. On Linux, the available display development
+headers at build time determine which SDL video drivers are included.
 
 From the repository root, build the bundled example and inspect the selected operations.
 
@@ -477,15 +476,27 @@ The executable supplies the current update rules.
 
 ### How bindings work
 
-hushc lowers checked operations to assembly and links the objects with its
-Rust runtime. The selected adapters resolve fixed C ABI functions dynamically.
-The model chooses operation identifiers. The runtime owns library handles,
-validates buffers and uses parameterized SQL for the checkpoint. No model
-runs inside the executable. Apps without a feature request retain optional
-`--window` support for compatibility.
+The [catalog](libraries/catalog.json) documents each operation for the model
+and declares its hooks, argument mappings, checks and resource cleanup.
+The model selects IDs only. Applications without a feature request retain
+the window by default. The lock stores the selection. Library versions and
+SHA-256 digests are pinned by the compiler's [build recipes](libraries/build.sh).
 
-The lock records the selection, not the shared libraries or their versions.
-Distribute or install compatible native libraries on each target. Supporting
-another library requires adding a trusted adapter, an operation identifier and
-tests. Arbitrary package installation, SQL and user-defined foreign calls
-are outside the current interface.
+On a cache miss, hushc checks the source archive digest and builds static
+libraries under `~/.cache/hushc`. Later builds reuse them offline. The C
+preprocessor expands the selected headers. hushc orders named arguments
+by their declarations. A `doc:` key resolves a parameter by its Doxygen
+description, such as “the width of the window” for SDL’s `w`. hushc emits calls into `.hush/native.c` and compiles them
+against the real types and macros. Positional arguments cover unnamed
+parameters and callbacks. The host runtime provides buffers, checkpoint
+validation and input handling. The linker combines the generated object,
+static archives, runtime and application assembly.
+
+Copy `build/program` to a compatible OS and CPU. It includes the selected
+libraries and their notices (`--licenses`). Platform frameworks, the system
+runtime and display drivers remain OS dependencies.
+
+To extend an existing hook, add a trusted catalog entry with its documentation
+and call sequence. New packages also need a pinned build recipe. New data
+or interaction types can require a new runtime hook. Project Markdown cannot
+inject C expressions, SQL, downloads or build scripts.

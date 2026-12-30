@@ -143,7 +143,7 @@ impl Compiler {
             && [
                 prose::CASES,
                 application::PROMPT,
-                application::BINDINGS,
+                application::BINDINGS.as_str(),
                 application::CANVAS,
                 application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
@@ -722,7 +722,19 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link_units(dir, &names, &kernels, &records, &units, &graph.aliases)?;
+            let mut libraries = vec![];
+            if let Some(app) = &self.application {
+                libraries = app.generate(dir)?;
+            }
+            native::link_units(
+                dir,
+                &names,
+                &kernels,
+                &records,
+                &units,
+                &graph.aliases,
+                &libraries,
+            )?;
             native::check(dir, &cases)?;
             graph.check_outputs(dir, true)?;
         } else {
@@ -742,6 +754,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 let file = format!("{name}.{extension}");
                 fs::rename(dir.join(&file), self.cache.join(file))?;
             }
+        }
+        if self.native && self.application.is_some() {
+            fs::rename(dir.join("native.c"), self.cache.join("native.c"))?;
         }
         for file in ["main.rs", "cases"] {
             fs::rename(dir.join(file), self.cache.join(file))?;

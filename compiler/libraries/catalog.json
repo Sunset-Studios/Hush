@@ -1,0 +1,96 @@
+[
+  {
+    "package":"sdl", "header":"SDL.h", "archives":["SDL2"],
+    "operations":[{
+      "id":"sdl2.window", "doc":"for a graphical window with keyboard input", "implicit":true,
+      "hooks":{
+        "open":{
+          "steps":[
+            {"call":"SDL_Init","args":{"flags":"SDL_INIT_VIDEO"},"expect":"0"},
+            {"call":"SDL_CreateWindow","docs":"SDL_video.h","args":{"title":"\"hushc\"","x":"SDL_WINDOWPOS_CENTERED","y":"SDL_WINDOWPOS_CENTERED","doc:the width of the window":"ctx->width","doc:the height of the window":"ctx->height","flags":"0"},"out":"ctx->handle"},
+            {"require":"ctx->handle"}
+          ],
+          "failure":[{"call":"SDL_Quit"}]
+        },
+        "close":{"steps":[{"call":"SDL_DestroyWindow","args":{"window":"ctx->handle"}},{"call":"SDL_Quit"}]},
+        "title":{"steps":[{"call":"SDL_SetWindowTitle","args":{"window":"ctx->handle","title":"ctx->path"}}]},
+        "event":{
+          "locals":{"event":"SDL_Event","ready":"int"},
+          "steps":[
+            {"call":"SDL_PollEvent","args":{"event":"&event"},"out":"ready"},
+            {"set":"ctx->key","value":"!ready ? 0 : event.type == SDL_QUIT ? 27 : event.type == SDL_KEYDOWN && event.key.keysym.sym ? event.key.keysym.sym : -1"}
+          ]
+        },
+        "present":{
+          "locals":{"dest":"SDL_Surface *","src":"SDL_Surface *"},
+          "steps":[
+            {"call":"SDL_GetWindowSurface","args":{"window":"ctx->handle"},"out":"dest"},
+            {"require":"dest"},
+            {"call":"SDL_CreateRGBSurfaceFrom","args":{"pixels":"ctx->pixels","width":"ctx->width","height":"ctx->height","depth":"24","pitch":"ctx->width * 3","Rmask":"255","Gmask":"65280","Bmask":"16711680","Amask":"0"},"out":"src"},
+            {"require":"src"},
+            {"call":"SDL_UpperBlit","args":{"src":"src","srcrect":"NULL","dst":"dest","dstrect":"NULL"},"expect":"0"},
+            {"call":"SDL_UpdateWindowSurface","args":{"window":"ctx->handle"},"expect":"0"}
+          ],
+          "cleanup":[{"call":"SDL_FreeSurface","args":{"surface":"src"}}]
+        }
+      }
+    }]
+  },
+  {
+    "package":"sqlite", "header":"sqlite3.h", "archives":["sqlite3"],
+    "operations":[
+      {
+        "id":"sqlite.save","doc":"to persist the simulation or application state",
+        "command":"save","default":"state.sqlite",
+        "hooks":{"save":{
+          "locals":{"db":"sqlite3 *","stmt":"sqlite3_stmt *"},
+          "steps":[
+            {"call":"sqlite3_open_v2","args":{"filename":"ctx->path","ppDb":"&db","flags":"SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW","zVfs":"NULL"},"expect":"SQLITE_OK"},
+            {"call":"sqlite3_limit","args":["db","SQLITE_LIMIT_LENGTH","ctx->len + 65536"]},
+            {"call":"sqlite3_exec","args":["db","\"CREATE TABLE IF NOT EXISTS hushc_checkpoint(id INTEGER PRIMARY KEY,payload BLOB NOT NULL)\"","NULL","NULL","NULL"],"expect":"SQLITE_OK"},
+            {"call":"sqlite3_prepare_v2","args":{"db":"db","zSql":"\"INSERT OR REPLACE INTO hushc_checkpoint(id,payload) VALUES(1,?1)\"","nByte":"-1","ppStmt":"&stmt","pzTail":"NULL"},"expect":"SQLITE_OK"},
+            {"call":"sqlite3_bind_blob","args":["stmt","1","ctx->data","ctx->len","SQLITE_STATIC"],"expect":"SQLITE_OK"},
+            {"call":"sqlite3_step","args":["stmt"],"expect":"SQLITE_DONE"}
+          ],
+          "cleanup":[{"call":"sqlite3_finalize","args":["stmt"]},{"call":"sqlite3_close_v2","args":["db"]}]
+        }}
+      },
+      {
+        "id":"sqlite.load","doc":"to restore saved state",
+        "command":"load","default":"state.sqlite",
+        "hooks":{"load":{
+          "locals":{"db":"sqlite3 *","stmt":"sqlite3_stmt *","blob":"const void *"},
+          "steps":[
+            {"call":"sqlite3_open_v2","args":{"filename":"ctx->path","ppDb":"&db","flags":"SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW","zVfs":"NULL"},"expect":"SQLITE_OK"},
+            {"call":"sqlite3_limit","args":["db","SQLITE_LIMIT_LENGTH","ctx->len + 65536"]},
+            {"call":"sqlite3_prepare_v2","args":{"db":"db","zSql":"\"SELECT payload FROM hushc_checkpoint WHERE id=1 AND typeof(payload)='blob'\"","nByte":"-1","ppStmt":"&stmt","pzTail":"NULL"},"expect":"SQLITE_OK"},
+            {"call":"sqlite3_step","args":["stmt"],"expect":"SQLITE_ROW"},
+            {"call":"sqlite3_column_bytes","args":["stmt","0"],"expect":"ctx->len"},
+            {"call":"sqlite3_column_blob","args":["stmt","0"],"out":"blob"},
+            {"require":"blob"},
+            {"call":"memcpy","args":["ctx->data","blob","ctx->len"]}
+          ],
+          "cleanup":[{"call":"sqlite3_finalize","args":["stmt"]},{"call":"sqlite3_close_v2","args":["db"]}]
+        }}
+      }
+    ]
+  },
+  {
+    "package":"png","header":"png.h","archives":["png16","z"],
+    "operations":[{
+      "id":"libpng.screenshot","doc":"to export the current frame as a PNG image",
+      "command":"screenshot","default":"frame.png",
+      "hooks":{"screenshot":{
+        "locals":{"image":"png_image"},
+        "steps":[
+          {"set":"image.version","value":"PNG_IMAGE_VERSION"},
+          {"set":"image.width","value":"ctx->width"},
+          {"set":"image.height","value":"ctx->height"},
+          {"set":"image.format","value":"PNG_FORMAT_RGB"},
+          {"call":"png_image_write_to_memory","args":{"image":"&image","memory":"ctx->data","memory_bytes":"&ctx->len","convert_to_8_bit":"0","buffer":"ctx->pixels","row_stride":"0","colormap":"NULL"},"expect":"1"}
+        ],
+        "cleanup":[{"call":"png_image_free","args":{"image":"&image"}}]
+      }}
+    }]
+  }
+]

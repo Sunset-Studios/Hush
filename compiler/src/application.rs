@@ -11,9 +11,10 @@ pub const PROMPT: &str = include_str!("../prompts/application.md");
 
 mod bindings;
 mod canvas;
+mod packages;
 mod spatial;
 
-pub const BINDINGS: &str = include_str!("../prompts/bindings.md");
+pub static BINDINGS: std::sync::LazyLock<String> = std::sync::LazyLock::new(bindings::prompt);
 pub const CANVAS: &str = include_str!("../prompts/canvas.md");
 
 fn template(implementation: &str) -> String {
@@ -107,7 +108,7 @@ impl Compiler {
         snapshot.bindings = if let Some(text) = features {
             let text = text.trim();
             ensure!(!text.is_empty(), "describe the requested features");
-            let fingerprint = hash((BINDINGS, text))?;
+            let fingerprint = hash((BINDINGS.as_str(), text))?;
             self.inputs
                 .insert("Features.md".into(), fingerprint.clone());
             let lock = if let Some(lock) = snapshot
@@ -122,7 +123,7 @@ impl Compiler {
                     "use --model NAME or send /hushc build in Hush to select native operations"
                 );
                 self.event("Selecting native operations");
-                let reply = self.request(BINDINGS, Value::String(text.into()))?;
+                let reply = self.request(&BINDINGS, Value::String(text.into()))?;
                 bindings::Lock {
                     fingerprint,
                     selection: structured::decode(&reply).context("invalid native operations")?,

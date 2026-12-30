@@ -793,6 +793,25 @@ fn native_bindings_replay_and_reject_invalid_checkpoints() {
             .unwrap()
     };
     assert!(!root.join("state.sqlite").exists());
+    let generated = fs::read_to_string(root.join(".hush/native.c")).unwrap();
+    for symbol in [
+        "SDL_CreateWindow(",
+        "sqlite3_open_v2(",
+        "png_image_write_to_memory(",
+    ] {
+        assert!(generated.contains(symbol));
+    }
+    let licenses = String::from_utf8(run(&["--licenses"]).stdout).unwrap();
+    for notice in ["SDL2.txt", "SQLite.txt", "libpng.txt", "zlib.txt"] {
+        assert!(licenses.contains(notice));
+    }
+    assert!(run(&["--do", "screenshot"]).status.success());
+    assert!(
+        fs::read(root.join("frame.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+    assert!(!run(&["--do", "screenshot"]).status.success());
     let ops = run(&["--bindings"]);
     let ops: Vec<String> = serde_json::from_slice(&ops.stdout).unwrap();
     assert!(ops.contains(&"libpng.screenshot".to_string()));

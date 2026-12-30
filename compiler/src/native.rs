@@ -119,7 +119,15 @@ pub fn link_program(
     } else {
         vec![]
     };
-    link_units(dir, names, arrays, records, &units, &Default::default())
+    link_units(
+        dir,
+        names,
+        arrays,
+        records,
+        &units,
+        &Default::default(),
+        &[],
+    )
 }
 
 pub fn link_units(
@@ -129,6 +137,7 @@ pub fn link_units(
     records: &str,
     units: &[String],
     aliases: &std::collections::BTreeMap<String, String>,
+    libraries: &[String],
 ) -> Result<()> {
     fs::write(
         dir.join("main.rs"),
@@ -139,6 +148,9 @@ pub fn link_units(
         .args(["main.rs", "--edition=2024", "-o", "candidate"]);
     if records.contains("mod application {") {
         cmd.arg("-Copt-level=3");
+        for arg in libraries {
+            cmd.arg(format!("-Clink-arg={arg}"));
+        }
     }
     for unit in units {
         cmd.arg(format!("-Clink-arg={unit}.o"));

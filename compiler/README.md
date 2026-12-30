@@ -22,7 +22,7 @@ uses these features to trace rays through a 3D scene and save the rendered image
 
 For an interactive app, describe what changes each tick, what to draw and
 which commands to accept in [Canvas.md](examples/meters/Canvas.md).
-[Try Meters](REFERENCE.md#build-a-canvas-app) offline with `hushc run compiler/examples/meters`.
+[Try Meters](REFERENCE.md#build-a-canvas-app) without a model using `hushc run compiler/examples/meters`.
 
 For a spatial simulation, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
 Its [Application.md](examples/fireflies/Application.md) describes a 2D particle
@@ -32,7 +32,9 @@ same [collection operations and spatial queries](REFERENCE.md#how-collections-ru
 Fireflies also asks for a window, saved simulations and PNG screenshots in
 [Features.md](examples/fireflies/Features.md). The model selects
 [native bindings](REFERENCE.md#native-libraries-and-dependencies)
-for SDL2, SQLite and libpng.
+for SDL2, SQLite and libpng. hushc downloads and builds the selected
+libraries once, then links them into the executable. You can copy the program
+to another compatible machine without installing those libraries.
 
 ## How changes work
 

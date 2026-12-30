@@ -48,11 +48,6 @@ run_route() {
   return 1
 }
 
-if [[ ${HUSHC_EVOLUTION:-} == fireflies && $(uname -s) == Darwin ]]; then
-  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
-  brew install sdl2 libpng
-fi
-
 echo "Direct Hush gateway"
 run_route --direct
 [[ -z ${HUSHC_EVOLUTION:-} ]] || exit 0
