@@ -60,6 +60,7 @@ assert.equal(turns.length, calls);
 for (const name of ["Canvas.md", ".hush/hushc.lock", ".hush/graph.json", ".hush/batch.c"]) {
   copyFileSync(file(name), path.join(out, path.basename(name)));
 }
+copyFileSync(binary, path.join(out, "program"));
 const lock = JSON.parse(readFileSync(file(".hush/hushc.lock")));
 const graph = JSON.parse(readFileSync(file(".hush/graph.json")));
 assert.equal(lock.batch.package, "physac");
@@ -78,6 +79,9 @@ const active = ({ fields, rows }) =>
   rows
     .map((row) => Object.fromEntries(fields.map((key, i) => [key, row[i]])))
     .filter((r) => r.occupied);
+assert.equal(lock.batch.columns.fixed_set.enabled, false);
+assert.equal(lock.batch.session.steps, 10);
+assert.equal(active(scene("step 1")).length, 0);
 const start = scene("drop 320");
 assert.equal(start.rows.length, 8);
 assert.equal(active(start).length, 1);
@@ -91,11 +95,14 @@ const grounded = scene("drop 320", "step 100");
 const [contact] = active(grounded);
 console.log({ first, moving, contact });
 assert.ok(Math.abs(contact.position_y - 330) < 5 && contact.isGrounded);
-const stacked = active(scene("drop 320", "step 100", "drop 320", "step 100"));
-console.log("Stack", stacked);
-assert.equal(stacked.length, 2);
-assert.ok(Math.abs(stacked[0].position_y - 330) < 5);
-assert.ok(Math.abs(stacked[1].position_y - 310) < 5);
+// A symmetric overlap has no horizontal input. Only a disk-disk contact
+// can separate the centers before either reaches the floor.
+const pair = active(scene("drop 313", "drop 327", "step 3"));
+console.log("Separation", pair);
+assert.equal(pair.length, 2);
+assert.ok(pair.every((body) => body.position_y > 30 && body.position_y < 100));
+assert.ok(pair[0].position_x < 313 && pair[1].position_x > 327);
+assert.ok(pair[1].position_x - pair[0].position_x > 18);
 const saved = scene("drop 200", "step 8", "drop 400", "step 4", "save test.sqlite");
 assert.deepEqual(scene("load test.sqlite"), saved);
 assert.deepEqual(
@@ -128,5 +135,5 @@ const stats = run("--budget", "240", "60", ...drops).toString();
 console.log("PASS", model, calls, stats);
 writeFileSync(
   path.join(out, "result.json"),
-  JSON.stringify({ model, calls, stats, falling, grounded, stacked, saved }, null, 2)
+  JSON.stringify({ model, calls, stats, falling, grounded, pair, saved }, null, 2)
 );

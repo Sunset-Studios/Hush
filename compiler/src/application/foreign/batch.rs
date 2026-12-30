@@ -17,6 +17,7 @@ struct Session {
     begin: String,
     end: String,
     advance: String,
+    steps: usize,
     create: String,
     fixed: Option<String>,
     configure: BTreeMap<String, Vec<f64>>,
@@ -110,6 +111,10 @@ fn args(v: &[f64]) -> Result<String> {
 }
 impl Session {
     fn declarations(&self, api: &Api) -> Result<BTreeMap<String, Prototype>> {
+        ensure!(
+            (1..=32).contains(&self.steps),
+            "expected 1 to 32 updates per tick"
+        );
         let mut selected = BTreeMap::new();
         for name in [&self.begin, &self.end, &self.advance, &self.create]
             .into_iter()
@@ -296,10 +301,12 @@ fn session_schema(api: &Api) -> Result<Value> {
         "no compatible session and record constructors"
     );
     let stage = json!({"enum":stages});
-    Ok(object(json!({"begin":stage,"advance":stage,"end":stage,
-        "create":{"enum":create},"fixed":{"anyOf":[{"enum":create},{"type":"null"}]},
-        "configure":{"type":"object","properties":config,"additionalProperties":false}
-    })))
+    Ok(object(
+        json!({"begin":stage,"advance":stage,"end":stage,"steps":{"type":"integer","minimum":1,"maximum":32},
+            "create":{"enum":create},"fixed":{"anyOf":[{"enum":create},{"type":"null"}]},
+            "configure":{"type":"object","properties":config,"additionalProperties":false}
+        }),
+    ))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -356,15 +363,21 @@ fn columns(api: &Api, record: &str, docs: &str) -> Result<(Pairs, Vec<String>, S
     Ok((pairs, flags, description))
 }
 
-fn pool_schema() -> Value {
+fn pool_schema(fixed: bool) -> Value {
     let color = json!({"type":"string","pattern":"^[A-Fa-f0-9]{6}$"});
     let int = json!({"type":"integer"});
+    let rect = list(int.clone(), 4, 4);
+    let panel = if fixed {
+        rect
+    } else {
+        json!({"anyOf":[rect,{"type":"null"}]})
+    };
     object(
         json!({"width":int,"height":int,"radius":{"type":"number"},"capacity":int,
           "command":{"type":"string","pattern":"^[a-z]{1,24}$"},
           "spawn":list(json!({"anyOf":[{"const":"value"},{"type":"number"}]}),2,2),
           "background":color,"highlight":color,"color":color,
-          "panel":{"anyOf":[list(int,4,4),{"type":"null"}]}
+          "panel":panel
         }),
     )
 }
@@ -469,7 +482,18 @@ impl Compiler {
         let pool = if let Some(l) = saved {
             l.pool.clone()
         } else {
-            self.select_batch(POOL, brief.into(), pool_schema(), Pool::validate)?
+            self.select_batch(
+                POOL,
+                brief.into(),
+                pool_schema(session.fixed.is_some()),
+                |p: &Pool| {
+                    ensure!(
+                        session.fixed.is_none() || p.panel.is_some(),
+                        "include a panel for the fixed item"
+                    );
+                    p.validate()
+                },
+            )?
         };
         pool.validate()?;
         let columns = if let Some(l) = saved {
@@ -705,8 +729,8 @@ impl Lock {
             code += &format!("h->{field}=r[{}];\n", self.index(field));
         }
         code += &format!(
-            "}}\n{}();\nfor(size_t i=0;i<n;i++){{{ty} h=handles[i];if(!h)continue;double *r=data+i*{stride};\n",
-            s.advance
+            "}}\nfor(int step=0;step<{};step++) {}();\nfor(size_t i=0;i<n;i++){{{ty} h=handles[i];if(!h)continue;double *r=data+i*{stride};\n",
+            s.steps, s.advance
         );
         for field in c.axes.iter().chain(&c.state).chain([&c.signal]) {
             code += &format!(

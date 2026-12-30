@@ -804,7 +804,7 @@ For this mode name a trusted package directly in Canvas.md. hushc supports
 a global session with zero-argument start, update and shutdown calls, numeric
 configuration and constructors taking a two-component floating record followed
 by floating parameters. Each tick rebuilds the library session from occupied
-rows, advances it once, copies selected fields back and releases the session.
+rows, advances it for 1–32 substeps, copies selected fields back and releases the session.
 Hidden solver state does not survive the tick. The collection starts empty and
 can hold up to 32 items plus an optional fixed instance. Use a smaller capacity
 when required by the library. Save files contain numeric state, never pointers.
