@@ -254,7 +254,10 @@ impl Compiler {
         let mut build = if let Some(b) = cached {
             b
         } else if recursive {
-            ensure!(self.bridge, "open Goal.md in Hush and send /hushc build");
+            ensure!(
+                self.bridge,
+                "Goal.md needs a model. Use --model NAME or send /hushc build in Hush"
+            );
             expand::plan(self, &brief, fingerprint)?
         } else {
             ensure!(self.bridge, "open Task.md in Hush and send /hushc build");

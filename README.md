@@ -12,31 +12,21 @@ robot icon shows a green check.
 ## Compile Markdown on ARM64 and x86-64
 
 [hushc](compiler/README.md) is an experimental general-purpose agentic compiler.
-Describe behavior and tests in Markdown. A model plans the program, and hushc
-checks the program, optimizes its intermediate representation (IR) and
-generates native assembly.
-The resulting executable runs without a model. It supports numeric work,
-recursive data structures and parallel computation.
+Write a short paragraph in `Project.md` describing the inputs, the rule and
+examples in plain English. A model
+proposes the implementation. hushc generates native code and checks it against
+your examples and saved requirements on every build.
 
-Keep related specifications in one folder. hushc compiles functions separately
-and rechecks examples and [executable properties](compiler/README.md#protect-behavior-across-edits)
-on every native build. You can also protect exact file output for specific
-inputs. Use `hushc inspect FOLDER --graph`
-to see what changed or `hushc verify FOLDER` to retest the last verified binary.
-
-Start with [Tidepool](compiler/examples/tidepool/Project.md), a CPU path
-tracer with glass, reflective metal and indirect light. Its saved model
-responses let you render offline with Rust 1.89+ and a native C toolchain.
-For a single file, run `hushc build Math.md --model NAME` with a local model server.
+Try the scoreboard offline from the repository root. You need Rust 1.89+
+and a native C toolchain on macOS or Linux.
 
 ```sh
-cargo install --locked --path compiler --force
-hushc export compiler/examples/tidepool tidepool.ppm
-open compiler/examples/tidepool/build/tidepool.ppm
+cargo install --locked --path compiler
+hushc init scores
+hushc run scores '[8,5,2]'  # [15]
 ```
 
-See the [quick start](compiler/README.md) for a fast preview or
-[ask Hush to discover an algorithm](compiler/README.md#discover-an-algorithm). For larger calculations, [test model-designed helpers independently](compiler/README.md#test-an-algorithm-in-pieces). The [transport experiment](compiler/README.md#try-a-new-integrator) asks a model to derive Tidepool’s lighting from a short visual brief.
+[Write your first program](compiler/README.md) · [Protect behavior across edits](compiler/REFERENCE.md#protect-behavior-across-edits) · [Render the Tidepool path tracer](compiler/REFERENCE.md#render-tidepool)
 
 ## Run Hush
 

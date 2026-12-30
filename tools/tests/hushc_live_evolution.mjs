@@ -17,7 +17,7 @@ import { Gateway } from "../../desktop/gateway.js";
 const { HUSHC_EVOLUTION: scene, HUSHC_EVIDENCE: out, RUNNER_TEMP: temp } = process.env;
 assert.equal(process.platform, "darwin");
 assert.equal(process.arch, "arm64");
-assert.ok(["tidepool", "switchback"].includes(scene));
+assert.ok(["tidepool", "switchback", "english"].includes(scene));
 const project = mkdtempSync(path.join(tmpdir(), "evolve-"));
 const file = (name) => path.join(project, name);
 const text = (name) => readFileSync(file(name), "utf8");
@@ -49,14 +49,14 @@ gateway.request = async (...args) => {
   }
   return response;
 };
-async function command(content) {
+async function command(content, projectPath = project) {
   return gateway.invoke(
     "agent",
-    { project, model, messages: [{ role: "user", content }] },
+    { project: projectPath, model, messages: [{ role: "user", content }] },
     (event) => {
       if (event.state === "status" && !event.label.startsWith("Reusing")) console.log(event.label);
     },
-    project
+    projectPath
   );
 }
 const tide = scene === "tidepool";
@@ -370,6 +370,107 @@ async function switchback() {
     /violates .*bounds.*\[3,5,8\]/
   );
 }
-if (tide) await tidepool();
+async function english() {
+  const source = readFileSync(
+    new URL("../../compiler/templates/Project.md", import.meta.url),
+    "utf8"
+  );
+  const extra =
+    "If the final score is negative, report zero instead. Scores of -8 and 3 give zero points.";
+  const cases = [[], [8, 5, 2], [7, -3]];
+  const rows = Array.from({ length: 64 }, (_, i) =>
+    Array.from({ length: (i % 12) + 1 }, (_, j) => ((i * 19 + j * 7) % 31) - 15)
+  );
+  for (const [name, brief] of [
+    ["original", source],
+    ["floor", source + extra + "\n"],
+  ]) {
+    revision = name;
+    writeFileSync(file("Goal.md"), brief);
+    copyFileSync(file("Goal.md"), path.join(out, name + ".md"));
+    if (!previous) assert.deepEqual(readdirSync(project), ["Goal.md"]);
+    const start = turns.length;
+    await command("/hushc build");
+    const lock = JSON.parse(text(".hush/hushc.lock"));
+    const graph = JSON.parse(text(".hush/graph.json"));
+    const calls = turns.slice(start);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((c) => c.input === brief.trim()));
+    assert.equal(calls[1].answer, lock.code);
+    const arch = execFileSync("file", [binary], { encoding: "utf8" });
+    assert.match(arch, /Mach-O 64-bit executable arm64/);
+    for (const input of cases)
+      assert.equal(
+        graph.tasks["run " + JSON.stringify(input)],
+        JSON.stringify([input.reduce((a, b) => a + b, 0)])
+      );
+    if (previous) {
+      for (const [id, result] of Object.entries(previous.tasks))
+        assert.equal(graph.tasks[id], result);
+      assert.equal(graph.tasks["run [-8,3]"], "[0]");
+    }
+    for (const values of [...cases, ...rows]) {
+      const sum = values.reduce((a, b) => a + b, 0);
+      const actual = execFileSync(binary, ["run", JSON.stringify(values)], { encoding: "utf8" });
+      assert.deepEqual(
+        JSON.parse(actual),
+        [previous ? Math.max(0, sum) : sum],
+        JSON.stringify(values)
+      );
+    }
+    const checked = await command("/hushc verify");
+    const run = await command("/hushc run [7, -3]");
+    assert.match(run.choices[0].message.content, /\[4\]/);
+    assert.equal(turns.length, start + 2);
+    evidence(name, { arch, graph, lock, sha256: sha(readFileSync(binary)), inputs: rows });
+    console.log(
+      "VERIFIED",
+      name,
+      arch.trim(),
+      checked.choices[0].message.content,
+      rows.length,
+      "independent inputs",
+      turns.length,
+      "model calls"
+    );
+    previous = graph;
+  }
+}
+async function rental() {
+  revision = "rental";
+  const brief =
+    "A bicycle rental costs five dollars plus three dollars for each hour. Given the number of hours, calculate the total cost in dollars.";
+  const folder = mkdtempSync(path.join(tmpdir(), "rental-"));
+  writeFileSync(path.join(folder, "Project.md"), brief);
+  writeFileSync(path.join(out, "rental.md"), brief);
+  const start = turns.length;
+  await command("/hushc build", folder);
+  const answers = turns.slice(start);
+  assert.equal(answers.length, 2);
+  assert.ok(answers.every((c) => c.input === brief));
+  const lock = JSON.parse(readFileSync(path.join(folder, ".hush/hushc.lock"), "utf8"));
+  assert.equal(answers[1].answer, lock.code);
+  assert.ok(lock.examples.length > 0);
+  const program = path.join(folder, "build/program");
+  const arch = execFileSync("file", [program], { encoding: "utf8" });
+  assert.match(arch, /Mach-O 64-bit executable arm64/);
+  for (let hours = 0; hours <= 48; hours++) {
+    const actual = execFileSync(program, ["run", JSON.stringify([hours])], { encoding: "utf8" });
+    assert.deepEqual(JSON.parse(actual), [5 + 3 * hours]);
+  }
+  await command("/hushc verify", folder);
+  assert.equal(turns.length, start + 2);
+  evidence("rental", { arch, lock, sha256: sha(readFileSync(program)) });
+  console.log(
+    "VERIFIED rental",
+    arch.trim(),
+    lock.examples.length,
+    "model examples, 49 independent checks"
+  );
+}
+if (scene === "english") {
+  await english();
+  await rental();
+} else if (tide) await tidepool();
 else await switchback();
 console.log("PASS", scene, model, turns.length);

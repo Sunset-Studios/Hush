@@ -1,0 +1,25 @@
+{
+  "fingerprint": "57bd39ebd0c37cd8560639ceb3598a7dfe6876fe1e1789de3d871801bc013e09",
+  "examples": [
+    {
+      "input": [
+        8,
+        5,
+        2
+      ],
+      "result": 15
+    },
+    {
+      "input": [
+        7,
+        -3
+      ],
+      "result": 4
+    },
+    {
+      "input": [],
+      "result": 0
+    }
+  ],
+  "code": "```c\nint run() {\n    int score = 0;\n    for (int i = 0; i < length; i++) {\n        score += input[i];\n    }\n    return score;\n}\n```"
+}

@@ -189,7 +189,7 @@ impl Compiler {
             } else {
                 ensure!(
                     self.bridge,
-                    "no matching hushc.lock definition for '{name}'. Open this project in Hush and send /hushc build."
+                    "no matching hushc.lock definition for '{name}'. Use --model NAME or open this project in Hush and send /hushc build."
                 );
                 self.event(format!("Generating {name}"));
                 self.request(prompt, serde_json::Value::String(section.clone()))?

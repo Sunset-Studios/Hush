@@ -8,10 +8,12 @@ mod operations;
 mod optimize;
 mod pointers;
 mod project;
+mod prose;
 mod records;
 mod semantic;
 mod spec;
 mod ssa;
+mod start;
 mod structured;
 mod target;
 mod units;
@@ -137,6 +139,7 @@ impl Compiler {
         );
         let json_plan = env::var("HUSHC_JSON_MODE").as_deref() == Ok("1")
             && [
+                prose::CASES,
                 include_str!("../prompts/kernel_plan.md"),
                 include_str!("../prompts/task_plan.md"),
                 include_str!("../prompts/expand.md"),
@@ -286,7 +289,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 )
                 .context("invalid model manifest")?
             } else {
-                spec::offline(&docs)?
+                spec::offline(&docs).context("offline specification error. For new prose use --model NAME or /hushc build in Hush. See hushc help spec")?
             };
             if self.bridge {
                 for index in 0..p.arrays.len() {
@@ -556,6 +559,15 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.properties = semantic::extract_properties(&mut docs)?;
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
+        if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
+            start::validate_examples(name, brief)?;
+            return self.prose(root, brief);
+        }
+        if docs.contains_key("Goal.md") || docs.contains_key("Project.md") {
+            for (name, text) in &docs {
+                start::validate_examples(name, text)?;
+            }
+        }
         if let Some(text) = docs.get("Task.md") {
             ensure!(docs.len() == 1, "use Task.md alone");
             return self.task(root, text, false);
@@ -747,30 +759,37 @@ fn main() -> Result<()> {
             _ => args.push(arg),
         }
     }
-    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
-        println!(
-            "hushc — compile Markdown on ARM64 and x86-64\n  PROJECT is a directory or .md file. Options: --model NAME --target host|arm64|x86_64 --no-opt\n\n  hushc init FOLDER            Create a starter Project.md\n  hushc export PROJECT FILE    Build and write output under PROJECT/build/\n  hushc build PROJECT          Build and test an offline or locked project\n  hushc test PROJECT           Build and execute project checks\n  hushc verify PROJECT [OP]    Check the last verified binary without rebuilding\n  hushc inspect PROJECT [--assembly|--ir|--graph] Show definitions, IR, assembly or dependencies\n  hushc emit PROJECT           Generate assembly without running it\n  hushc run PROJECT -- OP ARGS Build and run an operation\n\nTry hushc export compiler/examples/tidepool scene.ppm\nFor new prose use hushc build Math.md --model NAME or /hushc build in Hush."
-        );
+    if args == ["help", "spec"] {
+        start::guide();
         return Ok(());
     }
-    let usage = "hushc <export|build|emit|test|run|inspect|verify|rebuild> PROJECT [--bridge] [-- OP LEFT RIGHT | -- OP '[1,2,3]']";
+    if args.is_empty()
+        || matches!(args[0].as_str(), "--help" | "-h" | "help")
+        || matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
+    {
+        println!("{}", start::HELP);
+        return Ok(());
+    }
+    let usage = "use hushc COMMAND PROJECT (try hushc --help or hushc help spec)";
+    if args.len() == 3 && args[0] == "run" && args[2].trim_start().starts_with('[') {
+        args.insert(2, "--".into());
+    }
     let [action, project, extra @ ..] = args.as_slice() else {
         bail!("{usage}")
     };
-    if action == "init" && extra.is_empty() {
-        let root = Path::new(project);
-        fs::create_dir(root).with_context(|| format!("choose a new folder for {project}"))?;
-        let spec = root.join("Project.md");
-        fs::File::create_new(&spec)?.write_all(b"# My first program\n\n## Entry point\n\nWrite the integer function run with no arguments. Return the total of 19 and 23.\nEmpty input [] gives [42].\n")?;
-        println!(
-            "Created {}. Open {project} as a Hush project and send /hushc run run [].",
-            spec.display()
-        );
-        return Ok(());
+    if action == "init" {
+        return start::init(project, extra);
     }
-    let root = Path::new(project)
-        .canonicalize()
-        .with_context(|| format!("open project {project}"))?;
+    ensure!(
+        matches!(
+            action.as_str(),
+            "build" | "emit" | "test" | "run" | "rebuild" | "export" | "inspect" | "verify"
+        ),
+        "unknown command '{action}'. Try hushc --help"
+    );
+    let root = Path::new(project).canonicalize().with_context(|| {
+        format!("cannot open {project}. Check the path or create a new folder with hushc init")
+    })?;
     let file = root.is_file().then(|| root.clone());
     let root = if let Some(path) = &file {
         ensure!(
@@ -790,6 +809,10 @@ fn main() -> Result<()> {
         return semantic::verify(&root, &cache, extra.first());
     }
     if action == "inspect" {
+        ensure!(
+            cache.join("manifest.json").is_file(),
+            "build this project first with hushc build {project:?}"
+        );
         if extra == ["--graph"] {
             let graph = cache.join("graph.json");
             println!(
@@ -822,19 +845,12 @@ fn main() -> Result<()> {
         } else {
             ensure!(
                 extra.is_empty(),
-                "use hushc inspect PROJECT [--assembly|--ir]"
+                "use hushc inspect PROJECT [--assembly|--ir|--graph]"
             );
             println!("{manifest}");
         }
         return Ok(());
     }
-    ensure!(
-        matches!(
-            action.as_str(),
-            "build" | "emit" | "test" | "run" | "rebuild" | "export"
-        ),
-        "{usage}"
-    );
     let bridge = extra.first().is_some_and(|s| s == "--bridge");
     let rest = &extra[usize::from(bridge)..];
     let output = if action == "export" {

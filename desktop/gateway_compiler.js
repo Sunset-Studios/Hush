@@ -36,6 +36,7 @@ export function compiler_command(messages) {
   )
     return [action, ...args];
   if (["build", "test", "emit", "rebuild"].includes(action) && !args.length) return [action];
+  if (action === "run" && valid_array(args.join(" "))) return [action, "run", args.join(" ")];
   if (
     action === "run" &&
     args.length >= 2 &&
@@ -45,7 +46,7 @@ export function compiler_command(messages) {
   )
     return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
   throw new Error(
-    "Use /hushc build, export FILE, emit, test, verify [OP], inspect --graph, rebuild or run OP LEFT RIGHT / run OP [1,2,3]."
+    "Use /hushc build, export FILE, emit, test, verify [OP], inspect --graph, rebuild or run [1,2,3] / run OP LEFT RIGHT / run OP [1,2,3]."
   );
 }
 
