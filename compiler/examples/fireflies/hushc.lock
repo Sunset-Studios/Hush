@@ -1,14 +1,59 @@
 {
-  "fingerprint": "c2f1248b4703ae1d0f2c3cf2324d425c8af7a54b1c92fc88c925e253c747fba9",
+  "fingerprint": "b7c8f5db80abd73a32b3c29927846f97b769ff9bc8c01f0e659ee8b3fc65c26e",
   "plan": {
     "width": 1600,
     "height": 900,
-    "population": 256,
-    "radius": 1.0,
-    "color": "FFD166",
-    "range": 0.0,
-    "move": "x + v * dt",
-    "force": "0",
-    "impact": "0"
+    "count": 256,
+    "background": "090909",
+    "init": {
+      "vx": [
+        -20.0,
+        20.0
+      ],
+      "vy": [
+        -20.0,
+        20.0
+      ],
+      "x": [
+        1.0,
+        1599.0
+      ],
+      "y": [
+        1.0,
+        899.0
+      ]
+    },
+    "update": {
+      "x": "x + vx * dt",
+      "y": "y + vy * dt"
+    },
+    "actions": {
+      "right": {
+        "vx": "vx + (1.0)",
+        "vy": "vy + (0.0)"
+      }
+    },
+    "draw": [],
+    "circles": [
+      {
+        "x": "x",
+        "y": "y",
+        "radius": 1.0,
+        "color": "FFD166"
+      }
+    ],
+    "space": {
+      "axes": [
+        "x",
+        "y"
+      ],
+      "vector": [
+        "vx",
+        "vy"
+      ],
+      "boundary": "reflect",
+      "inset": 1.0,
+      "queries": []
+    }
   }
 }

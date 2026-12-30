@@ -1,12 +1,12 @@
 {
-  "fingerprint": "bcb7b898eae305b39b23655ffe9b958f76d955c31309d9588886ab5d5b170de2",
+  "fingerprint": "6861fd2f8c8d343ca72c4545a6d0dcb0b3493715b00ee6b7fe6cab6155f10836",
   "plan": {
     "width": 320,
     "height": 180,
     "count": 8,
     "background": "000000",
     "init": {
-      "height": "10 + 5 * i"
+      "height": "[10 + 5*i]"
     },
     "update": {
       "height": "min(height + 1, 140)"
@@ -18,7 +18,7 @@
     },
     "draw": [
       {
-        "x": "12 + 36 * i",
+        "x": "[12 + 36*i]",
         "y": 20,
         "w": 24,
         "h": "height",

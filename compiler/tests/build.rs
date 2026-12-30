@@ -603,15 +603,15 @@ fn application_renders_checks_and_keeps_the_last_verified_binary() {
     assert!(pixels.starts_with(b"P6\n1600 900\n255\n"));
     assert!(pixels.windows(3).any(|p| p == [255, 209, 102]));
     let pair = Command::new(&program)
-        .args(["--pair", "[1,2,-3,0,20,10,0,6]"])
+        .args(["--probe", "[-3,0,1,2,0,6,20,10]"])
         .output()
         .unwrap();
-    let after: Vec<f64> = serde_json::from_slice(&pair.stdout).unwrap();
-    assert_eq!(after, [1., 2., 3., 0., 20., 10.1, 0., 6.]);
+    let after: Vec<[f64; 4]> = serde_json::from_slice(&pair.stdout).unwrap();
+    assert_eq!(after, [[3., 0., 1., 2.], [0., 6., 20., 10.1]]);
     let before = fs::read(&program).unwrap();
     let lock = root.join("hushc.lock");
     let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
-    plan["plan"]["impact"] = serde_json::json!("u / (u - 1.0)");
+    plan["plan"]["update"]["x"] = serde_json::json!("x / (x - x)");
     fs::write(&lock, serde_json::to_vec(&plan).unwrap()).unwrap();
     let fail = invoke(root, "build");
     assert!(!fail.status.success());
@@ -691,4 +691,78 @@ fn canvas_callbacks_frames_and_named_state_survive_reload() {
         &out.stdout[header.len()..header.len() + 24],
         &[0f64, 99., 1.].map(f64::to_le_bytes).concat()
     );
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn indexed_reductions_match_all_pairs_and_preserve_row_indices() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::copy("examples/meters/Canvas.md", root.join("Canvas.md")).unwrap();
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&fs::read("examples/meters/hushc.lock").unwrap()).unwrap();
+    v["plan"] = json!({
+        "width":256,"height":256,"count":16384,"background":"000000",
+        "init":{"a":[0,256],"b":[0,256],"cost":"i","hits":0,"id":0,"total":0},
+        "space":{"axes":["a","b"],"queries":[{"within":4,"count":"hits"},{"within":6,"sum":"cost","into":"total"}]},
+        "update":{"id":"i"},"actions":{},"draw":[{"x":"a","y":"b","w":1,"h":1,"color":"ffffff"}]
+    });
+    let lock = root.join("hushc.lock");
+    fs::write(&lock, serde_json::to_vec(&v).unwrap()).unwrap();
+    let out = invoke(root, "build");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let program = root.join("build/program");
+    let out = Command::new(&program)
+        .args(["--state", "3"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows: Vec<[f64; 6]> = serde_json::from_value(data["rows"].clone()).unwrap();
+    assert_eq!(rows.len(), 16384);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!([row[2], row[4]], [i as f64; 2]);
+        if i % 101 != 0 && (row[1] % 60.0) > 1.0 {
+            continue;
+        }
+        let (mut hits, mut sum) = (0., 0.);
+        for (j, other) in rows.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let d = (other[0] - row[0]).powi(2) + (other[1] - row[1]).powi(2);
+            if d <= 16. {
+                hits += 1.;
+            }
+            if d <= 36. {
+                sum += other[2];
+            }
+        }
+        assert_eq!((row[3], row[5]), (hits, sum));
+    }
+    let out = Command::new(&program)
+        .args([
+            "--probe",
+            "[0,0,7,0,0,0,0,0,5,0,0,0,4,0,1,0,0,0,10,0,9,0,0,0]",
+        ])
+        .output()
+        .unwrap();
+    let check: Vec<[f64; 6]> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(check[0], [0., 0., 7., 2., 0., 6.]);
+    assert_eq!(check[2], [4., 0., 1., 2., 2., 21.]);
+    v["plan"]["space"]["queries"][1]["into"] = json!("a");
+    fs::write(&lock, serde_json::to_vec(&v).unwrap()).unwrap();
+    assert!(!invoke(root, "build").status.success());
 }

@@ -144,6 +144,7 @@ impl Compiler {
                 prose::CASES,
                 application::PROMPT,
                 application::CANVAS,
+                application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
                 include_str!("../prompts/task_plan.md"),
                 include_str!("../prompts/expand.md"),

@@ -1,7 +1,9 @@
 
     /* descriptors */
+    /* grid */
     #[derive(Clone, Copy)]
     enum Op {
+        Uniform(f64, f64),
         Keep,
         Literal(f64),
         Call(usize),
@@ -10,6 +12,7 @@
     type Row = [f64; F];
 
     struct World {
+        grid: Option<Grid>,
         rows: Vec<Row>,
         pixels: Vec<u8>,
         tick: u64,
@@ -17,12 +20,25 @@
 
     impl World {
         fn create() -> Result<Self, String> {
+            Self::with_size(N)
+        }
+        fn with_size(n: usize) -> Result<Self, String> {
             let mut w = Self {
-                rows: vec![[0.; F]; N],
+                grid: (!QUERIES.is_empty()).then(|| Grid::new(n)),
+                rows: vec![[0.; F]; n],
                 pixels: vec![0; SIZE.0 * SIZE.1 * 3],
                 tick: 0,
             };
-            w.apply(&INIT, 0.)?;
+            let mut seed = 1977u32;
+            for (i, row) in w.rows.iter_mut().enumerate() {
+                *row = Self::callback(&INIT, row, i, 0, 0.)?;
+                for (j, op) in INIT.iter().enumerate() {
+                    if let Op::Uniform(lo, hi) = *op {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        row[j] = lo + (hi - lo) * (seed as f64 / 4294967296.);
+                    }
+                }
+            }
             Ok(w)
         }
 
@@ -47,6 +63,7 @@
             let mut output = [0.; K];
             for (j, op) in ops.iter().enumerate() {
                 output[j] = match *op {
+                    Op::Uniform(_, _) => 0.,
                     Op::Keep => row[j],
                     Op::Literal(n) => n,
                     Op::Call(id) => {
@@ -58,15 +75,60 @@
             Ok(output)
         }
 
+        fn ordered<'a>(rows: &'a [Row], grid: Option<&Grid>) -> std::borrow::Cow<'a, [Row]> {
+            if let Some(grid) = grid {
+                let mut ordered = vec![[0.; F]; rows.len()];
+                for (row, &id) in rows.iter().zip(&grid.ids) {
+                    ordered[id] = *row;
+                }
+                std::borrow::Cow::Owned(ordered)
+            } else {
+                std::borrow::Cow::Borrowed(rows)
+            }
+        }
         fn apply(&mut self, ops: &[Op; F], value: f64) -> Result<(), String> {
             for (i, row) in self.rows.iter_mut().enumerate() {
-                *row = Self::callback(ops, row, i, self.tick, value)?;
+                let id = self.grid.as_ref().map_or(i, |g| g.ids[i]);
+                *row = Self::callback(ops, row, id, self.tick, value)?;
             }
             Ok(())
         }
 
         fn step(&mut self) -> Result<(), String> {
-            self.apply(&UPDATE, 0.)?;
+            self.advance(usize::MAX)
+        }
+        fn map_row(row: &mut Row, i: usize, tick: u64) -> Result<(), String> {
+            *row = Self::callback(&UPDATE, row, i, tick, 0.)?;
+            for (k, limit) in [SIZE.0, SIZE.1].into_iter().enumerate() {
+                let j = AXES[k];
+                let v = VECTOR[k];
+                let hi = limit as f64 - INSET;
+                let x = row[j];
+                match EDGE {
+                    Edge::None => {}
+                    Edge::Wrap => row[j] = INSET + (x - INSET).rem_euclid(hi - INSET),
+                    Edge::Clamp => row[j] = x.clamp(INSET, hi),
+                    Edge::Reflect => {
+                        row[j] = x.clamp(INSET, hi);
+                        if (x <= INSET && row[v] < 0.) || (x >= hi && row[v] > 0.) {
+                            row[v] = -row[v];
+                        }
+                    }
+                }
+            }
+            if !row.iter().all(|v| v.is_finite()) {
+                return Err("nonfinite record".into());
+            }
+            Ok(())
+        }
+        fn advance(&mut self, mask: usize) -> Result<(), String> {
+            if let Some(grid) = &mut self.grid {
+                grid.apply(&mut self.rows, self.tick, mask)?;
+            } else {
+                for (i, row) in self.rows.iter_mut().enumerate() {
+                    Self::map_row(row, i, self.tick)?;
+                }
+            }
             self.tick += 1;
             Ok(())
         }
@@ -92,7 +154,35 @@
                 p.copy_from_slice(&BACKGROUND);
             }
             let mut budget = 64_000_000usize;
-            for (i, row) in self.rows.iter().enumerate() {
+            // A single fixed-color circle layer is order independent.
+            let grid = if SHAPES.is_empty() && CIRCLES.len() == 1 {
+                None
+            } else {
+                self.grid.as_ref()
+            };
+            let rows = Self::ordered(&self.rows, grid);
+            for (i, row) in rows.iter().enumerate() {
+                for &(a, b, r, color) in CIRCLES {
+                    let x = row[a] as i32;
+                    let y = row[b] as i32;
+                    let r = r as i32;
+                    budget = budget
+                        .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
+                        .ok_or("frame exceeds pixel budget")?;
+                    for dy in -r..=r {
+                        for dx in -r..=r {
+                            if dx * dx + dy * dy > r * r {
+                                continue;
+                            }
+                            let px = x.saturating_add(dx) as usize;
+                            let py = y.saturating_add(dy) as usize;
+                            if px < SIZE.0 && py < SIZE.1 {
+                                let offset = 3 * (py * SIZE.0 + px);
+                                self.pixels[offset..offset + 3].copy_from_slice(&color);
+                            }
+                        }
+                    }
+                }
                 for (ops, color) in SHAPES {
                     let [x, y, w, h] = Self::callback(ops, row, i, self.tick, 0.)?;
                     let left = (x as usize).min(SIZE.0);
@@ -144,7 +234,7 @@
     fn snapshot(w: &World) -> Result<(), String> {
         let mut out = io::BufWriter::new(io::stdout().lock());
         writeln!(out, "canvas1 {} {N} {}", w.tick, FIELDS.join(" ")).map_err(|e| e.to_string())?;
-        for v in w.rows.iter().flatten() {
+        for v in World::ordered(&w.rows, w.grid.as_ref()).iter().flatten() {
             out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
         }
         out.flush().map_err(|e| e.to_string())
@@ -211,6 +301,26 @@
     }
 
     fn extra(args: &[String]) -> Result<(), String> {
+        if let [flag, values, rest @ ..] = args
+            && flag == "--probe"
+            && rest.len() <= 1
+        {
+            let nums = super::parse_array(values, true)?;
+            if nums.is_empty() || nums.len() % F != 0 || nums.len() / F > 250000 {
+                return Err("expected complete records".into());
+            }
+            let mask = match rest.first() {
+                Some(s) => s.parse::<usize>().map_err(|_| "expected query mask")?,
+                None => usize::MAX,
+            };
+            let mut world = World::with_size(nums.len() / F)?;
+            for (v, bits) in world.rows.iter_mut().flatten().zip(nums) {
+                *v = f64::from_bits(bits as u64);
+            }
+            world.advance(mask)?;
+            println!("{:?}", World::ordered(&world.rows, world.grid.as_ref()));
+            return Ok(());
+        }
         if let [flag, n, actions @ ..] = args
             && flag == "--state"
         {
@@ -221,7 +331,11 @@
             for _ in 0..frames(n)? {
                 w.step()?;
             }
-            println!("{{\"fields\":{:?},\"rows\":{:?}}}", FIELDS, w.rows);
+            println!(
+                "{{\"fields\":{:?},\"rows\":{:?}}}",
+                FIELDS,
+                World::ordered(&w.rows, w.grid.as_ref())
+            );
             return Ok(());
         }
         Err("expected --state N [commands], --live, --window, --budget N FPS, --rgb N or --frames N [image.ppm]".into())

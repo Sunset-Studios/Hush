@@ -27,7 +27,10 @@ which commands to accept in [Canvas.md](examples/meters/Canvas.md).
 For a spatial simulation, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
 Its [Application.md](examples/fireflies/Application.md) describes a 2D particle
 simulation in plain English. You can edit the rules, rebuild and reload the
-new executable while keeping the particles in motion.
+new executable while keeping the particles in motion. Both apps use the
+same [collection operations and spatial queries](REFERENCE.md#how-collections-run).
+See [native dependencies](REFERENCE.md#native-libraries-and-dependencies)
+for how the executable uses optional libraries like SDL2.
 
 ## How changes work
 

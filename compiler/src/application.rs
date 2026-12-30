@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::path::{Path, PathBuf};
 
+pub const EXCHANGE: &str = include_str!("../prompts/exchange.md");
 pub const PROMPT: &str = include_str!("../prompts/application.md");
 
 mod canvas;
@@ -18,20 +19,7 @@ fn template(implementation: &str) -> String {
         .replace("/* window */", include_str!("application/window.rs.in"))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Plan {
-    Spatial(spatial::Plan),
-    Canvas(canvas::Plan),
-}
-impl Plan {
-    pub fn runtime(&self) -> Result<String> {
-        match self {
-            Self::Spatial(p) => p.runtime(),
-            Self::Canvas(p) => p.runtime(),
-        }
-    }
-}
+pub use canvas::Plan;
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
@@ -63,7 +51,11 @@ impl Compiler {
         ensure!(!brief.is_empty(), "describe the application in {name}");
         let canvas = name == "Canvas.md";
         let prompt = if canvas { CANVAS } else { PROMPT };
-        let fingerprint = hash((prompt, brief))?;
+        let fingerprint = if canvas {
+            hash((prompt, brief))?
+        } else {
+            hash((prompt, EXCHANGE, brief))?
+        };
         let cached = if self.fresh {
             None
         } else {
@@ -82,17 +74,20 @@ impl Compiler {
             Snapshot {
                 fingerprint,
                 plan: if canvas {
-                    Plan::Canvas(structured::decode(&reply).context("invalid canvas plan")?)
+                    structured::decode(&reply).context("invalid canvas plan")?
                 } else {
-                    Plan::Spatial(structured::decode(&reply).context("invalid spatial plan")?)
+                    let mut plan = structured::decode::<spatial::Plan>(&reply)
+                        .context("invalid spatial plan")?;
+                    if let Some(question) = plan.review(brief) {
+                        self.event("Checking the latest instruction for pair exchanges");
+                        let review = self.request(EXCHANGE, Value::String(question))?;
+                        plan.resolve(&review)?;
+                    }
+                    plan.expand()?
                 },
             }
         };
-        let source = match &snapshot.plan {
-            Plan::Canvas(plan) if canvas => plan.source()?,
-            Plan::Spatial(plan) if !canvas => plan.source()?,
-            _ => anyhow::bail!("application lock does not match {name}"),
-        };
+        let source = snapshot.plan.source()?;
         source.validate(&source.definitions)?;
         let bytes = serde_json::to_vec_pretty(&snapshot)?;
         self.inputs.insert(name.into(), snapshot.fingerprint);

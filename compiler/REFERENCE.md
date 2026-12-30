@@ -298,7 +298,31 @@ of up to 250,000 items. Each update or command reads the previous values
 of that item and assigns its fields together. Commands can take one number.
 A tick represents 1/60 second. The runtime clips up to 16 rectangles per item
 to the canvas and limits total rectangle coverage to 64 million pixels per frame.
-Items cannot read each other. Use the spatial simulation below for neighbors.
+For nearby items, request a count, sum of another field or a directional
+exchange within a distance. Specify which two fields give the coordinates.
+For example, ask for the sum of all other stores’ sales within 20 pixels of
+each store. Items are excluded from their own queries. Coincident items
+contribute to counts and sums. They have no direction for a vector exchange.
+
+### How collections run
+
+Both application formats lower to the same fixed-size array of named records.
+At initialization each numeric field can use the item index, a constant or a
+seeded uniform distribution. Each tick runs spatial reductions, maps the
+resulting records to their next values and then draws circles or rectangles.
+A command can map all records between ticks. Up to eight radius queries share
+a uniform grid. The runtime visits each candidate pair once and tests exact
+squared distances, including the cutoff. It restores the original item order
+after the grid traversal. Large grids distribute disjoint bands to workers.
+
+Counts and sums reset every tick. Sums read fields that stay unchanged during
+the traversal. Directional operations add a signed amount along the line
+between the points to one vector and subtract it from the other. Overlapping
+updates to vectors are sequential, so multi-item results can depend on visit
+order. Reflect, wrap and clamp apply after the map. Queries use Euclidean
+distance even when the map wraps. Dense neighborhoods can exceed the work
+budget. This is a bounded collection model with no insertions or deletions
+during a tick.
 
 ### Open a window or check a frame
 
@@ -325,7 +349,7 @@ at 60 FPS). The measurement excludes window presentation and file I/O.
 
 ## Run a 2D simulation
 
-Fireflies uses the spatial simulation profile of the 2D runtime.
+Fireflies uses the compact 2D vector planning format in `Application.md`.
 Run the bundled version offline from the repository root.
 
 ```sh
@@ -333,7 +357,7 @@ hushc run compiler/examples/fireflies
 ```
 
 The live terminal view shows particle density. Type a command and press Enter.
-Use `pause` to toggle motion, `push` to add rightward velocity, `reset` to
+Use `pause` to toggle motion, `right` in the bundled plan to add rightward velocity, `reset` to
 restart, `reload` to switch to a newly built executable or `quit` to exit.
 
 ### Build it from a paragraph
@@ -356,15 +380,16 @@ Build again, then type `reload` in the running session. Repeat with this edit.
 
 > Increase the population to 100000 particles. Replace pass-through behavior with perfectly elastic collisions between touching particles.
 
-Reload transfers positions, velocities and the tick over a pipe to the new
-process. It keeps as many bodies as fit and seeds any extras. The simulation
+Reload transfers named fields and the tick over a pipe to the new process.
+It keeps as many rows as fit and initializes any extras. Use the command
+names shown in the terminal after each rebuild, since the model chooses them. The simulation
 resumes unpaused. A failed build leaves the last verified executable available.
 
 ### Render and measure
 
 ```sh
 ./fireflies/build/program --frames 240 final.ppm
-./fireflies/build/program --isolated '[20,20,3,2,22,20,-1,-3]'
+./fireflies/build/program --probe '[3,2,20,20,-1,-3,22,20]'
 ```
 
 The first command advances 240 fixed steps of 1/60 second and rasterizes
@@ -374,23 +399,42 @@ last frame to a new file happens outside the timer. Terminal display, window
 presentation and disk I/O are separate from this benchmark. To pipe all
 frames to a video encoder, use `--rgb 240` for tightly packed RGB24 on stdout.
 
-The second command advances two bodies by one step. Each group of four
-numbers gives x, y and the two velocity components. With elastic collisions,
-the horizontal velocities swap and the vertical velocities stay the same.
-Use `--pair` to enable attraction too.
+The second command supplies two records and prints their values after one
+tick. `--probe` accepts complete rows in the same alphabetical field order
+shown by `--state`. For this example the order is `vx, vy, x, y`. An optional
+integer mask selects queries by bit position, starting with bit zero. For
+example, append `2` to run only the second query. This replaces the old
+`--pair` and `--isolated` options.
 
 ### What the model controls
 
-The model chooses the canvas, population, color, radius, interaction range
-and equations for motion, radial acceleration and contact impulses. hushc
-validates the plan and compiles the equations to native assembly. A build
-runs a frame and checks the numeric rules before publishing the executable.
+The compact planner chooses the collection size, randomization, drawing
+style, edge behavior, per-axis map, commands, continuous rate and instantaneous
+exchange with their cutoffs. These expand to ordinary field assignments and
+radius queries. The runtime projects vector differences onto the line of
+centers and exposes the positive component to expressions. The model chooses
+the formula. This example uses discrete steps, so fast items can tunnel.
 
-The runtime supplies equal masses, reflecting walls, seeded initial conditions,
-input, a uniform grid, parallel processing of large populations and rendering.
-Gravity in this example stops beyond four pixels. Inside one diameter, the
-force uses the diameter as its minimum distance. Contacts are sampled at
-discrete steps, so fast bodies can tunnel and dense clusters can exceed the
-pair budget. This first application format targets 2D simulations with those
-capabilities. General window layouts and arbitrary event handlers are outside
-its current scope.
+## Native libraries and dependencies
+
+You write Markdown. The compiler still needs an ABI (the rules for passing
+arguments and results), a linker and a runtime. hushc lowers checked numeric
+operations to target assembly and assembles object files. It builds the
+runtime with Rust and links those objects into the executable. The model and
+compiler are unnecessary at runtime. Some system libraries may still be
+required. A native executable can have dynamic dependencies.
+
+For example, the optional window adapter resolves SDL2 functions at runtime
+and presents an RGB framebuffer. A headless build or run needs no SDL2.
+The adapter owns the native handles and releases them on exit. The model
+cannot add an arbitrary package, library path, linker flag or FFI call from
+the brief.
+
+For a new library today, a compiler maintainer must add a trusted adapter
+and expose checked operations to the planner. A C ABI or a small C-compatible
+wrapper provides a stable boundary for other languages. Define the accepted
+types, buffer lengths, ownership, error handling and supported targets there.
+Test the adapter on each target and document installation and distribution
+requirements. General package resolution, version locking for external
+binaries and user-defined bindings are future work. The current application
+lock stores the generated plan, not a copy of SDL2.

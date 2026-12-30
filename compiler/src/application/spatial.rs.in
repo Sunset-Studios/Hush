@@ -1,23 +1,80 @@
 
-    const R: f64 = /* radius */;
-    const RANGE: f64 = /* range */;
-    const CONTACT: bool = /* contact */;
-    const COLOR: [u8; 3] = /* color */;
-    #[derive(Clone, Copy, Default, Debug)]
-    struct Body {
-        x: f64,
-        y: f64,
-        vx: f64,
-        vy: f64,
+    #[derive(Clone, Copy)]
+    enum Reduce {
+        Count(usize),
+        Sum(usize, usize),
+        Radial(usize),
+    }
+    enum Edge {
+        None,
+        Clamp,
+        Reflect,
+        Wrap,
+    }
+
+    fn cell(a: &Row, cols: usize, scale: f64) -> usize {
+        let x = a[AXES[0]].clamp(0., SIZE.0 as f64);
+        let y = a[AXES[1]].clamp(0., SIZE.1 as f64);
+        (1 + (y * scale) as usize) * cols + 1 + (x * scale) as usize
+    }
+
+    fn reduce_pair(a: &mut Row, b: &mut Row, mask: usize) -> Result<(), String> {
+        let dx = b[AXES[0]] - a[AXES[0]];
+        let dy = b[AXES[1]] - a[AXES[1]];
+        let r2 = dx * dx + dy * dy;
+        if r2 > EXTENT * EXTENT {
+            return Ok(());
+        }
+        let d = r2.sqrt();
+        let (vx, vy) = (VECTOR[0], VECTOR[1]);
+        let mut amount = 0.;
+        for (index, (limit, op)) in QUERIES.iter().enumerate() {
+            if r2 > *limit || mask & (1 << index) == 0 {
+                continue;
+            }
+            match *op {
+                Reduce::Count(out) => {
+                    a[out] += 1.;
+                    b[out] += 1.;
+                }
+                Reduce::Sum(src, out) => {
+                    a[out] += b[src];
+                    b[out] += a[src];
+                }
+                Reduce::Radial(id) if d > 0. => {
+                    let dot = (a[vx] - b[vx]) * dx + (a[vy] - b[vy]) * dy;
+                    amount += evaluate([id as f64, d, (dot / d).max(0.), DT])?;
+                }
+                _ => {}
+            }
+        }
+        if amount != 0. {
+            let x = (dx / d) * amount;
+            let y = (dy / d) * amount;
+            a[vx] += x;
+            a[vy] += y;
+            b[vx] -= x;
+            b[vy] -= y;
+        }
+        Ok(())
+    }
+
+    fn map_rows(items: &mut [Row], order: &[usize], tick: u64) -> Result<(), String> {
+        for (row, &i) in items.iter_mut().zip(order) {
+            World::map_row(row, i, tick)?;
+        }
+        Ok(())
     }
 
     struct Strip {
-        bodies: Vec<Body>,
+        items: Vec<Row>,
         offsets: Vec<usize>,
         row: usize,
         cols: usize,
         scale: f64,
         base: usize,
+        order: Vec<usize>,
+        tick: u64,
     }
 
     struct Worker {
@@ -42,12 +99,14 @@
                 tx,
                 rx,
                 strip: Some(Strip {
-                    bodies: vec![],
+                    items: vec![],
                     offsets: vec![],
                     row: 0,
                     cols,
                     scale,
                     base: 0,
+                    order: vec![],
+                    tick: 0,
                 }),
             }
         }
@@ -58,34 +117,40 @@
             let heads = &self.offsets;
             let first = heads[self.cols] - self.base;
             let last = heads[heads.len() - 1 - self.cols] - self.base;
-            let stop = self.bodies.len();
+            let stop = self.items.len();
             visit(
-                &mut self.bodies,
+                &mut self.items,
                 self.base,
                 first..stop,
                 heads,
                 self.row,
                 self.cols,
                 self.scale,
+                usize::MAX,
             )?;
-            integrate(&mut self.bodies[first..last])
+            map_rows(
+                &mut self.items[first..last],
+                &self.order[first..last],
+                self.tick,
+            )
         }
     }
 
     fn visit(
-        bodies: &mut [Body],
+        items: &mut [Row],
         base: usize,
         indices: std::ops::Range<usize>,
         heads: &[usize],
         row: usize,
         cols: usize,
         scale: f64,
+        mask: usize,
     ) -> Result<(), String> {
         let mut budget = N * 256;
         for i in indices {
-            let (before, after) = bodies.split_at_mut(i);
+            let (before, after) = items.split_at_mut(i);
             let a = &mut after[0];
-            let c = (1 + (a.y * scale) as usize) * cols + 1 + (a.x * scale) as usize - row;
+            let c = cell(a, cols, scale) - row;
             for range in [
                 heads[c - cols - 1]..heads[c - cols + 2],
                 heads[c - 1]..base + i,
@@ -94,117 +159,61 @@
                     .checked_sub(range.len())
                     .ok_or("neighborhood too dense for this frame")?;
                 for b in &mut before[range.start - base..range.end - base] {
-                    World::interact(a, b, true)?;
+                    reduce_pair(a, b, mask)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn integrate(bodies: &mut [Body]) -> Result<(), String> {
-        for p in bodies {
-            World::axis(&mut p.x, &mut p.vx, SIZE.0)?;
-            World::axis(&mut p.y, &mut p.vy, SIZE.1)?;
-        }
-        Ok(())
-    }
-
-    struct World {
-        bodies: Vec<Body>,
+    struct Grid {
+        ids: Vec<usize>,
         workers: Vec<Worker>,
         heads: Vec<usize>,
-        scratch: Vec<Body>,
+        scratch: Vec<Row>,
+        order: Vec<usize>,
         cols: usize,
         side: f64,
-        pixels: Vec<u8>,
-        tick: u64,
     }
-
-    impl World {
+    impl Grid {
         fn new(n: usize) -> Self {
-            let side = RANGE.max(2.0 * R).max(2.0);
-            let cols = (SIZE.0 as f64 / side).ceil() as usize + 2;
-            let rows = (SIZE.1 as f64 / side).ceil() as usize + 2;
-            let mut seed = 1977u32;
-            let mut random = || {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                seed as f64 / 4294967296.0
-            };
-            let bodies = (0..n)
-                .map(|_| Body {
-                    x: R + random() * (SIZE.0 as f64 - 2.0 * R),
-                    y: R + random() * (SIZE.1 as f64 - 2.0 * R),
-                    vx: random() * 40.0 - 20.0,
-                    vy: random() * 40.0 - 20.0,
-                })
-                .collect();
-            let workers = if n >= 16384 && rows >= 18 && (RANGE > 0.0 || CONTACT) {
-                (0..4).map(|_| Worker::new(cols, 1.0 / side)).collect()
+            let side = EXTENT.max(2.);
+            let cols = (SIZE.0 as f64 / side) as usize + 3;
+            let rows = (SIZE.1 as f64 / side) as usize + 3;
+            let workers = if n >= 16384 && rows >= 18 {
+                (0..4).map(|_| Worker::new(cols, 1. / side)).collect()
             } else {
-                Vec::new()
+                vec![]
             };
             Self {
-                bodies,
                 workers,
-                heads: vec![usize::MAX; rows * cols],
-                scratch: vec![Body::default(); n],
+                ids: (0..n).collect(),
+                heads: vec![0; rows * cols],
+                scratch: vec![[0.; F]; n],
+                order: vec![0; n],
                 cols,
                 side,
-                pixels: vec![0; SIZE.0 * SIZE.1 * 3],
-                tick: 0,
             }
         }
-
-        fn axis(x: &mut f64, v: &mut f64, size: usize) -> Result<(), String> {
-            let hi = size as f64 - R;
-            let next = evaluate([0.0, *x, *v, DT])?;
-            *x = next.clamp(R, hi);
-            if (next <= R && *v < 0.0) || (next >= hi && *v > 0.0) {
-                *v = -*v;
-            }
-            Ok(())
-        }
-
-        fn interact(a: &mut Body, b: &mut Body, gravity: bool) -> Result<(), String> {
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let r2 = dx * dx + dy * dy;
-            let contact = CONTACT && r2 <= 4.0 * R * R;
-            let attract = gravity && RANGE > 0.0 && r2 <= RANGE * RANGE;
-            if (!contact && !attract) || r2 == 0.0 {
-                return Ok(());
-            }
-            let d = r2.sqrt();
-            let (nx, ny) = (dx / d, dy / d);
-            let mut dv = if attract {
-                evaluate([1.0, d.max(2.0 * R), 0.0, 0.0])? * DT
-            } else {
-                0.0
-            };
-            if contact {
-                let closing = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
-                if closing > 0.0 {
-                    dv -= evaluate([2.0, closing, 0.0, 0.0])?;
-                }
-            }
-            a.vx += nx * dv;
-            a.vy += ny * dv;
-            b.vx -= nx * dv;
-            b.vy -= ny * dv;
-            Ok(())
-        }
-
-        /// Counting sort places neighboring bodies in contiguous rows. Inspect
+        /// Counting sort places neighboring items in contiguous rows. Inspect
         /// the preceding three cells above and one to the left, plus earlier
         /// entries in the current cell. Each pair gets a single symmetric update.
         /// Bands run independently. Process their top rows after joining since
         /// only those queries can write into a neighboring band.
-        fn neighbors(&mut self) -> Result<(), String> {
+        fn apply(&mut self, items: &mut Vec<Row>, tick: u64, mask: usize) -> Result<(), String> {
             let cols = self.cols;
-            let scale = 1.0 / self.side;
-            let key = |a: &Body| (1 + (a.y * scale) as usize) * cols + 1 + (a.x * scale) as usize;
+            let scale = 1. / self.side;
+            let key = |a: &Row| cell(a, cols, scale);
+            for a in items.iter_mut() {
+                for (_, op) in QUERIES {
+                    match *op {
+                        Reduce::Sum(_, j) | Reduce::Count(j) => a[j] = 0.,
+                        _ => {}
+                    }
+                }
+            }
             self.heads.fill(0);
-            for p in &self.bodies {
+            for p in items.iter() {
                 self.heads[key(p)] += 1;
             }
             let mut offset = 0;
@@ -212,17 +221,26 @@
                 offset += *count;
                 *count = offset;
             }
-            for p in self.bodies.iter().rev() {
+            for (i, p) in items.iter().enumerate().rev() {
                 let end = &mut self.heads[key(p)];
                 *end -= 1;
                 self.scratch[*end] = *p;
+                self.order[*end] = self.ids[i];
             }
-            std::mem::swap(&mut self.scratch, &mut self.bodies);
+            self.process(tick, mask)?;
+            // Retain cell locality across ticks. Logical order is restored at the API boundary.
+            std::mem::swap(&mut self.scratch, items);
+            std::mem::swap(&mut self.order, &mut self.ids);
+            Ok(())
+        }
+        fn process(&mut self, tick: u64, mask: usize) -> Result<(), String> {
+            let cols = self.cols;
+            let scale = 1. / self.side;
             let heads = &self.heads;
-            let n = self.bodies.len();
-            if self.workers.is_empty() {
-                visit(&mut self.bodies, 0, 0..n, heads, 0, cols, scale)?;
-                return integrate(&mut self.bodies);
+            let n = self.scratch.len();
+            if self.workers.is_empty() || mask != usize::MAX {
+                visit(&mut self.scratch, 0, 0..n, heads, 0, cols, scale, mask)?;
+                return map_rows(&mut self.scratch, &self.order, tick);
             }
             let rows = heads.len() / cols - 2;
             let bands: [usize; 5] = std::array::from_fn(|i| (1 + rows * i / 4) * cols);
@@ -232,210 +250,44 @@
                 strip.row = band[0];
                 strip.offsets.clear();
                 strip.offsets.extend_from_slice(&heads[band[0]..=band[1]]);
-                strip.bodies.clear();
+                strip.items.clear();
+                strip.order.clear();
                 strip
-                    .bodies
-                    .extend_from_slice(&self.bodies[strip.base..heads[band[1]]]);
+                    .order
+                    .extend_from_slice(&self.order[strip.base..heads[band[1]]]);
+                strip.tick = tick;
+                strip
+                    .items
+                    .extend_from_slice(&self.scratch[strip.base..heads[band[1]]]);
                 worker
                     .tx
                     .send(strip)
-                    .map_err(|_| "simulation worker stopped")?;
+                    .map_err(|_| "collection worker stopped")?;
             }
             for worker in &mut self.workers {
-                let strip = worker.rx.recv().map_err(|_| "simulation worker failed")??;
-                self.bodies[strip.base..strip.base + strip.bodies.len()]
-                    .copy_from_slice(&strip.bodies);
+                let strip = worker.rx.recv().map_err(|_| "collection worker failed")??;
+                self.scratch[strip.base..strip.base + strip.items.len()]
+                    .copy_from_slice(&strip.items);
                 worker.strip = Some(strip);
             }
             for &band in &bands[..4] {
                 visit(
-                    &mut self.bodies,
+                    &mut self.scratch,
                     0,
                     heads[band]..heads[band + cols],
                     heads,
                     0,
                     cols,
                     scale,
+                    mask,
                 )?;
             }
             for band in bands.windows(2) {
-                integrate(&mut self.bodies[heads[band[0]]..heads[band[0] + cols]])?;
-                integrate(&mut self.bodies[heads[band[1] - cols]..heads[band[1]]])?;
-            }
-            Ok(())
-        }
-        fn step(&mut self) -> Result<(), String> {
-            if RANGE > 0.0 || CONTACT {
-                self.neighbors()?;
-            } else {
-                integrate(&mut self.bodies)?;
-            }
-            self.tick += 1;
-            Ok(())
-        }
-
-        fn draw(&mut self) -> Result<(), String> {
-            self.pixels.fill(9);
-            let r = R.floor() as isize;
-            for p in &self.bodies {
-                let (x, y) = (p.x as isize, p.y as isize);
-                for dy in -r..=r {
-                    for dx in -r..=r {
-                        if dx * dx + dy * dy > r * r {
-                            continue;
-                        }
-                        let (i, j) = ((x + dx) as usize, (y + dy) as usize);
-                        if i < SIZE.0 && j < SIZE.1 {
-                            let k = 3 * (j * SIZE.0 + i);
-                            self.pixels[k..k + 3].copy_from_slice(&COLOR);
-                        }
-                    }
-                }
-            }
-
-            Ok(())
-        }
-        fn create() -> Result<Self, String> {
-            Ok(Self::new(N))
-        }
-        fn action(&mut self, command: &str) -> Result<(), String> {
-            if command == "push" {
-                for p in &mut self.bodies {
-                    p.vx += 15.0;
+                for start in [band[0], band[1] - cols] {
+                    let span = heads[start]..heads[start + cols];
+                    map_rows(&mut self.scratch[span.clone()], &self.order[span], tick)?;
                 }
             }
             Ok(())
         }
-        fn preview(&self, view: &mut String) -> Result<(), String> {
-            let w = self;
-            let mut cells = [[0u32; 80]; 24];
-            for p in &w.bodies {
-                cells[(p.y * 24.0 / SIZE.1 as f64) as usize]
-                    [(p.x * 80.0 / SIZE.0 as f64) as usize] += 1;
-            }
-            use std::fmt::Write;
-            view.clear();
-            write!(view,"\x1b[H{N} bodies | tick {} | pause / push / reset / reload / quit + Enter\x1b[K\n\x1b[38;2;{};{};{}m",w.tick,COLOR[0],COLOR[1],COLOR[2]).unwrap();
-            for row in cells {
-                for n in row {
-                    view.push(if n == 0 {
-                        ' '
-                    } else {
-                        b" .:-+*#%@"[(n as usize * 1920 * 4 / N).clamp(1, 8)] as char
-                    });
-                }
-                view.push('\n');
-            }
-
-            Ok(())
-        }
-        fn info() -> String {
-            format!("range={RANGE} contact={CONTACT}")
-        }
-    }
-    fn verify_callbacks() -> Result<(), String> {
-        if CONTACT {
-            evaluate([2.0, 1.0, 0.0, 0.0])?;
-        }
-        if RANGE > 0.0 {
-            evaluate([1.0, 2.0 * R, 0.0, 0.0])?;
-        }
-
-        Ok(())
-    }
-    fn extra(args: &[String]) -> Result<(), String> {
-        match args {
-            [flag, values] if flag == "--pair" || flag == "--isolated" => {
-                pair(values, flag == "--pair")
-            }
-            _ => Err("expected --pair or --isolated and eight values".into()),
-        }
-    }
-    fn pair(input: &str, gravity: bool) -> Result<(), String> {
-        let nums = super::parse_array(input, true)?;
-        if nums.len() != 8 {
-            return Err("expected two sets of x,y,vx,vy".into());
-        }
-        let mut w = World::new(2);
-        for (p, v) in w.bodies.iter_mut().zip(nums.chunks_exact(4)) {
-            let n = |i: usize| f64::from_bits(v[i] as u64);
-            *p = Body {
-                x: n(0),
-                y: n(1),
-                vx: n(2),
-                vy: n(3),
-            };
-            if !(R..=SIZE.0 as f64 - R).contains(&p.x) || !(R..=SIZE.1 as f64 - R).contains(&p.y) {
-                return Err("position outside canvas".into());
-            }
-        }
-        if gravity {
-            let cell = |p: &Body| ((p.y / w.side) as usize, (p.x / w.side) as usize);
-            let reverse = (CONTACT || RANGE > 0.0) && cell(&w.bodies[0]) > cell(&w.bodies[1]);
-            w.step()?;
-            if reverse {
-                w.bodies.reverse();
-            }
-        } else {
-            let (a, b) = w.bodies.split_at_mut(1);
-            World::interact(&mut a[0], &mut b[0], false)?;
-            integrate(&mut w.bodies)?;
-        }
-        println!(
-            "{:?}",
-            w.bodies
-                .iter()
-                .flat_map(|p| [p.x, p.y, p.vx, p.vy])
-                .collect::<Vec<_>>()
-        );
-        Ok(())
-    }
-
-    fn snapshot(w: &World) -> Result<(), String> {
-        let mut out = io::BufWriter::new(io::stdout().lock());
-        for v in [w.tick, w.bodies.len() as u64] {
-            out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
-        }
-        for p in &w.bodies {
-            for v in [p.x, p.y, p.vx, p.vy] {
-                out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
-            }
-        }
-        out.flush().map_err(|e| e.to_string())
-    }
-
-    fn restore(w: &mut World) -> Result<(), String> {
-        use std::io::Read;
-        let mut input = io::stdin().lock();
-        let mut word = || {
-            let mut b = [0u8; 8];
-            input.read_exact(&mut b).map_err(|e| e.to_string())?;
-            Ok::<_, String>(u64::from_le_bytes(b))
-        };
-        w.tick = word()?;
-        let n = word()?;
-        if n > 250000 || w.tick > i64::MAX as u64 {
-            return Err("invalid snapshot".into());
-        }
-        for i in 0..n as usize {
-            let mut num = || {
-                let v = f64::from_bits(word()?);
-                if v.is_finite() {
-                    Ok(v)
-                } else {
-                    Err("nonfinite state".to_string())
-                }
-            };
-            let p = Body {
-                x: num()?.clamp(R, SIZE.0 as f64 - R),
-                y: num()?.clamp(R, SIZE.1 as f64 - R),
-                vx: num()?,
-                vy: num()?,
-            };
-            if i < N {
-                w.bodies[i] = p;
-            }
-        }
-        eprintln!("Resumed {} bodies at tick {}", N.min(n as usize), w.tick);
-        Ok(())
     }

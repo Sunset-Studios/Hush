@@ -480,8 +480,15 @@ async function fireflies() {
     gravity +
     "Increase the population to 100000 particles. Replace pass-through behavior with perfectly elastic collisions between touching particles.\n";
   const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, a + " versus " + b);
-  const simulate = (mode, row) =>
-    JSON.parse(execFileSync(binary, [mode, JSON.stringify(row)], { encoding: "utf8" }));
+  let queries;
+  const simulate = (isolated, row) => {
+    const swap = ([x, y, vx, vy]) => [vx, vy, x, y];
+    const input = [...swap(row), ...swap(row.slice(4))];
+    const mask = queries.reduce((bits, q, i) => bits | (q.within === 2 ? 1 << i : 0), 0);
+    const args = ["--probe", JSON.stringify(input)];
+    if (isolated) args.push(String(mask));
+    return JSON.parse(execFileSync(binary, args, { encoding: "utf8" })).flatMap(swap);
+  };
   let player;
   let terminal = "";
   const waitFor = async (pattern) => {
@@ -499,33 +506,53 @@ async function fireflies() {
     ]) {
       revision = name;
       writeFileSync(file("Application.md"), brief);
-      if (!turns.length) assert.deepEqual(readdirSync(project), ["Application.md"]);
+      if (name === "drift") assert.deepEqual(readdirSync(project), ["Application.md"]);
       copyFileSync(file("Application.md"), path.join(out, name + ".md"));
       const start = turns.length;
       await command("/hushc build");
-      assert.equal(turns.length, start + 1);
+      assert.equal(turns.length, start + 2);
       assert.equal(turns[start].input, brief.trim());
+      assert.ok(turns[start + 1].input.endsWith(brief.trim().split("\n").at(-1)));
       const lock = JSON.parse(text(".hush/hushc.lock"));
       const arch = execFileSync("file", [binary], { encoding: "utf8" });
       assert.match(arch, /Mach-O 64-bit executable arm64/);
       const plan = lock.plan;
+      queries = plan.space.queries;
       assert.deepEqual(
-        [plan.width, plan.height, plan.radius, plan.population, plan.range],
-        [1600, 900, 1, name === "elastic" ? 100000 : 256, name === "drift" ? 0 : 4]
+        [plan.width, plan.height, plan.circles[0].radius, plan.count],
+        [1600, 900, 1, name === "elastic" ? 100000 : 256]
       );
-      assert.equal(plan.color.toUpperCase().replace("#", ""), "FFD166");
-      const far = simulate("--pair", [10, 10, 6, 3, 80, 60, 0, 0]);
+      assert.deepEqual(
+        queries.map((q) => q.within).sort(),
+        name === "elastic" ? [2, 4] : name === "gravity" ? [4] : []
+      );
+      assert.equal(plan.circles[0].color.toUpperCase().replace("#", ""), "FFD166");
+      assert.equal(plan.space.boundary, "reflect");
+      const push = Object.keys(plan.actions).find((key) => /right|push/i.test(key));
+      assert.ok(push);
+      if (name === "drift") {
+        const rows = (cmd) =>
+          JSON.parse(execFileSync(binary, ["--state", "1", ...cmd], { encoding: "utf8" })).rows;
+        const original = rows([]),
+          pushed = rows([push]);
+        assert.equal(original.length, 256);
+        for (let i = 0; i < 4; i++) assert.ok(new Set(original.map((r) => r[i])).size > 200);
+        assert.ok(
+          pushed.filter((r, i) => r[0] > original[i][0] && r[1] === original[i][1]).length >= 250
+        );
+      }
+      const far = simulate(false, [10, 10, 6, 3, 80, 60, 0, 0]);
       near(far[0], 10.1);
       near(far[1], 10.05);
       near(far[2], 6);
-      const wall = simulate("--pair", [1, 10, -1, 0, 80, 60, 0, 0]);
+      const wall = simulate(false, [1, 10, -1, 0, 80, 60, 0, 0]);
       near(wall[2], 1);
       for (const d of [2, 3, 4, 5]) {
-        const row = simulate("--pair", [20, 20, 0, 0, 20 + d, 20, 0, 0]);
+        const row = simulate(false, [20, 20, 0, 0, 20 + d, 20, 0, 0]);
         near(row[2], name === "drift" || d > 4 ? 0 : 12 / (d * d * 60));
         near(row[2] + row[6], 0);
       }
-      const impact = simulate("--isolated", [20, 20, 3, 2, 22, 20, -1, -3]);
+      const impact = simulate(true, [20, 20, 3, 2, 22, 20, -1, -3]);
       near(impact[2], name === "elastic" ? -1 : 3);
       if (name === "elastic") {
         for (let i = 0; i < 32; i++) {
@@ -533,7 +560,7 @@ async function fireflies() {
           const x = Math.cos(theta),
             y = Math.sin(theta);
           const v = [x * 3 - y, y * 3 + x, -x, -y];
-          const result = simulate("--isolated", [
+          const result = simulate(true, [
             20,
             20,
             v[0],
@@ -555,24 +582,31 @@ async function fireflies() {
         encoding: "utf8",
         timeout: 120000,
       });
+      if (name === "elastic") {
+        const fps = Number(stats.match(/fps=([\d.]+)/)[1]);
+        console.log(
+          "Headless throughput versus previous ARM64 run",
+          ((100 * fps) / 118.77).toFixed(1) + "%"
+        );
+      }
       const image = readFileSync(frame);
       assert.equal(image.length, 1600 * 900 * 3 + Buffer.byteLength("P6\n1600 900\n255\n"));
       assert.ok(image.includes(Buffer.from([255, 209, 102])));
       await command("/hushc verify");
-      assert.equal(turns.length, start + 1);
+      assert.equal(turns.length, start + 2);
       if (!player) {
         player = spawn(binary, ["--live"]);
         player.stderr.on("data", (chunk) => {
           terminal = (terminal + chunk).slice(-40000);
         });
-        await waitFor(/256 bodies \| tick [1-9]/);
-        player.stdin.write("pause\npush\n");
+        await waitFor(/256 records \| tick [1-9]/);
+        player.stdin.write("pause\n" + push + "\n");
       } else {
         terminal = "";
         player.stdin.write("reload\n");
-        await waitFor(/Resumed 256 bodies at tick [1-9]/);
+        await waitFor(/Resumed 256 records at tick [1-9]/);
         console.log(terminal.match(/Resumed .+/)[0]);
-        await waitFor(new RegExp(plan.population + " bodies \\| tick"));
+        await waitFor(new RegExp(plan.count + " records \\| tick"));
       }
       evidence(name, { plan, arch, stats, sha256: sha(readFileSync(binary)), frame: sha(image) });
       console.log("VERIFIED", name, arch.trim(), stats.trim());

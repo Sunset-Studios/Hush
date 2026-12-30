@@ -3,19 +3,20 @@
 use super::*;
 use std::collections::BTreeMap;
 
-type Assignments = BTreeMap<String, Expr>;
+pub(super) type Assignments = BTreeMap<String, Expr>;
 const CONTEXT: [&str; 4] = ["i", "tick", "dt", "value"];
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum Expr {
+pub(super) enum Expr {
+    Uniform([f64; 2]),
     Text(String),
     Number(Number),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rect {
+pub(super) struct Rect {
     x: Expr,
     y: Expr,
     w: Expr,
@@ -25,15 +26,28 @@ struct Rect {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Circle {
+    pub(super) x: String,
+    pub(super) y: String,
+    pub(super) radius: f64,
+    pub(super) color: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
-    width: usize,
-    height: usize,
-    count: usize,
-    background: String,
-    init: Assignments,
-    update: Assignments,
-    actions: BTreeMap<String, Assignments>,
-    draw: Vec<Rect>,
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) count: usize,
+    pub(super) background: String,
+    pub(super) init: Assignments,
+    pub(super) update: Assignments,
+    pub(super) actions: BTreeMap<String, Assignments>,
+    pub(super) draw: Vec<Rect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) circles: Vec<Circle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) space: Option<spatial::Space>,
 }
 
 fn color(s: &str) -> Result<[u8; 3]> {
@@ -53,7 +67,7 @@ fn identifier(s: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Kernels {
+pub(super) struct Kernels {
     fields: Vec<String>,
     code: Vec<String>,
 }
@@ -61,6 +75,13 @@ struct Kernels {
 impl Kernels {
     fn compile(&mut self, expr: &Expr, initial: bool) -> Result<String> {
         let text = match expr {
+            Expr::Uniform([lo, hi]) => {
+                ensure!(
+                    initial && lo <= hi && (hi - lo).is_finite(),
+                    "invalid uniform initializer"
+                );
+                return Ok(format!("Op::Uniform({lo:?},{hi:?})"));
+            }
             Expr::Text(s) => s.clone(),
             Expr::Number(n) => n.to_string(),
         };
@@ -68,12 +89,19 @@ impl Kernels {
             text.len() <= 200 && !text.contains("//") && !text.contains('`'),
             "invalid callback"
         );
+        // Accept a single scalar wrapped as a one-element list. Subscripts and
+        // nested lists are still rejected by the expression allowlist.
+        let text = text.trim();
+        let text = text
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(text);
         if let Ok(n) = text.parse::<f64>() {
             ensure!(n.is_finite(), "nonfinite literal");
             return Ok(format!("Op::Literal({n:?})"));
         }
         let mut terms = vec![];
-        for token in pointers::lex(&text)? {
+        for token in pointers::lex(text)? {
             let slot = CONTEXT.iter().position(|s| *s == token).or_else(|| {
                 self.fields
                     .iter()
@@ -99,6 +127,17 @@ impl Kernels {
         }
         ensure!(!terms.is_empty(), "empty callback");
         let code = terms.join(" ");
+        Ok(format!("Op::Call({})", self.intern(code)?))
+    }
+
+    pub(super) fn slot(&self, name: &str) -> Result<usize> {
+        self.fields
+            .iter()
+            .position(|s| s == name)
+            .with_context(|| format!("unknown field {name}"))
+    }
+
+    pub(super) fn intern(&mut self, code: String) -> Result<usize> {
         let index = if let Some(slot) = self.code.iter().position(|s| s == &code) {
             slot + 1
         } else {
@@ -106,7 +145,7 @@ impl Kernels {
             self.code.push(code);
             self.code.len()
         };
-        Ok(format!("Op::Call({index})"))
+        Ok(index)
     }
 
     fn assignments(&mut self, map: &Assignments, initial: bool) -> Result<String> {
@@ -136,7 +175,7 @@ impl Plan {
         ensure!(
             (1..=16).contains(&self.init.len())
                 && self.actions.len() <= 16
-                && (1..=16).contains(&self.draw.len()),
+                && (1..=16).contains(&(self.draw.len() + self.circles.len())),
             "expected 1–16 fields, up to 16 actions and 1–16 shapes"
         );
         for name in self.init.keys() {
@@ -151,6 +190,18 @@ impl Plan {
             fields: self.init.keys().cloned().collect(),
             code: vec![],
         };
+        let space = spatial::layout(self.space.as_ref(), &mut k)?;
+        let mut circles = vec![];
+        for c in &self.circles {
+            ensure!((0.5..=64.).contains(&c.radius), "invalid circle radius");
+            circles.push(format!(
+                "({},{},{},{:?})",
+                k.slot(&c.x)?,
+                k.slot(&c.y)?,
+                c.radius as usize,
+                color(&c.color)?
+            ));
+        }
         let init = k.assignments(&self.init, true)?;
         let update = k.assignments(&self.update, false)?;
         let mut actions = vec![];
@@ -175,6 +226,8 @@ impl Plan {
         }
         let data = format!(
             "
+            {space}
+            const CIRCLES:&[(usize,usize,usize,[u8;3])]=&[{}];
             const F:usize={};
             const FIELDS:[&str;F]={:?};
             const BACKGROUND:[u8;3]={:?};
@@ -182,6 +235,7 @@ impl Plan {
             const UPDATE:[Op;F]={update};
             const ACTIONS:&[(&str,[Op;F])]=&[{}];
             const SHAPES:&[([Op;4],[u8;3])]=&[{}];",
+            circles.join(","),
             k.fields.len(),
             k.fields,
             color(&self.background)?,
@@ -207,9 +261,10 @@ impl Plan {
         })
     }
 
-    pub(super) fn runtime(&self) -> Result<String> {
+    pub fn runtime(&self) -> Result<String> {
         let (_, data) = self.lower()?;
         Ok(template(include_str!("canvas.rs.in"))
+            .replace("/* grid */", include_str!("spatial.rs.in"))
             .replace("/* descriptors */", &data)
             .replace(
                 "/* canvas */",
