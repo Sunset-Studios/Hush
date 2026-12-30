@@ -32,13 +32,14 @@ pub fn guide() {
     println!(
         "Choose one starting point in a dedicated folder.
 
-Project.md — one ## heading per definition. Put requirements inside sections.
-Describe the entry function run, its inputs, its result and edge cases.
-Put each example on its own line with numbers in square brackets.
+For one numeric result, describe the inputs, the rule and examples in ordinary
+sentences. Save this as Project.md or Goal.md. No headings are required.
 
 {PROJECT}
-Goal.md — let a model design the functions. Use ## Discover for the goal
-and ## Examples for checks. Create this version with hushc init points --goal.
+Try /hushc run [8,5,2] in Hush or hushc run scores '[8,5,2]' --model NAME.
+For a single file use hushc run Scores.md '[8,5,2]' --model NAME.
+
+To plan a larger program, create a separate Goal.md with hushc init points --goal.
 
 {GOAL}
 Add independent tests in another .md file beginning with # Verification.

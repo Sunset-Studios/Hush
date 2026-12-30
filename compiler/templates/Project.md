@@ -1,13 +1,3 @@
-# Scoreboard
-
-## Total score
-
-Write the integer function run with no arguments.
-The input is a list of integer scores. Return their sum.
-The global integer length is the number of input scores.
-Start the total and index at zero. While the index is less than length,
-add the score at that index to the total and advance the index by one.
-
-[] gives [0]
-[8,5,2] gives [15]
-[7,-3] gives [4]
+Add up the scores from all rounds of a game. A penalty is a negative score.
+With no rounds the score is zero. Scores of 8, 5 and 2 give 15 points.
+A score of 7 followed by a penalty of 3 gives 4 points.

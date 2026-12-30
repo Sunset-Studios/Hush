@@ -1027,3 +1027,48 @@ test(
     assert.match((await run()).choices[0].message.content, /Verified 2 cases/);
   }
 );
+
+test(
+  "plain English keeps independent checks private and replays verified examples",
+  { skip: !can_build },
+  async (t) => {
+    const { project, gateway, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    const source = path.join(project, "Project.md");
+    const brief = "Double a number. Three becomes six.";
+    await writeFile(source, brief);
+    const checks = path.join(project, "Checks.md");
+    await writeFile(checks, "# Verification\n## run\n- [17] -> [34]\n");
+    const answers = [
+      { examples: [{ input: [3], result: 6 }] },
+      "int run(){return input[0]*2;}",
+      { examples: [{ input: [2], result: 6 }] },
+      "int run(){return input[0]*3;}",
+    ];
+    const prompts = [];
+    gateway.request = async (_, body) => {
+      const prompt = body.messages.at(-1).content;
+      prompts.push(prompt);
+      assert.doesNotMatch(prompt, /17|34/);
+      const answer = answers.shift();
+      assert.ok(answer);
+      return typeof answer === "string"
+        ? { choices: [{ message: { content: answer } }] }
+        : reply(answer);
+    };
+    input.messages[0].content = "/hushc run [5]";
+    assert.match((await run()).choices[0].message.content, /\[10\]/);
+    assert.deepEqual(prompts, [brief, brief]);
+    await run();
+    assert.equal(prompts.length, 2);
+    const snapshot = () => readFile(path.join(project, ".hush/hushc.lock"), "utf8");
+    const lock = await snapshot();
+    await rm(checks);
+    await writeFile(source, "Triple a number. Two becomes six.");
+    await assert.rejects(run, /mismatch/);
+    assert.equal(await snapshot(), lock);
+    input.messages[0].content = "/hushc verify";
+    assert.match((await run()).choices[0].message.content, /Verified 2 cases/);
+    assert.equal(prompts.length, 4);
+  }
+);

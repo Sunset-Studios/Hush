@@ -1,68 +1,83 @@
 # Write your first program with hushc
 
-**Describe what the program should do in Markdown. Show how you’ll know it works.**
-hushc uses a model to turn your description into functions, compiles them to
-native ARM64 or x86-64 code and runs your examples before accepting the build.
-The executable runs without a model.
+**Tell hushc what you want in ordinary sentences.** For a program that takes
+numbers and returns one number, this is a complete Markdown file.
 
-This tutorial builds a scoreboard, adds a test and changes a scoring rule.
-You can do the first three steps offline after installation.
+```md
+Add up the scores from all rounds of a game. A penalty is a negative score.
+With no rounds the score is zero. Scores of 8, 5 and 2 give 15 points.
+A score of 7 followed by a penalty of 3 gives 4 points.
+```
 
-## 1. Run a program
+hushc asks a model to interpret the examples and, in a separate request, to
+implement the rule. It compiles the result to native ARM64 or x86-64 code
+and checks the examples before accepting the build. The executable runs
+without a model.
 
-On macOS or Linux, install Rust 1.89+ and a native C toolchain (Xcode Command
-Line Tools on macOS). From the Hush repository root, run the following.
-Only build trusted projects. Builds execute generated code on your machine.
+## 1. Try the scoreboard
+
+Install Rust 1.89+ and a native C toolchain on macOS or Linux (Xcode Command
+Line Tools on macOS). From the Hush repository root, install hushc.
 
 ```sh
 cargo install --locked --path compiler
+```
+
+Only build trusted projects. Builds execute generated code locally.
+Choose a starting point.
+
+**With Hush and a model**, save the paragraph above as `Project.md` in a new
+folder named `scores`. Select that folder and a coding model in Hush. Send
+`/hushc run [8,5,2]`. Expect **`[15]`**. Try `/hushc run [7,-3]` for `[4]`.
+
+**With a terminal and a model**, save the same file in `scores`. Use a running
+OpenAI-compatible server and `curl`. Replace `NAME` with your model ID.
+
+```sh
+hushc run scores '[8,5,2]' --model NAME
+```
+
+The default endpoint is `http://127.0.0.1:11434/v1`. Set `HUSHC_BASE_URL`
+to change it and `HUSHC_API_KEY` if needed.
+
+**To try it offline**, let hushc create the folder for you. This writes the
+same paragraph and a saved model response (`hushc.lock`).
+
+```sh
 hushc init scores
 hushc run scores '[8,5,2]'
 ```
 
-The last line should be **`[15]`**. Try `hushc run scores '[7,-3]'` for `[4]`.
-The quotes keep the shell from interpreting the brackets.
+After any successful build you can run the executable directly with
+`./scores/build/program run '[7,-3]'`.
 
-`init` creates a new folder with your specification and a saved model answer
-(`hushc.lock`). The first run compiles that answer and checks it locally.
-You can run the native program directly with `./scores/build/program run '[8,5,2]'`.
+## 2. Change the rules
 
-## 2. Read the specification
+Suppose penalties can reduce the score, but the final score cannot be negative.
+Append these sentences to `scores/Project.md`.
 
-Open `scores/Project.md`. Here is the whole program.
+> If the final score is negative, report zero instead. Scores of -8 and 3 give zero points.
 
-```md
-# Scoreboard
+In Hush, send `/hushc run [-8,3]`. In a terminal, use the following commands.
+New instructions require a model even if you started offline.
 
-## Total score
-
-Write the integer function run with no arguments.
-The input is a list of integer scores. Return their sum.
-The global integer length is the number of input scores.
-Start the total and index at zero. While the index is less than length,
-add the score at that index to the total and advance the index by one.
-
-[] gives [0]
-[8,5,2] gives [15]
-[7,-3] gives [4]
+```sh
+hushc run scores '[-8,3]' --model NAME
+hushc verify scores
 ```
 
-| Part | How to write it |
-| --- | --- |
-| `# Scoreboard` | Give the project a title. Put instructions below a section heading. |
-| `## Total score` | Use one unique heading per function or record. Keep it stable as you edit. |
-| Purpose | Name the function, what it accepts and what it returns. The entry function is `run`. |
-| Input | Describe the numbers in order, their units and what to do when values are missing. `run` reads `input` and its `length`. |
-| Examples | Write one `[input] gives [output]` per line. Include a typical case, a boundary and a case that could catch a wrong interpretation. |
+Expect `[0]`. The earlier examples must still pass. Try `[-8,10]` too.
+The answer should be `[2]` because the minimum applies **after** all rounds.
 
-For this format, keep examples inside the section. Each section goes to the
-model separately, so name any helpers it needs and describe their arguments.
-Use `hushc help spec` to see both starter formats from your terminal.
+## 3. Check the interpretation
 
-## 3. Add a test the model won’t see
+Read the examples hushc reports during the build. A model can misunderstand a
+sentence or invent a bad example. Give concrete numbers for important cases.
+For precise expectations, you can write a separate line such as
+`[-8,10] gives [2]` for each case. With explicit rows, hushc uses those rows
+as the current tests and skips model interpretation of the prose examples.
 
-Create `scores/Checks.md` with the following contents. The first line tells
-hushc to keep this file out of the model prompt.
+To keep a test out of the model prompt entirely, add `scores/Checks.md`.
 
 ```md
 # Verification
@@ -70,88 +85,31 @@ hushc to keep this file out of the model prompt.
 - [12,-2] -> [10]
 ```
 
-```sh
-hushc test scores
-hushc verify scores
-```
+Run `/hushc build` in Hush or `hushc test scores` in your terminal. Try changing
+`[10]` to `[11]` and building again. The conflict should block the change.
+Use `/hushc verify` or `hushc verify scores` to check the last good binary,
+then restore `[10]`. Keep `.hush/` with your project. Removing a verified
+example from Markdown leaves its check in force.
 
-You should see **`Verified 4 cases`**. Use `test` to build your edits.
-Use `verify` to recheck the last successful binary without rebuilding.
-Try changing `[10]` to `[11]` and running `test` again. The build should fail.
-Run `verify` to confirm the previous version still works, then restore `[10]`.
+## 4. Write your own program
 
-## 4. Change a rule with a model
+Use a fresh folder with a `Project.md` or `Goal.md` file. Describe what the
+numbers represent, the rule that connects them, and what should happen at
+the boundaries. Include a typical example and one that rules out an easy
+mistake. No headings are required. You can also pass a single file directly
+with `hushc build MyIdea.md --model NAME`. That file has its own history and
+ignores other files in its folder.
 
-Let penalties reduce a score, but never let the **final** score fall below zero.
-In `Project.md`, add this line immediately after the loop description.
+For larger programs, choose the level of detail you want to control.
 
-> Return the larger of the final total and zero. Use length for the loop, never count.
+- **Let the model plan functions.** Use `hushc init points --goal` and edit
+  [Goal.md](templates/Goal.md). Try [algorithm discovery](REFERENCE.md#discover-an-algorithm)
+  or [tested helpers](REFERENCE.md#test-an-algorithm-in-pieces).
+- **Describe each piece yourself.** Give each function or record a `##`
+  heading in `Project.md`. See [Tidepool](REFERENCE.md#render-tidepool)
+  for a path tracer with shared memory, multiple workers and file output.
+- **Preserve behavior.** Add [properties](REFERENCE.md#protect-behavior-across-edits)
+  and review changes with `hushc inspect scores --graph`.
 
-Here `length` is the number of input scores. `count` refers to a separate
-table of fixed data, which this program doesn’t use.
-
-Add a new example on its own line, `[-8,3] gives [0]`. Then save the rule
-separately in `scores/Properties.md` so hushc can keep checking it across edits.
-
-```md
-# Properties
-## run
-- The result must be at least 0.
-```
-
-Choose one way to compile the new prose.
-
-- **In Hush**, select the `scores` folder and a coding model. Send `/hushc build`,
-  then `/hushc run run [-8,3]`. The second `run` names the entry function.
-- **In a terminal**, start an OpenAI-compatible model server, install `curl`
-  and replace `NAME` below with the model ID served by your endpoint.
-  The default endpoint is `http://127.0.0.1:11434/v1`. Set `HUSHC_BASE_URL`
-  to change it and `HUSHC_API_KEY` if required.
-
-```sh
-hushc run scores '[-8,3]' --model NAME
-hushc verify scores
-hushc inspect scores --graph
-```
-
-Expect `[0]`. Check that `[7,-3]` still gives `[4]`. If verification fails,
-read the input and expected result in the error, clarify the rule and retry.
-Use `hushc verify scores` to check the previous version. The graph shows saved
-checks and which functions changed. Keep `.hush/` with the folder. Removing
-a test from Markdown leaves its verified requirement in force. Properties
-on `run` cover recorded inputs, so keep adding examples as you find edge cases.
-
-## 5. Start your own program
-
-**Want the model to choose the algorithm?** Run `hushc init points --goal`.
-Edit `points/Goal.md` to describe the result and supply examples.
-
-```md
-## Discover
-
-Return the squared distance between two points on a grid.
-The four integers are x0, y0, x1 and y1, in that order.
-Identical points have distance zero.
-
-## Examples
-
-[0,0,3,4] gives [25]
-[2,7,2,7] gives [0]
-[-2,3,1,2] gives [10]
-```
-
-Try `hushc run points '[1,2,4,6]' --model NAME` for `[25]`.
-For a single file, save the same text as `Points.md` and use that path
-instead of `points`. A single file has its own history and ignores siblings.
-
-**Want to specify the pieces yourself?** Start with `hushc init my-app` and
-replace the scoreboard before the first build. Keep the title in `Project.md`.
-Additional files can start with their own `##` headings. Use a dedicated folder
-because hushc reads Markdown recursively. Build the folder with your model.
-
-## Where to go next
-
-- [Learn how to split a problem into tested helpers](REFERENCE.md#test-an-algorithm-in-pieces)
-- [Protect behavior, preserve exported bytes and rename operations](REFERENCE.md#protect-behavior-across-edits)
-- [Inspect native assembly and optimization](REFERENCE.md#assembly-targets)
-- [Render Tidepool](REFERENCE.md#render-tidepool) to explore floating point, recursive data structures, shared memory, parallel workers and file output.
+Use `hushc help spec` for examples or the [reference](REFERENCE.md) for
+multi-file projects, native assembly and optimization.

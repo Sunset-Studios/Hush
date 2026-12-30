@@ -1,6 +1,25 @@
 {
-  "Total score": {
-    "fingerprint": "eddd5df00b64d614c47264e02032fcbefd9bee5bfcd96c9f0d4d22ecd49c5c97",
-    "code": "```c\nint run() {\n    int total = 0, index = 0;\n    while (index < length) {\n        total += input[index];\n        index++;\n    }\n    return total;\n}\n```"
-  }
+  "fingerprint": "57bd39ebd0c37cd8560639ceb3598a7dfe6876fe1e1789de3d871801bc013e09",
+  "examples": [
+    {
+      "input": [
+        8,
+        5,
+        2
+      ],
+      "result": 15
+    },
+    {
+      "input": [
+        7,
+        -3
+      ],
+      "result": 4
+    },
+    {
+      "input": [],
+      "result": 0
+    }
+  ],
+  "code": "```c\nint run() {\n    int score = 0;\n    for (int i = 0; i < length; i++) {\n        score += input[i];\n    }\n    return score;\n}\n```"
 }

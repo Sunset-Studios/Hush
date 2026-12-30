@@ -12,8 +12,9 @@ that need recursive planning.
 ```md
 ## Discover
 
-Return the squared Euclidean distance between the two integer points
-(input[0], input[1]) and (input[2], input[3]).
+Return the squared distance between two points on a grid.
+The four integers are x0, y0, x1 and y1, in that order.
+Identical points have distance zero.
 
 ## Examples
 
@@ -23,10 +24,11 @@ Return the squared Euclidean distance between the two integer points
 ```
 
 Select that folder in Hush and send `/hushc build`. Try another input with
-`/hushc run run [1,2,4,6]`. The expected result is `[25]`.
+`/hushc run [1,2,4,6]`. The expected result is `[25]`.
 
-For more control, start with `hushc init my-project` and edit `Project.md`
-section by section. You can also spread operations and invariants across
+For more control, create a fresh `Project.md` with a separate `##` heading
+for each function or record.
+You can also spread operations and invariants across
 [several Markdown files](examples/calculator).
 
 | In Hush | What happens |
@@ -78,7 +80,7 @@ planning responses. hushc checks the plan and requests corrections when needed.
 The model invents helper functions and their examples.
 On a native build, hushc compiles and runs each helper before composing its
 parent. A failing helper gets up to two repairs. Your examples check the
-final program independently. Try `/hushc run run [-2.5,1,1.5,1.5]` for `[2]`.
+final program independently. Try `/hushc run [-2.5,1,1.5,1.5]` for `[2]`.
 
 The planner can nest up to eight pure helpers across three levels. Helpers
 use integers, floating point or three-component vectors. The standalone

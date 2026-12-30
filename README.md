@@ -12,7 +12,8 @@ robot icon shows a green check.
 ## Compile Markdown on ARM64 and x86-64
 
 [hushc](compiler/README.md) is an experimental general-purpose agentic compiler.
-Describe a program in Markdown and give examples of correct behavior. A model
+Write a short paragraph in `Project.md` describing the inputs, the rule and
+examples in plain English. A model
 proposes the implementation. hushc generates native code and checks it against
 your examples and saved requirements on every build.
 

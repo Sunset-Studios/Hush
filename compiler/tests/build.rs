@@ -182,7 +182,7 @@ fn init_writes_a_new_project_without_overwriting() {
     assert!(
         fs::read_to_string(&spec)
             .unwrap()
-            .contains("[8,5,2] gives [15]")
+            .contains("8, 5 and 2 give 15 points")
     );
     fs::write(&spec, "mine").unwrap();
     assert!(!invoke(&folder, "init").status.success());
@@ -515,11 +515,11 @@ fn goal_starter_and_spec_help() {
     let goal = root.join("Goal.md");
     let spec = fs::read_to_string(&goal).unwrap();
     let help = cli().args(["help", "spec"]).output().unwrap();
-    let tutorial = include_str!("../README.md");
-    for template in [&spec[..], include_str!("../templates/Project.md")] {
-        assert!(String::from_utf8_lossy(&help.stdout).contains(template));
-        assert!(tutorial.contains(template));
-    }
+    let starter = include_str!("../templates/Project.md");
+    let guide = String::from_utf8_lossy(&help.stdout);
+    assert!(guide.contains(&spec) && guide.contains(starter));
+    assert!(include_str!("../README.md").contains(starter));
+    assert!(include_str!("../REFERENCE.md").contains(&spec));
     let out = invoke(&root, "emit");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--model NAME"));
     fs::write(&goal, spec.replace("gives [25]", "gives 25")).unwrap();
@@ -567,11 +567,7 @@ fn scoreboard_tutorial_runs_offline() {
     assert!(verified.status.success());
     assert!(String::from_utf8_lossy(&verified.stdout).contains("Verified 4 cases"));
     fs::remove_file(checks).unwrap();
-    fs::write(
-        root.join("Project.md"),
-        "# Game\n## Game score\nReturn zero.\n[] gives [0]",
-    )
-    .unwrap();
+    fs::write(root.join("Project.md"), "Return zero for every game.").unwrap();
     let failure = invoke(&root, "build");
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("--model NAME"));

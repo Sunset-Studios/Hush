@@ -74,7 +74,10 @@ impl Compiler {
             let examples = if written.is_empty() {
                 self.event("Reading examples from your description");
                 let reply = self.request(CASES, Value::String(brief.into()))?;
-                structured::decode::<Examples>(&reply).context("could not interpret the examples. Include a specific input and result in your description")?.examples
+                let cases: Examples = structured::decode(&reply).context(
+                    "could not interpret the examples. Include a specific input and result in your description"
+                )?;
+                cases.examples
             } else {
                 written
                     .into_iter()

@@ -49,14 +49,14 @@ gateway.request = async (...args) => {
   }
   return response;
 };
-async function command(content) {
+async function command(content, projectPath = project) {
   return gateway.invoke(
     "agent",
-    { project, model, messages: [{ role: "user", content }] },
+    { project: projectPath, model, messages: [{ role: "user", content }] },
     (event) => {
       if (event.state === "status" && !event.label.startsWith("Reusing")) console.log(event.label);
     },
-    project
+    projectPath
   );
 }
 const tide = scene === "tidepool";
@@ -372,7 +372,7 @@ async function switchback() {
 }
 async function english() {
   const source = readFileSync(
-    new URL("../../compiler/templates/Scores.md", import.meta.url),
+    new URL("../../compiler/templates/Project.md", import.meta.url),
     "utf8"
   );
   const extra =
@@ -436,7 +436,41 @@ async function english() {
     previous = graph;
   }
 }
-if (scene === "english") await english();
-else if (tide) await tidepool();
+async function rental() {
+  revision = "rental";
+  const brief =
+    "A bicycle rental costs five dollars plus three dollars for each hour. Given the number of hours, calculate the total cost in dollars.";
+  const folder = mkdtempSync(path.join(tmpdir(), "rental-"));
+  writeFileSync(path.join(folder, "Project.md"), brief);
+  writeFileSync(path.join(out, "rental.md"), brief);
+  const start = turns.length;
+  await command("/hushc build", folder);
+  const answers = turns.slice(start);
+  assert.equal(answers.length, 2);
+  assert.ok(answers.every((c) => c.input === brief));
+  const lock = JSON.parse(readFileSync(path.join(folder, ".hush/hushc.lock"), "utf8"));
+  assert.equal(answers[1].answer, lock.code);
+  assert.ok(lock.examples.length > 0);
+  const program = path.join(folder, "build/program");
+  const arch = execFileSync("file", [program], { encoding: "utf8" });
+  assert.match(arch, /Mach-O 64-bit executable arm64/);
+  for (let hours = 0; hours <= 48; hours++) {
+    const actual = execFileSync(program, ["run", JSON.stringify([hours])], { encoding: "utf8" });
+    assert.deepEqual(JSON.parse(actual), [5 + 3 * hours]);
+  }
+  await command("/hushc verify", folder);
+  assert.equal(turns.length, start + 2);
+  evidence("rental", { arch, lock, sha256: sha(readFileSync(program)) });
+  console.log(
+    "VERIFIED rental",
+    arch.trim(),
+    lock.examples.length,
+    "model examples, 49 independent checks"
+  );
+}
+if (scene === "english") {
+  await english();
+  await rental();
+} else if (tide) await tidepool();
 else await switchback();
 console.log("PASS", scene, model, turns.length);
