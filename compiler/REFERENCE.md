@@ -859,13 +859,16 @@ starting point. For example, append this to the Meters brief.
 Keep a counter of taps, starting at zero.
 
 ## Behavior
-The command "tap" adds one to the counter.
-When it reaches three, boost the bars and reset the counter to zero.
+The command "tap" adds one to the counter. Within that same command,
+if the new count equals three, boost the bars and reset the counter to zero.
 ```
 
 Build with a model, then try `build/program --state 1 tap tap tap` in the
 project directory. Look for a first bar height of 21 and a counter of zero.
-Use `--state` or `--do` to inspect the values under `state` in the JSON output.
+Try four taps before the same frame. The first bar should still be 21,
+with one tap counted toward the next boost. This catches a reset that runs
+once per frame instead of during the command. Use `--state` or `--do` to
+inspect the values under `state` in the JSON output.
 
 The model can define up to eight named records with eight fields each.
 Fields can hold real numbers, integers from −(2⁵³−1) to 2⁵³−1 or Boolean
