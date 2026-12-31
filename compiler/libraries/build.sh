@@ -17,7 +17,10 @@ fetch_source() {
     if ! test -f "$archive" || ! verify_archive "$digest" "$archive"; then
         curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
             --retry 3 --max-time 180 "$url" -o download
-        verify_archive "$digest" download
+        if ! verify_archive "$digest" download; then
+            echo "Checksum mismatch for $url (expected $digest)" >&2
+            exit 1
+        fi
         mv download "$archive"
     fi
     printf '%s  %s\n' "$digest" "$url" >> sources.txt
@@ -27,6 +30,7 @@ extract_archive() {
     fetch_source "$@"
     case "$url" in
         *.zip) unzip -q "$archive" ;;
+        *.tar.xz) tar xJf "$archive" ;;
         *) tar xzf "$archive" ;;
     esac
 }
@@ -83,14 +87,21 @@ for package in "$@"; do
             (cd sqlite-amalgamation-* && compile_archive sqlite3 -DSQLITE_OMIT_LOAD_EXTENSION sqlite3.c)
             ;;
         png)
-            extract_archive https://zlib.net/fossils/zlib-1.3.2.tar.gz \
+            extract_archive https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz \
                 bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
             cp zlib-*/zlib.h zlib-*/zconf.h include/
             cp zlib-*/LICENSE notices/zlib.txt
             (cd zlib-* && compile_archive z adler32.c compress.c crc32.c deflate.c \
                 inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c)
-            extract_archive https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.58.tar.gz \
-                a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf
+            # Keep verified offline builds working. New installs use the
+            # published release instead of a generated Git tag tarball.
+            tag=a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf
+            if test -f "$cache/$tag" && verify_archive "$tag" "$cache/$tag"; then
+                extract_archive https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.58.tar.gz "$tag"
+            else
+                extract_archive https://downloads.sourceforge.net/project/libpng/libpng16/1.6.58/libpng-1.6.58.tar.xz \
+                    28eb403f51f0f7405249132cecfe82ea5c0ef97f1b32c5a65828814ae0d34775
+            fi
             cp libpng-*/png.h libpng-*/pngconf.h include/
             cp libpng-*/scripts/pnglibconf.h.prebuilt include/pnglibconf.h
             cp libpng-*/LICENSE notices/libpng.txt
