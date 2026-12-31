@@ -46,6 +46,16 @@ impl Plan {
             .runtime()?
             .replace("/* batch */", &batch)
             .replace(
+                "/* state */",
+                &self
+                    .behavior
+                    .as_ref()
+                    .map(behavior::Lock::layout)
+                    .transpose()?
+                    .unwrap_or_default()
+                    .runtime(),
+            )
+            .replace(
                 "/* events */",
                 &format!(
                     "{:?}",
@@ -113,6 +123,15 @@ impl Compiler {
         let (brief, behavior) = brief
             .split_once("\n## Behavior\n")
             .map_or((brief, None), |(a, b)| (a, Some(b.trim())));
+        let (brief, state) = brief
+            .split_once("\n## State\n")
+            .map_or((brief, None), |(a, b)| (a, Some(b.trim())));
+        if let Some(state) = state {
+            ensure!(
+                !state.is_empty() && behavior.is_some(),
+                "describe State before Behavior and supply handlers"
+            );
+        }
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
         let canvas = name == "Canvas.md";
@@ -278,11 +297,14 @@ impl Compiler {
         } else {
             None
         };
+        snapshot.foreign = locks;
+        snapshot.plan.imports = imports;
         if let Some(text) = behavior {
             ensure!(!text.is_empty(), "describe the behavior");
             snapshot.behavior = Some(self.behavior(
                 text,
-                &snapshot.plan,
+                state,
+                &snapshot,
                 batch.as_ref().map(|b| b.pin.as_str()),
                 previous,
             )?);
@@ -293,8 +315,6 @@ impl Compiler {
             b.bind_release(self, &mut flow.release)?;
         }
         snapshot.batch = batch;
-        snapshot.foreign = locks;
-        snapshot.plan.imports = imports;
         let mut source = snapshot.plan.source()?;
         if let Some(flow) = &snapshot.behavior {
             flow.lower(&snapshot.plan, &mut source)?;

@@ -1,14 +1,21 @@
 //! Target-independent application functions. Each function has one numeric
 //! argument and a bounded list of guarded blocks. Effects are staged before
 //! the host commits them. The host API is a table of names, never source code.
+mod expression;
+mod state;
 use crate::pointers;
 use anyhow::{Context, Result, ensure};
+pub(crate) use expression::{Scalar, expression};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub(crate) use state::Layout;
+use std::collections::BTreeSet;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Flow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) records: Vec<state::Record>,
     rules: Vec<Rule>,
 }
 #[derive(Serialize, Deserialize)]
@@ -39,6 +46,7 @@ fn once() -> usize {
 impl Flow {
     pub(crate) fn validate(&self, actions: &[&str], pool: bool) -> Result<()> {
         ensure!((1..=16).contains(&self.rules.len()), "expected 1–16 rules");
+        let layout = Layout::new(&self.records)?;
         for r in &self.rules {
             let frame = r.event == "frame";
             ensure!(
@@ -71,15 +79,19 @@ impl Flow {
             ensure!((1..=16).contains(&r.actions.len()), "expected 1–16 actions");
             for a in &r.actions {
                 ensure!((1..=256).contains(&a.repeat), "repeat must be 1 to 256");
-                ensure!(
-                    actions.contains(&a.call.as_str())
-                        || (a.call != "frame" && self.rules.iter().any(|f| f.event == a.call))
-                        || a.call == "clear_all"
-                        || (pool && a.call == "remove_last")
-                        || (frame && a.call == "skip"),
-                    "invalid call {}",
-                    a.call
-                );
+                if let Some(path) = a.call.strip_prefix("set.") {
+                    layout.member(path)?;
+                } else {
+                    ensure!(
+                        actions.contains(&a.call.as_str())
+                            || (a.call != "frame" && self.rules.iter().any(|f| f.event == a.call))
+                            || a.call == "clear_all"
+                            || (pool && a.call == "remove_last")
+                            || (frame && a.call == "skip"),
+                        "invalid call {}",
+                        a.call
+                    );
+                }
                 ensure!(
                     a.value.is_number() || a.value.is_string(),
                     "expected numeric expression"
@@ -108,7 +120,21 @@ impl Flow {
             .collect()
     }
 
-    pub(crate) fn lower(&self, actions: &[&str], source: &mut pointers::Source) -> Result<()> {
+    pub(crate) fn lower(
+        &self,
+        actions: &[&str],
+        source: &mut pointers::Source,
+        imports: &BTreeSet<String>,
+        fields: &[&str],
+    ) -> Result<()> {
+        let layout = Layout::new(&self.records)?;
+        let stateful = !self.records.is_empty();
+        let (param, arg) = if stateful {
+            (",AppState *state", ",state")
+        } else {
+            ("", "")
+        };
+        let formula = |s: &str, it| formula(s, it, &layout, imports, fields);
         let events = self.events();
         let mut costs = std::collections::BTreeMap::new();
         for &event in &events {
@@ -117,10 +143,10 @@ impl Flow {
         for (id, &event) in events.iter().enumerate() {
             let name = format!("app_{event}");
             let mut body = format!(
-                "int {name}(int count,double arg){{int tick=hc_integer(input[1]); int capacity=hc_integer(input[3]);int signal=hc_integer(input[5]);"
+                "int {name}(int count,double arg{param}){{int tick=hc_integer(input[1]); int capacity=hc_integer(input[3]);int signal=hc_integer(input[5]);"
             );
             for r in self.rules.iter().filter(|r| r.event == event) {
-                let condition = formula(&r.when, false)?;
+                let condition = formula(&r.when, false)?.code;
                 body += &format!("if(tick % {} == 0 && ({condition})){{", r.every);
                 for a in &r.actions {
                     let value = formula(
@@ -131,13 +157,21 @@ impl Flow {
                     )?;
                     body += &format!("for(int i=0;i<{};i++){{", a.repeat);
                     match a.call.as_str() {
-                        "clear_all" => body += "hc_word(-1); hc_word(0); count=0;",
+                        "clear_all" => {
+                            body += "hc_word(-1); hc_word(0); count=0;";
+                            body += &layout.reset();
+                        }
+                        target if target.starts_with("set.") => {
+                            body += &layout.store(&target[4..], value)?;
+                        }
                         "remove_last" => body += "count=count-1; hc_word(-2); hc_word(count);",
                         "skip" => body += "hc_word(-3); hc_word(0);",
                         target if events.contains(&target) => {
-                            body += &format!("count=app_{target}(count,{value});")
+                            let value = value.code;
+                            body += &format!("count=app_{target}(count,{value}{arg});")
                         }
                         target => {
+                            let value = value.code;
                             let index = actions
                                 .iter()
                                 .position(|&n| n == target)
@@ -153,6 +187,9 @@ impl Flow {
             }
             body += "return count;}";
             source.definitions.insert(name.clone(), body);
+            if stateful {
+                continue;
+            }
             let run = source.definitions.get_mut("run").unwrap();
             run.insert_str(
                 run.find('{').unwrap() + 1,
@@ -161,6 +198,9 @@ impl Flow {
                     id + 1
                 ),
             );
+        }
+        if stateful {
+            layout.define(source, &events);
         }
         Ok(())
     }
@@ -195,7 +235,13 @@ impl Flow {
     }
 }
 
-fn formula(s: &str, iteration: bool) -> Result<String> {
+fn formula(
+    s: &str,
+    iteration: bool,
+    layout: &Layout<'_>,
+    imports: &BTreeSet<String>,
+    fields: &[&str],
+) -> Result<Scalar> {
     let text = match s.trim() {
         "always" | "true" => "1",
         "false" => "0",
@@ -204,36 +250,26 @@ fn formula(s: &str, iteration: bool) -> Result<String> {
         "full" => "count == capacity",
         v => v,
     };
-    ensure!(
-        text.len() <= 200 && !text.contains("//") && !text.contains('`'),
-        "invalid expression"
-    );
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    for token in pointers::lex(text)? {
-        let term = match token.as_str() {
-            "(" => {
-                depth += 1;
-                "("
+    use state::Kind::*;
+    expression(text, false, imports, |name| {
+        Ok(match name {
+            "input" => Scalar::new(Real, "arg"),
+            "i" if iteration => Scalar::new(Int, "i"),
+            "tick" | "count" | "capacity" | "signal" => Scalar::new(Int, name),
+            "true" => Scalar::new(Bool, "1"),
+            "false" => Scalar::new(Bool, "0"),
+            path if path.starts_with("first.") || path.starts_with("last.") => {
+                let (end, field) = path.split_once('.').unwrap();
+                let column = fields
+                    .iter()
+                    .position(|&n| n == field)
+                    .with_context(|| format!("unknown row field {field}"))?;
+                let offset = usize::from(end == "last") * fields.len() + column;
+                Scalar::input(7 + layout.len() + offset)
             }
-            ")" => {
-                depth -= 1;
-                ensure!(depth >= 0, "unmatched parenthesis");
-                ")"
-            }
-            "input" => "arg",
-            "i" if iteration => "i",
-            "tick" | "count" | "capacity" | "signal" | "+" | "-" | "*" | "/" | "%" | "=="
-            | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" | "!" | "?" | ":" => &token,
-            n if n.parse::<f64>().is_ok_and(f64::is_finite) && n.as_bytes()[0].is_ascii_digit() => {
-                n
-            }
-            _ => anyhow::bail!("unknown application expression token {token}"),
-        };
-        out.push(term.to_string());
-    }
-    ensure!(depth == 0 && !out.is_empty(), "incomplete expression");
-    Ok(out.join(" "))
+            path => layout.member(path)?,
+        })
+    })
 }
 
 #[cfg(test)]
@@ -257,6 +293,7 @@ mod tests {
 
     #[test]
     fn formulas_are_closed_over_the_event_arguments() {
+        let formula = |s: &str, it| formula(s, it, &Layout::default(), &BTreeSet::new(), &[]);
         for text in [
             "input[0]",
             "1); hc_word(1); (1",

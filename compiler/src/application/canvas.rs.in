@@ -14,7 +14,26 @@
 
     const EVENTS:&[&str]=&/* events */;
 
+    /* state */
+    fn checked_state(values:&[f64]) -> Result<[f64;S],String> {
+        let state:[f64;S]=values.try_into().map_err(|_|"invalid state length")?;
+        for (i,&v) in state.iter().enumerate() {
+            if !v.is_finite() || !match KINDS[i] {
+                "Real"=>true,
+                "Int"=>v.fract()==0. && v.abs()<9007199254740992.,
+                "Bool"=>v==0. || v==1.,
+                _=>false,
+            } {return Err(format!("invalid state value for {}",KEYS[i]));}
+        }
+        Ok(state)
+    }
+
+    fn state_schema()->String{
+        KEYS.iter().zip(KINDS).map(|(k,t)|format!(" {k}:{t}")).collect()
+    }
+
     struct World {
+        state:[f64;S],
         native: Native,
         grid: Option<Grid>,
         rows: Vec<Row>,
@@ -23,6 +42,11 @@
     }
 
     impl World {
+        fn state_json(&self)->String{
+            if S==0 {return String::new()}
+            let pairs=KEYS.iter().zip(self.state).map(|(k,v)|format!("{k:?}:{v:?}")).collect::<Vec<_>>();
+            format!(",\"state\":{{{}}}",pairs.join(","))
+        }
         fn create() -> Result<Self, String> {
             Self::with_size(N)
         }
@@ -33,6 +57,7 @@
                 rows: vec![[0.; F]; n],
                 pixels: vec![0; SIZE.0 * SIZE.1 * 3],
                 tick: 0,
+                state: INITIAL,
             };
             let mut seed = 1977u32;
             for (i, row) in w.rows.iter_mut().enumerate() {
@@ -170,18 +195,22 @@
             let Some(index) = EVENTS.iter().position(|&e| e == event) else {
                 return Ok(false);
             };
+            let mut ends=self.rows.first().zip(self.rows.last());
             let mut count = self.rows.len();
             let mut signals = 0;
             if let Some((slot, flag)) = COLLECTION {
                 count = 0;
+                ends=None;
                 for row in &self.rows {
                     if row[slot] != 0. {
+                        ends=Some((ends.map_or(row, |(first,_)|first),row));
                         count += 1;
                         signals += usize::from(row[flag] != 0.);
                     }
                 }
             }
-            let args = [
+            let mut args=[0.;7+S+2*F];
+            args[..7].copy_from_slice(&[
                 -((index + 1) as f64),
                 (self.tick + 1) as f64,
                 count as f64,
@@ -189,9 +218,19 @@
                 input,
                 signals as f64,
                 u8::from(COLLECTION.is_some()) as f64,
-            ];
-            let mut out = [0.; 512];
-            let (_, len) = execute(&args, &mut out)?;
+            ]);
+            args[7..7+S].copy_from_slice(&self.state);
+            // Omit both borrowed records for empty collections. Native checked
+            // indexing then faults on unguarded dereferences.
+            let len=if let Some((first,last))=ends {
+                args[7+S..7+S+F].copy_from_slice(first);
+                args[7+S+F..].copy_from_slice(last);
+                args.len()
+            } else {7+S};
+            let mut out = [0.; 512+S];
+            let (_, size) = execute_with_arena(&args[..len], &mut out,&mut [0;ARENA])?;
+            let len=size.checked_sub(S).ok_or("missing state")?;
+            let state=checked_state(&out[len..size])?;
             if len % 2 != 0 {
                 return Err("invalid action stream".into());
             }
@@ -235,6 +274,7 @@
                     n => self.builtin(ACTIONS[n as usize].0, pair[1])?,
                 }
             }
+            self.state=state;
             Ok(skip)
         }
         fn builtin(&mut self, name: &str, value: f64) -> Result<(), String> {
@@ -419,7 +459,8 @@
 
     fn snapshot(w: &World) -> Result<(), String> {
         let mut out = io::BufWriter::new(io::stdout().lock());
-        writeln!(out, "canvas1 {} {N} {}", w.tick, FIELDS.join(" ")).map_err(|e| e.to_string())?;
+        writeln!(out, "canvas1 {} {N} {}{}", w.tick, FIELDS.join(" "),state_schema()).map_err(|e| e.to_string())?;
+        for v in w.state {out.write_all(&v.to_le_bytes()).map_err(|e|e.to_string())?;}
         for v in World::ordered(&w.rows, w.grid.as_ref()).iter().flatten() {
             out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
         }
@@ -435,8 +476,10 @@
             .take(600)
             .read_line(&mut header)
             .map_err(|e| e.to_string())?;
+        let header=header.strip_suffix('\n').and_then(|h|h.strip_suffix(&state_schema())).ok_or("incompatible state layout")?;
+        if header.contains(':'){return Err("incompatible state layout".into());}
         let mut words = header.split_whitespace();
-        if words.next() != Some("canvas1") || !header.ends_with('\n') {
+        if words.next() != Some("canvas1") {
             return Err("invalid canvas snapshot".into());
         }
         w.tick = words
@@ -455,6 +498,13 @@
         if !(1..=16).contains(&slots.len()) {
             return Err("invalid fields".into());
         }
+        let mut state=INITIAL;
+        for v in &mut state {
+            let mut bytes=[0;8];
+            input.read_exact(&mut bytes).map_err(|e|e.to_string())?;
+            *v=f64::from_le_bytes(bytes);
+        }
+        w.state=checked_state(&state)?;
         for i in 0..n {
             for slot in &slots {
                 let mut bytes = [0; 8];
@@ -518,9 +568,9 @@
                 w.step()?;
             }
             println!(
-                "{{\"fields\":{:?},\"rows\":{:?}}}",
+                "{{\"fields\":{:?},\"rows\":{:?}{}}}",
                 FIELDS,
-                World::ordered(&w.rows, w.grid.as_ref())
+                World::ordered(&w.rows, w.grid.as_ref()),w.state_json()
             );
             return Ok(());
         }

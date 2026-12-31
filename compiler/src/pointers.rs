@@ -184,6 +184,18 @@ pub(crate) fn lex(text: &str) -> Result<Vec<String>> {
     Ok(tokens)
 }
 
+pub(crate) fn precedence(op: &str) -> Option<u8> {
+    Some(match op {
+        "||" => 1,
+        "&&" => 2,
+        "==" | "!=" => 3,
+        "<" | ">" | "<=" | ">=" => 4,
+        "+" | "-" => 5,
+        "*" | "/" | "%" => 6,
+        _ => return None,
+    })
+}
+
 impl Emitter {
     fn peek(&self) -> &str {
         self.tokens.get(self.pos).map_or("", String::as_str)
@@ -1025,14 +1037,8 @@ impl Emitter {
         let mut ty = self.atom(level == 0)?;
         loop {
             let op = self.peek().to_string();
-            let precedence = match op.as_str() {
-                "||" => 1,
-                "&&" => 2,
-                "==" | "!=" => 3,
-                "<" | ">" | "<=" | ">=" => 4,
-                "+" | "-" => 5,
-                "*" | "/" | "%" => 6,
-                _ => break,
+            let Some(precedence) = precedence(&op) else {
+                break;
             };
             if precedence < level {
                 break;

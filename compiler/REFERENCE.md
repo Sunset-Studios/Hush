@@ -847,3 +847,37 @@ The compiler accepts up to 16 guarded blocks with 16 calls each and up to
 256 operations per event after expanding loops and nested calls. Recursion
 is rejected. A change to this section can reuse the base plan. The lock
 records the event program and the semantic graph tracks `behavior/events`.
+
+### Remember values across commands
+
+Add a `## State` section before `## Behavior` in either app format. Describe
+what needs to survive from one event to the next and give each value a
+starting point. For example, append this to the Meters brief.
+
+```md
+## State
+Keep a counter of taps, starting at zero.
+
+## Behavior
+The command "tap" adds one to the counter.
+When it reaches three, boost the bars and reset the counter to zero.
+```
+
+Build with a model, then try `build/program --state 1 tap tap tap` in the
+project directory. Look for a first bar height of 21 and a counter of zero.
+Use `--state` or `--do` to inspect the values under `state` in the JSON output.
+
+The model can define up to eight named records with eight fields each.
+Fields can hold real numbers, integers from −(2⁵³−1) to 2⁵³−1 or Boolean
+flags (stored as zero or one). A handler can change fields, call other
+handlers that share the same records, and call numeric operations discovered
+from `Foreign.md`. The same expression checker handles canvas formulas,
+conditions and assignments. A handler can also inspect the first and last
+active rows as they were at event entry. Check for a nonempty collection
+before reading either row.
+
+Reset and clear restore the initial values. SQLite saves and live reload
+preserve state when record names, field names, order and types match.
+Native references are rebuilt for each event. In the semantic graph, look
+for `type/AppState`, `type/Record_…` and the `fn/app_…` handlers. Collection
+storage, library lifetimes and drawing still use host services.

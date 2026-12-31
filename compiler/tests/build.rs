@@ -940,3 +940,114 @@ fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
     assert!(compile(None).status.success());
     assert_eq!(state(), 13.);
 }
+
+#[test]
+fn typed_state_survives_nested_calls_and_reload() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let brief = fs::read_to_string("examples/meters/Canvas.md").unwrap();
+    fs::write(
+        root.join("Canvas.md"),
+        format!("{brief}\n## State\nRemember a total, count and flag.\n## Behavior\nBoost after two increments."),
+    )
+    .unwrap();
+    let cache = root.join(".hush");
+    fs::create_dir(&cache).unwrap();
+    let lock = cache.join("hushc.lock");
+    fs::copy("examples/meters/hushc.lock", &lock).unwrap();
+    let compile = |reply: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
+            .arg("build")
+            .arg(root)
+            .arg("--bridge")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(text) = reply {
+            writeln!(
+                cmd.stdin.take().unwrap(),
+                "{}",
+                serde_json::to_string(text).unwrap()
+            )
+            .unwrap();
+        }
+        cmd.wait_with_output().unwrap()
+    };
+    let out = compile(Some(
+        r#"{"records":[
+        {"name":"stats","fields":[{"name":"n","kind":"int","initial":0},{"name":"total","kind":"real","initial":0.5}]},
+        {"name":"mode","fields":[{"name":"ready","kind":"bool","initial":0}]}],
+        "rules":[
+        {"event":"inc","every":1,"when":"1","actions":[{"call":"set.stats.n","value":"stats.n + 1"},{"call":"set.stats.total","value":"stats.total + input"}]},
+        {"event":"start","every":1,"when":"1","actions":[{"call":"@inc","repeat":2,"value":"input + i"},{"call":"set.mode.ready","value":"stats.n >= 2"}]},
+        {"event":"frame","every":1,"when":"mode.ready && stats.total > 5 && first.height == 10 && last.height == 45","actions":[{"call":"boost","value":0},{"call":"set.mode.ready","value":"false"}]},
+        {"event":"wipe","every":1,"when":"1","actions":[{"call":"clear_all","value":0}]}
+    ]}"#,
+    ));
+    assert!(
+        out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let binary = root.join("build/program");
+    let run = |args: &[&str]| {
+        let o = Command::new(&binary).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()
+    };
+    let v = run(&["--state", "2", "start 2"]);
+    assert_eq!(v["rows"][0][0], 22.);
+    assert_eq!(
+        v["state"],
+        serde_json::json!({"stats.n":2.,"stats.total":5.5,"mode.ready":0.})
+    );
+    assert_eq!(
+        run(&["--state", "1", "start 2", "wipe"])["state"]["stats.n"],
+        0.
+    );
+    let session = |bytes: &[u8]| {
+        let mut child = Command::new(&binary)
+            .arg("--session")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let snap = session(b"start\nstart 2\nreload\n");
+    assert!(snap.status.success());
+    let mut data = [b"restore\n".as_slice(), &snap.stdout, b"reload\n"].concat();
+    let out = session(&data);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, snap.stdout);
+    let offset = data[8..].iter().position(|&c| c == b'\n').unwrap() + 9;
+    assert_eq!(&data[offset..offset + 8], &2f64.to_le_bytes());
+    data[offset..offset + 8].copy_from_slice(&0.5f64.to_le_bytes());
+    assert!(!session(&data).status.success());
+    let graph = fs::read_to_string(cache.join("graph.json")).unwrap();
+    for name in [
+        "type/AppState",
+        "type/Record_stats",
+        "fn/dispatch_events",
+        "fn/app_inc",
+    ] {
+        assert!(graph.contains(name));
+    }
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+    for (path, value) in [
+        ("/rules/0/actions/0/value", serde_json::json!("input")),
+        ("/rules/0/actions/0/value", serde_json::json!("other.x")),
+        ("/records/1/fields/0/initial", serde_json::json!(2)),
+        ("/records/1/name", serde_json::json!("stats")),
+    ] {
+        let mut bad = original.clone();
+        *bad["behavior"]["program"].pointer_mut(path).unwrap() = value;
+        fs::write(&lock, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(!compile(None).status.success());
+    }
+}

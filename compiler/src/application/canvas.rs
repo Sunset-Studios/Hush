@@ -103,47 +103,22 @@ impl Kernels {
             ensure!(n.is_finite(), "nonfinite literal");
             return Ok(format!("Op::Literal({n:?})"));
         }
-        let mut terms = vec![];
-        let mut depth = 0usize;
-        let mut tokens = pointers::lex(text)?.into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            match token.as_str() {
-                "(" => depth += 1,
-                ")" => depth = depth.saturating_sub(1),
-                "," if depth == 0 => anyhow::bail!(
-                    "expected one scalar formula per item, got a list: {text}. Use the variable i for the zero-based index"
-                ),
-                _ => (),
-            }
-            if self.imports.contains(&token) && tokens.peek().is_some_and(|t| t == "(") {
-                terms.push(format!("hc_external_{token}"));
-                continue;
-            }
-            let slot = CONTEXT.iter().position(|s| *s == token).or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|s| s == &token)
-                    .map(|n| n + CONTEXT.len())
-            });
-            if let Some(n) = slot {
-                ensure!(!initial || n == 0, "initializers may only read i");
-                terms.push(format!("input[{}]", n + 1));
-            } else if let Ok(n) = token.parse::<f64>() {
-                ensure!(n.is_finite(), "nonfinite literal");
-                terms.push(format!("{n:?}"));
-            } else {
-                ensure!(
-                    matches!(
-                        token.as_str(),
-                        "+" | "-" | "*" | "/" | "(" | ")" | "," | "min" | "max" | "sqrt"
-                    ),
-                    "unknown callback token {token}"
-                );
-                terms.push(token);
-            }
-        }
-        ensure!(!terms.is_empty(), "empty callback");
-        let code = terms.join(" ");
+        use crate::ir::application::{Scalar, expression};
+        let code = expression(text, true, &self.imports, |name| {
+            let slot = CONTEXT
+                .iter()
+                .position(|s| *s == name)
+                .or_else(|| {
+                    self.fields
+                        .iter()
+                        .position(|s| s == name)
+                        .map(|n| n + CONTEXT.len())
+                })
+                .with_context(|| format!("unknown callback operand {name}"))?;
+            ensure!(!initial || slot == 0, "initializers may only read i");
+            Ok(Scalar::input(slot + 1))
+        })?
+        .code;
         Ok(format!("Op::Call({})", self.intern(code)?))
     }
 
@@ -299,9 +274,9 @@ impl Plan {
 
     pub fn runtime(&self) -> Result<String> {
         let (_, data) = self.lower()?;
-        // The typed frontend caps modules at 64 functions, plus the runtime slot.
+        // The typed frontend caps modules at 64 functions, plus the runtime slot, a root and up to eight state records.
         Ok(template(include_str!("canvas.rs.in"))
-            .replace("/* counters */", "65")
+            .replace("/* counters */", "74")
             .replace("/* grid */", include_str!("spatial.rs.in"))
             .replace("/* descriptors */", &data)
             .replace(

@@ -14,6 +14,9 @@ mod application {
         execute(&args, &mut []).map(|v| v.0)
     }
     fn execute(args: &[f64], words: &mut [f64]) -> Result<(f64, usize), String> {
+        execute_with_arena(args, words, &mut [])
+    }
+    fn execute_with_arena(args:&[f64],words:&mut [f64],arena:&mut [i64])->Result<(f64,usize),String>{
         unsafe extern "C" {
             fn hush_run(
                 data: *const i64,
@@ -35,13 +38,13 @@ mod application {
             root: 0,
             base: 0,
         };
-        let null = std::ptr::null_mut();
+        let start = arena.as_mut_ptr();
         let value = check(unsafe {
             hush_run(
                 args.as_ptr().cast(),
                 args.len(),
-                null,
-                null,
+                start,
+                start.wrapping_add(arena.len()),
                 stats.as_mut_ptr(),
                 std::ptr::null(),
                 &mut output,

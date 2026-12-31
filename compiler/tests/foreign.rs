@@ -231,7 +231,7 @@ fn native_record_memory_is_bounded_and_shared_between_ticks() {
     fs::create_dir(&app).unwrap();
     fs::write(
         app.join("Canvas.md"),
-        "Store 4 plus the item index and show the new total.",
+        "Store 4 plus the item index and show the new total.\n## State\nRemember a real result.\n## Behavior\nOn sample read row one into the result.",
     )
     .unwrap();
     fs::write(
@@ -285,6 +285,9 @@ Lifetime: application
                 {"field":"rows.value","expr":"amplify(rows.value + rows.tag)"}
             ],"result":"acc + rows.value"}}),
         json!({"width":64,"height":64,"count":2,"background":"000000","init":{"level":0,"sum":0},"update":{"level":"adjust(i,4+i)","sum":"transform(2)"},"actions":{},"draw":[{"x":"i","y":0,"w":1,"h":"level","color":"ffffff"}]}),
+        json!({"records":[{"name":"memo","fields":[{"name":"result","kind":"real","initial":0}]}],"rules":[
+            {"event":"sample","every":1,"when":"flag(0) == 0","actions":[{"call":"set.memo.result","value":"lookup(1)"}]}
+        ]}),
     ] {
         writeln!(
             child.stdin.as_mut().unwrap(),
@@ -335,6 +338,19 @@ Lifetime: application
         );
     }
     let exe = app.join("build/program");
+    let deps = graph["nodes"]["fn/app_sample"]["dependencies"]
+        .as_array()
+        .unwrap();
+    assert!(deps.contains(&json!("foreign/flag")) && deps.contains(&json!("foreign/lookup")));
+    let sample = Command::new(&exe)
+        .args(["--state", "1", "sample"])
+        .output()
+        .unwrap();
+    assert!(sample.status.success(), "{sample:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sample.stdout).unwrap()["state"]["memo.result"],
+        2.
+    );
     for (ticks, expected) in [
         ("1", json!([[6.0, 16.0], [9.0, 42.0]])),
         ("2", json!([[9.0, 94.0], [9.0, 198.0]])),

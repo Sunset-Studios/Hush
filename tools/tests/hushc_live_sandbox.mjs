@@ -222,3 +222,32 @@ writeFileSync(
   path.join(out, "result.json"),
   JSON.stringify({ model, calls, stats, falling, grounded, pair, saved }, null, 2)
 );
+
+// Ask for a second application policy entirely in English. Keep the same
+// discovered library and base canvas, with no supplied record or event IR.
+const base = readFileSync(file("Canvas.md"), "utf8").split("\n## Behavior")[0];
+writeFileSync(file("Canvas.md"), base + `
+## State
+Remember a launcher with a real horizontal coordinate x starting at 120.
+
+## Behavior
+The command "launch" drops one disk at the launcher's current x,
+then increases the launcher's x by 80 for the next launch.
+`);
+await command("/hushc build");
+assert.ok(turns.length > calls);
+const revisedCalls = turns.length;
+await command("/hushc verify");
+assert.equal(turns.length, revisedCalls);
+const revised = JSON.parse(readFileSync(file(".hush/graph.json")));
+assert.ok(revised.nodes["type/AppState"] && revised.nodes["fn/app_launch"]);
+const one = scene("launch", "save launch.sqlite");
+const two = scene("load launch.sqlite", "launch");
+assert.deepEqual(active(one).map((r) => r.position_x), [120]);
+assert.deepEqual(active(two).map((r) => r.position_x), [120, 200]);
+assert.deepEqual(scene("launch", "launch"), two);
+assert.deepEqual(scene("launch", "reset", "launch"), one);
+for (const name of ["Canvas.md", ".hush/hushc.lock", ".hush/graph.json", ".hush/run.ir", ".hush/run.s", "build/program"]) {
+  copyFileSync(file(name), path.join(out, "state-" + path.basename(name)));
+}
+console.log("PASS typed application", model, revisedCalls - calls, one.state, two.state);
