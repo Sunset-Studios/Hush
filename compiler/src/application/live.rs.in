@@ -1,0 +1,101 @@
+// A worker owns its world until its replacement acknowledges activation.
+// The same process that validates the checkpoint becomes the next worker.
+mod live {
+    use super::*;
+    use std::io::Read;
+    mod supervisor {
+        /* shared supervisor */
+    }
+    use supervisor::{MAX_BYTES, Worker};
+
+    pub(super) fn supervise() -> io::Result<()> {
+        let path = std::env::current_exe()?;
+        let mut worker = Worker::start(&path)?;
+        let rx = commands();
+        loop {
+            if !worker.running()? {
+                return Err(io::Error::other("live application stopped"));
+            }
+            if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
+                match line.trim() {
+                    "reload" => {
+                        worker.reload(&path, || Ok(()))?;
+                    }
+                    "quit" => {
+                        worker.stop();
+                        return Ok(());
+                    }
+                    _ => worker.send(&line)?,
+                }
+            }
+        }
+    }
+
+    /// Run the first transition on scratch state. The real world starts at
+    /// the exact checkpoint tick, even if the simulation was paused.
+    pub(super) fn prepare(w: &mut World, mode: &str) -> Result<bool, String> {
+        if mode == "start" {
+            return Ok(false);
+        }
+        let words = mode.split_whitespace().collect::<Vec<_>>();
+        let ["prepare", paused, size] = words.as_slice() else {
+            return Err("invalid live session".into());
+        };
+        let paused = paused.parse::<bool>().map_err(|e| e.to_string())?;
+        let size = size
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=MAX_BYTES).contains(n))
+            .ok_or("invalid checkpoint length")?;
+        let mut input = io::stdin().lock().take(size as u64);
+        if let Err(error) = restore_from(w, &mut input) {
+            io::copy(&mut input, &mut io::sink()).map_err(|e| e.to_string())?;
+            return Err(error);
+        }
+        if input.limit() != 0 {
+            return Err("trailing checkpoint data".into());
+        }
+        drop(input);
+        w.draw()?;
+        {
+            let mut probe = World::create()?;
+            probe.tick = w.tick;
+            probe.state = w.state;
+            probe.rows.clone_from(&w.rows);
+            probe.step()?;
+            probe.draw()?;
+        }
+        println!("ready {}", w.tick);
+        let mut decision = String::new();
+        io::stdin()
+            .read_line(&mut decision)
+            .map_err(|e| e.to_string())?;
+        if decision.trim() != "commit" {
+            return Err("reload cancelled".into());
+        }
+        Ok(paused)
+    }
+
+    pub(super) fn freeze(
+        w: &World,
+        paused: bool,
+        rx: &std::sync::mpsc::Receiver<String>,
+    ) -> Result<bool, String> {
+        let mut bytes = Vec::new();
+        if checkpoint(w, &mut bytes).is_err() || bytes.len() > MAX_BYTES {
+            bytes.clear();
+        }
+        {
+            let mut out = io::stdout().lock();
+            writeln!(out, "checkpoint {} {paused} {}", w.tick, bytes.len())
+                .and_then(|_| out.write_all(&bytes))
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())?;
+        }
+        if !matches!(rx.recv(), Ok(line) if line == "resume") {
+            return Ok(false);
+        }
+        println!("active {}", w.tick);
+        Ok(true)
+    }
+}

@@ -1,6 +1,6 @@
 /target/
-examples/*/.hush/
-examples/*/build/
+examples/**/.hush/
+examples/**/build/
 briefs/*/.hush/
 briefs/*/build/
 tests/fixtures/**/.hush/

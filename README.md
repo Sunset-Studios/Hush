@@ -16,6 +16,21 @@ Write a short paragraph in `Project.md` describing the inputs, the rule and
 examples in plain English. A model
 proposes the implementation. hushc generates native code and checks it against
 your examples and saved requirements on every build.
+You can also describe [interactive 2D apps](compiler/REFERENCE.md#build-a-canvas-app)
+in `Canvas.md` or `Application.md`, query nearby records and run the result
+in a terminal or SDL2 window. A canvas can [read objects by index across named collections](compiler/REFERENCE.md#read-objects-across-collections).
+Describe [saving, loading and PNG export](compiler/REFERENCE.md#native-libraries-and-dependencies)
+in `Features.md`. Use [Foreign.md](compiler/REFERENCE.md#discover-c-library-operations)
+to add commands or call numeric operations from trusted C libraries in canvas expressions.
+hushc can read and update [native records and buffers](compiler/REFERENCE.md#native-records-and-buffers)
+in native loops and manage their owners for a single call or the life of the app.
+hushc packages the selected libraries in the executable.
+[Stable row IDs](compiler/REFERENCE.md#keep-object-identities-across-builds) keep state and references attached to the right objects when collections or native session slots move. A [migration section](compiler/REFERENCE.md#evolve-a-schema) can rename and convert fields, handle deleted objects and keep a native session open across ticks.
+A [transactional terminal reload](compiler/REFERENCE.md#reload-a-running-application) keeps the original process available if a new build cannot restore and advance the current state.
+In Hush agent chat, use `/hushc history` to [restore a verified build](compiler/REFERENCE.md#manage-builds-from-hush) by ID. Start a managed application with `/hushc live` and apply a rebuild with `/hushc reload`.
+Run the [pendulum playground](compiler/REFERENCE.md#build-a-pendulum-playground) to see moving bodies, fixed obstacles and named constraints survive a live rebuild.
+Describe [shared application state](compiler/REFERENCE.md#remember-values-across-commands) in English to keep counters, settings and flags across commands, frames and reloads.
+Try the [rigid-body sandbox brief](compiler/examples/sandbox/Canvas.md) to explore persistent native objects and English event handlers compiled to native loops, branches and calls.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
 and a native C toolchain on macOS or Linux.
@@ -26,7 +41,7 @@ hushc init scores
 hushc run scores '[8,5,2]'  # [15]
 ```
 
-[Write your first program](compiler/README.md) · [Protect behavior across edits](compiler/REFERENCE.md#protect-behavior-across-edits) · [Render the Tidepool path tracer](compiler/REFERENCE.md#render-tidepool)
+[Write your first program](compiler/README.md) · [Run a 2D simulation](compiler/REFERENCE.md#run-a-2d-simulation) · [Protect behavior across edits](compiler/REFERENCE.md#protect-behavior-across-edits) · [Render the Tidepool path tracer](compiler/REFERENCE.md#render-tidepool)
 
 ## Run Hush
 

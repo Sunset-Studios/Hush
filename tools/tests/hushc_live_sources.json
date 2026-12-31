@@ -1,0 +1,25 @@
+{
+  "tinyexpr": {
+    "base": "https://raw.githubusercontent.com/codeplea/tinyexpr/ba2e32bbcc2d1e644a7e132d24c2f542821cabe0/",
+    "files": {
+      "tinyexpr.h": "6644032507c078167a7ec6e134b6f5bd2147f4d96d955923285dac8c6feb16d8",
+      "tinyexpr.c": "d98452135db9fbd7c233b23e66103450d785df5251067799ddf3cc6bbd96611a",
+      "LICENSE": "aceec33bbb71b99e691681f24fb92f61de7ac6240ca81075863c58ad76d882c9"
+    }
+  },
+  "inih": {
+    "base": "https://raw.githubusercontent.com/benhoyt/inih/523093ea012a3591550a676f9d811557a1243ee0/",
+    "files": {
+      "ini.h": "db3995229183d50d42cb675bf048f04525aed857fe3e4e39a54a1d7dd2f0f2e9",
+      "ini.c": "817eb7cc6c7854dc0e619c6a9c79ec27e46256aeeba1e279f0b7f647d8ca9aba",
+      "LICENSE.txt": "9ae3b39e83e9158e44b67733baa3bb2d84e80efdcfb14a5820210a42c7abdf7f"
+    }
+  },
+  "aheasing": {
+    "base": "https://raw.githubusercontent.com/warrenm/AHEasing/82d85f7183e207bf4405d427a723a8a85406ddf4/AHEasing/",
+    "files": {
+      "easing.h": "c083345282fe824ac674fc5f0513c55991c7c4e1b62660d301b08386547b83a9",
+      "easing.c": "a00c1bcf052f8e22c9b07b7077ebcc6fb2ecad277768e47d58fb78466496cae5"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+
+For multiple collections or references between objects use width, height, background and "collections" INSTEAD of top-level count, init, update, actions and draw. Map each collection name to its own count, init, update, actions and draw. Index i starts at zero in each collection. No space queries in this form. Use at most 16 distinct field names overall.
+Only in named collections, update, actions and draw can read another item as targets[targetId].x. Replace targets with a collection name, targetId with a local field, i or a zero-based integer, and x with a field of that collection. All reads see the state before the command or tick.
+Always initialize using a scalar formula with i. To start at A and increase by B between items use "A+B*i" with numbers substituted. Never list the initial values. Do not add limits unless requested.

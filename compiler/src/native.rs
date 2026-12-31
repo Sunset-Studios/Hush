@@ -72,6 +72,13 @@ pub fn runtime(
         "const REAL_INPUT: bool = false;\nconst REAL_OUTPUT: bool = false;\nfn export(_: &[i64],_:&str)->Result<(),String>{Err(\"this project does not emit bytes\".into())}\n"
     };
     include_str!("runtime.rs.in")
+        .replace("/* application commands */", if records.contains("mod application {") {
+            r#"if args.first().is_some_and(|a| a == "--hush-check") {
+                application::verify()?;
+            } else if args.is_empty() || args[0].starts_with("--") {
+                return application::start(&args);
+            }"#
+        } else {""})
         .replace("/* numeric defaults */", defaults)
         .replace(
             "/* record store */",
@@ -112,7 +119,15 @@ pub fn link_program(
     } else {
         vec![]
     };
-    link_units(dir, names, arrays, records, &units, &Default::default())
+    link_units(
+        dir,
+        names,
+        arrays,
+        records,
+        &units,
+        &Default::default(),
+        &[],
+    )
 }
 
 pub fn link_units(
@@ -122,6 +137,7 @@ pub fn link_units(
     records: &str,
     units: &[String],
     aliases: &std::collections::BTreeMap<String, String>,
+    libraries: &[String],
 ) -> Result<()> {
     fs::write(
         dir.join("main.rs"),
@@ -132,6 +148,12 @@ pub fn link_units(
         .args(["main.rs", "--edition=2024", "-o", "candidate"]);
     for unit in units {
         cmd.arg(format!("-Clink-arg={unit}.o"));
+    }
+    if records.contains("mod application {") {
+        cmd.arg("-Copt-level=3");
+        for arg in libraries {
+            cmd.arg(format!("-Clink-arg={arg}"));
+        }
     }
     for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));
@@ -182,7 +204,7 @@ pub fn output_digest(dir: &Path, args: &str) -> Result<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
+pub(crate) fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
     if child.wait_timeout(Duration::from_secs(timeout))?.is_none() {
         child.kill()?;
         child.wait()?;

@@ -1,0 +1,1 @@
+Fill in the named numeric parameters of ONE public constructor. Return a flat JSON object with exactly the requested argument names. Match the dimensions of the requested item in canvas pixels. Use 1 for an unspecified positive scale or material parameter. No code.

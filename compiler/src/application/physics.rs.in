@@ -1,0 +1,167 @@
+struct Disk {
+    id: &'static str,
+    row: usize,
+    fixed: bool,
+    initial: [f64; 4],
+}
+
+struct Rod {
+    id: &'static str,
+    row: usize,
+    a: usize,
+    b: usize,
+    length: f64,
+}
+
+fn initialize_physics(rows: &mut [Row]) {
+    for disk in DISKS {
+        for (slot, value) in [X, Y, VX, VY].into_iter().zip(disk.initial) {
+            rows[disk.row][slot] = value;
+        }
+    }
+    for rod in RODS {
+        rows[rod.row][LENGTH_SLOT] = rod.length;
+    }
+}
+
+/// Equal masses use a symmetric impulse. Fixed endpoints have zero inverse mass.
+fn project(rows: &mut [Row], a: usize, b: usize, length: f64, contact: bool) {
+    let dx = rows[b][X] - rows[a][X];
+    let dy = rows[b][Y] - rows[a][Y];
+    let square = dx * dx + dy * dy;
+    if contact && square > length * length {
+        return;
+    }
+    let distance = square.sqrt();
+    let (nx, ny) = if distance > 1e-10 {
+        (dx / distance, dy / distance)
+    } else {
+        (1., 0.)
+    };
+    let wa = (BODY_START..BODY_START + MOVING).contains(&a) as u8 as f64;
+    let wb = (BODY_START..BODY_START + MOVING).contains(&b) as u8 as f64;
+    let shift = (distance - length) / (wa + wb);
+    let speed = (rows[b][VX] - rows[a][VX]) * nx + (rows[b][VY] - rows[a][VY]) * ny;
+    let impulse = if contact { 1.8 * speed.min(0.) } else { speed } / (wa + wb);
+    for (j, weight) in [(a, wa), (b, -wb)] {
+        rows[j][X] += weight * shift * nx;
+        rows[j][Y] += weight * shift * ny;
+        rows[j][VX] += weight * impulse * nx;
+        rows[j][VY] += weight * impulse * ny;
+    }
+}
+
+fn solve(rows: &mut [Row]) -> Result<(), String> {
+    for _ in 0..12 {
+        for (i, a) in DISKS[..MOVING].iter().enumerate() {
+            for b in &DISKS[i + 1..] {
+                project(rows, a.row, b.row, 2. * RADIUS, true);
+            }
+            let row = &mut rows[a.row];
+            for (axis, velocity, size) in [(X, VX, SIZE.0), (Y, VY, SIZE.1)] {
+                let hi = size as f64 - RADIUS;
+                if (row[axis] <= RADIUS && row[velocity] < 0.)
+                    || (row[axis] >= hi && row[velocity] > 0.)
+                {
+                    row[velocity] *= -0.8;
+                }
+                row[axis] = row[axis].clamp(RADIUS, hi);
+            }
+        }
+        for rod in RODS {
+            project(rows, rod.a, rod.b, rows[rod.row][LENGTH_SLOT], false);
+        }
+    }
+    for d in DISKS {
+        let row = &rows[d.row];
+        if !row.iter().all(|v| v.is_finite()) || row[X].abs() > 8192. || row[Y].abs() > 8192. {
+            return Err(format!("unstable disk {}", d.id));
+        }
+    }
+    Ok(())
+}
+
+fn draw_rods(rows: &[Row], pixels: &mut [u8]) {
+    for rod in RODS {
+        let (a, b) = (&rows[rod.a], &rows[rod.b]);
+        let (dx, dy) = (b[X] - a[X], b[Y] - a[Y]);
+        let steps = dx.abs().max(dy.abs()).ceil().max(1.) as usize;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let x = (a[X] + t * dx).round() as i32;
+            let y = (a[Y] + t * dy).round() as i32;
+            for (px, py) in [(x, y), (x + 1, y), (x, y + 1)] {
+                if (px as usize) < SIZE.0 && (py as usize) < SIZE.1 {
+                    let offset = 3 * (py as usize * SIZE.0 + px as usize);
+                    pixels[offset..offset + 3].copy_from_slice(&[202, 219, 238]);
+                }
+            }
+        }
+    }
+}
+
+fn physics_restore(
+    w: &mut World,
+    header: Vec<String>,
+    input: &mut impl BufRead,
+) -> Result<(), String> {
+    if header.len() != 3 || header[0] != "physics1" {
+        return Err("expected physics snapshot".into());
+    }
+    let tick = header[1]
+        .parse::<u64>()
+        .ok()
+        .filter(|t| *t <= i64::MAX as u64)
+        .ok_or("invalid tick")?;
+    let count = header[2]
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=128).contains(n))
+        .ok_or("invalid body count")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut resumed = 0;
+    for _ in 0..count {
+        let values = record(input)?;
+        if values.len() != 5 || !seen.insert(values[0].clone()) {
+            return Err("invalid or duplicate body".into());
+        }
+        let disk = DISKS[..MOVING].iter().find(|d| d.id == values[0]);
+        for (slot, s) in [X, Y, VX, VY].into_iter().zip(&values[1..]) {
+            let v = s
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && v.abs() <= 1e8)
+                .ok_or("invalid body state")?;
+            if let Some(d) = disk {
+                w.rows[d.row][slot] = v;
+            }
+        }
+        resumed += usize::from(disk.is_some());
+    }
+    w.tick = tick;
+    eprintln!("Resumed {resumed} bodies by name at tick {tick}");
+    Ok(())
+}
+
+fn physics_state(w: &World) {
+    let mut ids = [""; N];
+    for d in DISKS {
+        ids[d.row] = d.id;
+    }
+    for r in RODS {
+        ids[r.row] = r.id;
+    }
+    let links = RODS
+        .iter()
+        .map(|r| [r.id, ids[r.a], ids[r.b]])
+        .collect::<Vec<_>>();
+    let fixed = DISKS
+        .iter()
+        .filter(|d| d.fixed)
+        .map(|d| d.id)
+        .collect::<Vec<_>>();
+    println!(
+        "{{\"tick\":{},\"fields\":{:?},\"ids\":{:?},\"fixed\":{:?},\"links\":{:?},\"rows\":{:?}}}",
+        w.tick, FIELDS, ids, fixed, links, w.rows
+    );
+}

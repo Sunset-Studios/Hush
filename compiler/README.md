@@ -20,12 +20,63 @@ hushc supports integer and floating-point math, arrays, records, pointers,
 recursion, parallel workers and binary file output. [Tidepool](REFERENCE.md#render-tidepool)
 uses these features to trace rays through a 3D scene and save the rendered image.
 
+For an interactive app, describe what changes each tick, what to draw and
+which commands to accept in [Canvas.md](examples/meters/Canvas.md).
+Use [State and Behavior](REFERENCE.md#remember-values-across-commands) to share
+values between commands and frame updates.
+[Try Meters](REFERENCE.md#build-a-canvas-app) without a model using `hushc run compiler/examples/meters`.
+
+For a spatial simulation, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
+Its [Application.md](examples/fireflies/Application.md) describes a 2D particle
+simulation in plain English. You can edit the rules, rebuild and reload the
+new executable while keeping the particles in motion. Both apps use the
+same [collection operations and spatial queries](REFERENCE.md#how-collections-run).
+Fireflies also asks for a window, saved simulations and PNG screenshots in
+[Features.md](examples/fireflies/Features.md). The model selects
+[native bindings](REFERENCE.md#native-libraries-and-dependencies)
+for SDL2, SQLite and libpng. hushc downloads and builds the selected
+libraries once, then links them into the executable. You can copy the program
+to another compatible machine without installing those libraries.
+
+To [try binding discovery](REFERENCE.md#discover-an-image-codec), add
+`Library.md` to an app and ask for lossless QOI snapshots. The model reads
+the library header and documentation. hushc tests its proposed calls before
+including them in the app.
+
+For other [C library operations](REFERENCE.md#discover-c-library-operations),
+add `Foreign.md` with a command description and examples. hushc can chain
+calls, release owned handles and collect rows from synchronous callbacks.
+[Resource lifetimes](REFERENCE.md#foreign-values-and-resource-lifetimes) default
+to one call. An operation can reuse a native handle across frames and
+[read or update fields in its buffers](REFERENCE.md#native-records-and-buffers).
+It can also [combine fields and reduce an entire buffer](REFERENCE.md#compute-across-native-buffers) in one native loop.
+hushc measures the layout from the C header and checks indexes at runtime.
+In `Canvas.md`, you can also [use a discovered function](REFERENCE.md#use-a-function-in-a-canvas)
+in an expression like `16 * curve(progress)`. Run `hushc verify my-app curve`
+to recheck its examples independently.
+
+Give each item a stable name to [keep state across collection changes](REFERENCE.md#keep-object-identities-across-builds).
+The saved Lamps example reorders both collections and adds a new row while the original dots keep following the same lamps. The [next revision](examples/migration/evolved/Canvas.md) shows how to [convert a field and redirect a reference](REFERENCE.md#evolve-a-schema) when a lamp disappears.
+
+For a [pendulum playground](REFERENCE.md#build-a-pendulum-playground), name disks and rigid rods in [Physics.md](examples/pendulum/Physics.md). Live reload keeps moving disks by name when their order changes.
+
+Try the [sandbox brief](examples/sandbox/Canvas.md) to [discover a native library](REFERENCE.md#discover-a-native-session-for-a-collection) and keep objects alive across frames. In the optional [Behavior section](REFERENCE.md#describe-event-handlers), describe conditions, loops and commands in English. Try `row` in the window to create four objects at computed positions.
+
 ## How changes work
 
 hushc tracks dependencies between functions and remembers verified examples
 and [properties](REFERENCE.md#protect-behavior-across-edits). When you edit
 the Markdown, it reuses unchanged compiled functions and reruns the checks.
 If a change breaks a saved requirement, the last verified executable stays in place.
+For a running terminal app, [reload](REFERENCE.md#reload-a-running-application)
+also tests the new executable against the live checkpoint. A rejected migration
+returns control to the original process at the same tick.
+
+In Hush agent chat, use `/hushc history` and `/hushc rollback ID` to
+[recover an archived build](REFERENCE.md#manage-builds-from-hush) after a
+restart. Use `/hushc live` to start a managed session, `/hushc reload` to try
+a new build, and `/hushc stop` to end it. A rejected managed reload also
+restores the previous build on disk.
 
 ## Tutorial — Build a scoreboard
 

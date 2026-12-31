@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod archive;
 mod evolution;
 mod properties;
 pub use evolution::Evolution;
@@ -31,6 +32,14 @@ struct Node {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Graph {
     #[serde(default)]
+    foreign: BTreeMap<String, Vec<crate::application::ForeignExample>>,
+    #[serde(default)]
+    pub scopes: BTreeMap<String, crate::ir::foreign::Scope>,
+    #[serde(default)]
+    pub declarations: BTreeMap<String, crate::ir::Prototype>,
+    #[serde(default)]
+    imports: BTreeMap<String, crate::ir::Foreign>,
+    #[serde(default)]
     properties: properties::Properties,
     #[serde(default)]
     outputs: BTreeMap<String, String>,
@@ -49,6 +58,8 @@ pub struct Graph {
     artifacts: BTreeMap<String, String>,
     #[serde(default)]
     pub units: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bundle: BTreeMap<String, String>,
     binary: Option<String>,
     suite: String,
 }
@@ -227,6 +238,13 @@ impl Graph {
                 if ids.contains(&ty) && (body || function) {
                     deps.push(ty);
                 }
+                if body
+                    && tokens.get(i + 1).is_some_and(|s| s == "(")
+                    && let Some(name) = t.strip_prefix("hc_external_")
+                    && self.imports.contains_key(name)
+                {
+                    deps.push(format!("foreign/{name}"));
+                }
                 let call = format!("fn/{t}");
                 if body && tokens.get(i + 1).is_some_and(|s| s == "(") && ids.contains(&call) {
                     deps.push(call);
@@ -250,6 +268,12 @@ impl Graph {
             self.nodes.get_mut(&id).unwrap().shape = shape;
         }
         let mut deps = vec!["fn/run".into()];
+        deps.extend(
+            self.nodes
+                .iter()
+                .filter(|(_, n)| matches!(n.kind.as_str(), "batch" | "behavior" | "migration"))
+                .map(|(id, _)| id.clone()),
+        );
         if let Some(shared) = &source.shared {
             deps.push(format!("fn/{shared}"));
         }
@@ -311,6 +335,155 @@ impl Graph {
             }
         }
         if let Some(source) = &p.pointer {
+            if let Some(app) = &c.application {
+                if let Some(rules) = &app.evolution {
+                    let mut deps = app
+                        .identities()
+                        .keys()
+                        .map(|name| format!("collection/{name}"))
+                        .collect::<Vec<_>>();
+                    deps.extend(app.batch.iter().map(|b| format!("batch/{}", b.package)));
+                    g.insert(
+                        "migration",
+                        "migration",
+                        if app.physics().is_some() {
+                            "Physics.md"
+                        } else {
+                            "Canvas.md"
+                        },
+                        rules,
+                        deps,
+                    )?;
+                }
+                for (name, ids) in app.identities() {
+                    let group = format!("collection/{name}");
+                    let dependencies = app
+                        .batch
+                        .iter()
+                        .map(|batch| format!("batch/{}", batch.package))
+                        .collect();
+                    g.insert(&group, "collection", "Canvas.md", &ids, dependencies)?;
+                    for id in &ids {
+                        g.insert(
+                            &format!("member/{name}/{id}"),
+                            "member",
+                            "Canvas.md",
+                            id,
+                            vec![group.clone()],
+                        )?;
+                    }
+                }
+                if let Some(scene) = app.physics() {
+                    for body in &scene.bodies {
+                        g.insert(
+                            &format!("object/{}", body.id),
+                            "body",
+                            "Physics.md",
+                            body,
+                            vec![],
+                        )?;
+                    }
+                    for disk in &scene.obstacles {
+                        g.insert(
+                            &format!("object/{}", disk.id),
+                            "obstacle",
+                            "Physics.md",
+                            disk,
+                            vec![],
+                        )?;
+                    }
+                    for rod in &scene.constraints {
+                        g.insert(
+                            &format!("constraint/{}", rod.id),
+                            "constraint",
+                            "Physics.md",
+                            rod,
+                            vec![format!("object/{}", rod.a), format!("object/{}", rod.b)],
+                        )?;
+                    }
+                }
+                if let Some(b) = &app.batch {
+                    let package = format!("package/{}", b.package);
+                    g.insert(&package, "package", "Canvas.md", &b.pin, vec![])?;
+                    let mut deps = vec![];
+                    for (symbol, prototype) in &b.declarations {
+                        let id = format!("extern/{}/{symbol}", b.package);
+                        g.insert(&id, "extern", "Canvas.md", prototype, vec![package.clone()])?;
+                        g.declarations.insert(id.clone(), prototype.clone());
+                        deps.push(id);
+                    }
+                    g.insert(
+                        &format!("batch/{}", b.package),
+                        "batch",
+                        "Canvas.md",
+                        b,
+                        deps,
+                    )?;
+                }
+                if let Some(flow) = &app.behavior {
+                    let deps = app
+                        .batch
+                        .iter()
+                        .map(|b| format!("batch/{}", b.package))
+                        .collect();
+                    g.insert("behavior/events", "behavior", "Behavior", flow, deps)?;
+                }
+                for f in app.foreign_nodes() {
+                    let package = format!("package/{}", f.package);
+                    if !g.nodes.contains_key(&package) {
+                        g.insert(&package, "package", "Foreign.md", f.pin, vec![])?;
+                    }
+                    let mut deps = vec![];
+                    for (symbol, prototype) in f.declarations {
+                        let id = format!("extern/{}/{symbol}", f.package);
+                        if !g.nodes.contains_key(&id) {
+                            g.insert(
+                                &id,
+                                "extern",
+                                "Foreign.md",
+                                prototype,
+                                vec![package.clone()],
+                            )?;
+                            g.declarations.insert(id.clone(), prototype.clone());
+                        }
+                        deps.push(id);
+                    }
+                    for l in f
+                        .scope
+                        .memory
+                        .iter()
+                        .map(|m| &m.layout)
+                        .chain(f.scope.kernel.iter().flat_map(|k| k.fields.values()))
+                    {
+                        let id = format!(
+                            "layout/{}/{}/{}{}",
+                            f.package,
+                            l.record,
+                            l.field,
+                            l.member
+                                .as_ref()
+                                .map(|s| format!(".{s}"))
+                                .unwrap_or_default()
+                        );
+                        if !g.nodes.contains_key(&id) {
+                            g.insert(&id, "layout", "Foreign.md", l, vec![package.clone()])?;
+                        }
+                        deps.push(id);
+                    }
+                    g.insert(
+                        &format!("foreign/{}", f.name),
+                        "foreign",
+                        "Foreign.md",
+                        (f.definition, f.import, f.scope),
+                        deps,
+                    )?;
+                    g.scopes.insert(f.name.into(), f.scope.clone());
+                    if let Some(import) = f.import {
+                        g.imports.insert(f.name.into(), import.clone());
+                    }
+                    g.merge_foreign(f.name, f.examples)?;
+                }
+            }
             g.typed(source)?;
 
             for (input, out) in &source.tests {
@@ -338,7 +511,30 @@ impl Graph {
                     "removed verified invariant: {rule}"
                 );
             }
+            for (id, node) in &g.nodes {
+                if let Some(previous) = old.nodes.get(id) {
+                    if node.kind == "constraint" {
+                        ensure!(
+                            node.dependencies == previous.dependencies,
+                            "changed endpoints of {id}. Give a replacement constraint a new name"
+                        );
+                    }
+                    if id.starts_with("object/") {
+                        ensure!(
+                            node.kind == previous.kind,
+                            "changed mobility of {id}. Give a replacement disk a new name"
+                        );
+                    }
+                }
+            }
             g.reconcile(&old, &c.evolution)?;
+            for (name, cases) in old.foreign {
+                ensure!(
+                    g.foreign.contains_key(&name),
+                    "removed verified foreign operation {name}"
+                );
+                g.merge_foreign(&name, &cases)?;
+            }
             g.outputs = old.outputs;
             g.carry_properties(old.properties)?;
             for (key, out) in old.tasks {
@@ -402,6 +598,39 @@ impl Graph {
         Ok((g, extra))
     }
 
+    fn merge_foreign(
+        &mut self,
+        name: &str,
+        cases: &[crate::application::ForeignExample],
+    ) -> Result<()> {
+        let suite = self.foreign.entry(name.into()).or_default();
+        for case in cases {
+            if let Some(prev) = suite.iter().find(|e| e.args == case.args) {
+                ensure!(
+                    prev.expected == case.expected,
+                    "conflicting example for foreign/{name}"
+                );
+            } else {
+                suite.push(case.clone());
+            }
+        }
+        Ok(())
+    }
+    pub fn check_foreign(&self, dir: &Path, filter: Option<&String>) -> Result<usize> {
+        let mut count = 0;
+        for (name, cases) in &self.foreign {
+            if filter.is_some_and(|id| id != name && id != &format!("foreign/{name}")) {
+                continue;
+            }
+            for case in cases {
+                case.run(dir, name, true)
+                    .with_context(|| format!("linked command {name} failed"))?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     fn rows(&mut self, rows: &str) -> Result<()> {
         for row in rows.lines() {
             let (key, out) = row.rsplit_once(' ').context("missing expected result")?;
@@ -435,6 +664,9 @@ impl Graph {
         let asm = fs::read_to_string(dir.join(format!("{id}.s")))?;
         let ir = fs::read(dir.join(format!("{id}.ir")))?;
         self.artifacts.insert(id.into(), artifact(&asm, &ir));
+        self.bundle
+            .insert(format!("{id}.s"), digest(asm.as_bytes()));
+        self.bundle.insert(format!("{id}.ir"), digest(&ir));
         Ok(())
     }
 
@@ -456,7 +688,13 @@ impl Graph {
         Ok(())
     }
 
-    pub fn publish(mut self, c: &Compiler, dir: &Path, path: &Path) -> Result<()> {
+    pub fn publish(
+        mut self,
+        c: &Compiler,
+        dir: &Path,
+        path: &Path,
+        cached_plan: bool,
+    ) -> Result<()> {
         if !c.native {
             return save(
                 &c.cache.join("preview.json"),
@@ -469,7 +707,7 @@ impl Graph {
         self.suite = digest(&cases);
         let history = directory(&c.cache.join("history"))?;
         save(&history.join(format!("{}.cases", self.suite)), &cases)?;
-        let bytes = serde_json::to_vec_pretty(&self)?;
+        let bytes = archive::retain(c, &mut self, &candidate, cached_plan)?;
         save(
             &history.join(format!("{}.graph.json", digest(&bytes))),
             &bytes,
@@ -497,7 +735,7 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
         receipt(&bytes)?.is_file(),
         "unrecognized snapshot, rebuild locally"
     );
-    let mut g: Graph = serde_json::from_slice(&bytes)?;
+    let g: Graph = serde_json::from_slice(&bytes)?;
     ensure!(spec::identifier(&g.name), "invalid binary name");
     let binary = root.join("build").join(&g.name);
     let executable = fs::read(&binary)?;
@@ -510,6 +748,16 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
         digest(suite.as_bytes()) == g.suite,
         "verified suite changed"
     );
+    let stage = tempfile::tempdir_in(root.join("build"))?;
+    let candidate = stage.path().join("candidate");
+    fs::write(&candidate, executable)?;
+    fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
+    let count = check_saved(g, stage.path(), &suite, filter)?;
+    println!("Verified {count} cases");
+    Ok(())
+}
+
+fn check_saved(mut g: Graph, dir: &Path, suite: &str, filter: Option<&String>) -> Result<usize> {
     let mut cases = String::new();
     for line in suite.lines() {
         let op = line.split_whitespace().next().context("invalid case")?;
@@ -518,17 +766,15 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
             cases.push('\n');
         }
     }
-    ensure!(!cases.is_empty(), "no matching verification tasks");
-    let stage = tempfile::tempdir_in(root.join("build"))?;
-    let candidate = stage.path().join("candidate");
-    fs::write(&candidate, executable)?;
-    fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
-    native::check(stage.path(), &cases)?;
-    let mut count = cases.lines().count();
+
+    if !cases.is_empty() {
+        native::check(dir, &cases)?;
+    }
+    let mut count = cases.lines().count() + g.check_foreign(dir, filter)?;
+    ensure!(count > 0, "no matching verification tasks");
     if filter.is_none_or(|id| g.resolve(id) == "run") {
-        g.check_outputs(stage.path(), false)?;
+        g.check_outputs(dir, false)?;
         count += g.outputs.len();
     }
-    println!("Verified {count} cases");
-    Ok(())
+    Ok(count)
 }

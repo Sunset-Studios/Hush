@@ -1,0 +1,9 @@
+{
+  "physac": {
+    "base": "https://raw.githubusercontent.com/raysan5/physac/4a8e17f263fb8e1150b3fbafc96f880c7d7a4833/src/",
+    "files": {
+      "physac.h": "583b4dde9cde9c38fea8fcc595e89cae231cb7463786cbe706502429f89fc39e"
+    },
+    "defines": ["PHYSAC_IMPLEMENTATION", "PHYSAC_AVOID_TIMMING_SYSTEM"]
+  }
+}

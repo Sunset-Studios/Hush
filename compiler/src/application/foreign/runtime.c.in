@@ -1,0 +1,45 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <float.h>
+#include <limits.h>
+#include <errno.h>
+
+// Callback arguments may be borrowed only for the duration of the call.
+// Buffer complete rows so a failed operation never publishes partial results.
+typedef struct { size_t used; int failed; char text[65536]; } Events;
+static void append(Events *e, const char *s) {
+    size_t n = strlen(s);
+    if (n >= sizeof e->text - e->used) { e->failed = 1; return; }
+    memcpy(e->text + e->used, s, n + 1);
+    e->used += n;
+}
+static void quote(Events *e, const char *s) {
+    if (!s) { append(e,"null"); return; }
+    append(e,"\"");
+    while (*s && !e->failed) {
+        unsigned char c = *s++;
+        char part[8] = {0};
+        if (c < 32) snprintf(part,sizeof part,"\\u%04x",(unsigned)c);
+        else {
+            int escape = c == '"' || c == '\\';
+            if (escape) part[0] = '\\';
+            part[escape] = c;
+        }
+        append(e,part);
+    }
+    append(e,"\"");
+}
+static void numeric(Events *e, double value) {
+    if (!isfinite(value)) { e->failed = 1; return; }
+    char part[48];
+    snprintf(part,sizeof part,"%.17g",value);
+    append(e,part);
+}
+static int read_number(const char *input, double *value) {
+    char *end;
+    errno = 0;
+    *value = strtod(input,&end);
+    return !errno && end != input && !*end && isfinite(*value);
+}

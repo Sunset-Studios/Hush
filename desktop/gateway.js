@@ -125,6 +125,7 @@ async function stop_child(child) {
 export class Gateway {
   controller = new AbortController();
   runs = new Map();
+  compiler_sessions = new Map();
   state = "starting";
   catalog_due = 0;
   catalog_refresh = null;
@@ -160,6 +161,7 @@ export class Gateway {
   }
 
   async shutdown() {
+    await Promise.all([...this.compiler_sessions.values()].map((session) => session.stop()));
     await stop_child(this.proxy);
     await stop_child(this.database);
   }
@@ -747,7 +749,12 @@ export class Gateway {
                   messages: payload,
                   tools,
                   stream,
-                  response_format: compiler && json_plan ? { type: "json_object" } : undefined,
+                  response_format:
+                    compiler && json_plan
+                      ? typeof json_plan === "object"
+                        ? { type: "json_schema", json_schema: { name: "plan", schema: json_plan } }
+                        : { type: "json_object" }
+                      : undefined,
                   stream_options: stream ? { include_usage: true } : undefined,
                   max_tokens: output,
                 },
@@ -805,7 +812,14 @@ export class Gateway {
             const command = compiler;
             try {
               if (command) {
-                result = await run_compiler(command, project, complete, on_event, signal);
+                result = await run_compiler(
+                  command,
+                  project,
+                  complete,
+                  on_event,
+                  signal,
+                  this.compiler_sessions
+                );
               } else {
                 const agent = new Agent(project, complete, on_event, signal, research);
                 result = await agent.run(input.messages, checkpoint);

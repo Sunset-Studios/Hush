@@ -1,0 +1,270 @@
+    use std::ffi::{CStr, CString, c_char, c_void};
+    const CAPABILITIES: &str = /* capabilities */;
+
+    #[derive(Default)]
+    #[repr(C)]
+    struct Context {
+        handle: *mut c_void,
+        path: *const c_char,
+        pixels: *mut u8,
+        data: *mut u8,
+        len: usize,
+        width: i32,
+        height: i32,
+        key: i32,
+    }
+
+    unsafe extern "C" {
+        fn hush_invoke(hook: *const c_char, ctx: *mut Context) -> i32;
+    }
+    fn foreign_call(name:&str, args:&[String])->Result<(),String>{
+        unsafe extern "C" {
+            fn hush_foreign(name:*const c_char, count:usize, args:*const *const c_char)->i32;
+        }
+        let name=CString::new(name).map_err(|_|"invalid operation")?;
+        let strings=args.iter().map(|s|CString::new(s.as_bytes())).collect::<Result<Vec<_>,_>>().map_err(|_|"invalid input")?;
+        let values=strings.iter().map(|s|s.as_ptr()).collect::<Vec<_>>();
+        match unsafe{ hush_foreign(name.as_ptr(),values.len(),values.as_ptr()) } {
+            0=>Ok(()),
+            2=>Err("foreign operation rejected the input".into()),
+            _=>Err("unknown operation or wrong arguments".into())
+        }
+    }
+    impl Context {
+        fn new() -> Self {
+            Self {
+                width: SIZE.0 as i32,
+                height: SIZE.1 as i32,
+                ..Self::default()
+            }
+        }
+        fn invoke(&mut self, hook: &CStr) -> Result<(), String> {
+            match unsafe { hush_invoke(hook.as_ptr(), self) } {
+                0 => Ok(()),
+                -2 => Err(format!("{} is not enabled", hook.to_string_lossy())),
+                _ => Err(format!("{} failed", hook.to_string_lossy())),
+            }
+        }
+    }
+
+    impl World {
+        fn transfer(&self, hook: &CStr, path: &str, data: &mut [u8]) -> Result<usize, String> {
+            let name = CString::new(path).map_err(|_| "invalid path")?;
+            let mut ctx = Context::new();
+            ctx.path = name.as_ptr();
+            ctx.data = data.as_mut_ptr();
+            ctx.len = data.len();
+            ctx.invoke(hook).map_err(|e| format!("{path}: {e}"))?;
+            Ok(ctx.len)
+        }
+        fn screenshot(&mut self, path: &str) -> Result<(), String> {
+            self.encode(c"screenshot", path)
+        }
+        fn encode(&mut self, hook: &CStr, path: &str) -> Result<(), String> {
+            use std::io::Write;
+            self.draw()?;
+            let mut ctx = Context::new();
+            ctx.pixels = self.pixels.as_mut_ptr();
+            ctx.invoke(hook)?;
+            if !(1..=64 * 1024 * 1024).contains(&ctx.len) {
+                return Err("invalid image size".into());
+            }
+            let mut bytes = vec![0u8; ctx.len];
+            ctx.data = bytes.as_mut_ptr();
+            ctx.invoke(hook)?;
+            let encoded = bytes.get(..ctx.len).ok_or("invalid encoded length")?;
+            std::fs::File::create_new(path)
+                .and_then(|mut f| f.write_all(encoded))
+                .map_err(|e| format!("{path}: {e}"))
+        }
+    }
+    impl World {
+        fn command(&mut self, line: &str) -> Result<(), String> {
+            let (name, path) = line
+                .trim()
+                .split_once(' ')
+                .map_or((line.trim(), None), |(n, p)| (n, Some(p.trim())));
+            match name {
+                /* commands */
+                _ => self.action(line),
+            }
+        }
+
+        fn interactive(&mut self, line: &str) {
+            if let Err(error) = self.command(line) {
+                eprintln!("{error}");
+            }
+        }
+    }
+
+    fn run_commands(commands: &[String]) -> Result<(), String> {
+        let mut w = World::create()?;
+        for command in commands {
+            if command=="reset" { w=World::create()?; } else if let Some(n) = command.strip_prefix("step ") {
+                for _ in 0..frames(n)? {
+                    w.step()?;
+                }
+            } else {
+                w.command(command)?;
+            }
+        }
+        println!(
+            "{{\"tick\":{},\"fields\":{:?},\"rows\":{:?}{}}}",
+            w.tick,
+            FIELDS,
+            World::ordered(&w.rows, w.grid.as_ref()),w.state_json()
+        );
+        Ok(())
+    }
+    impl World {
+        fn state_header() -> String {
+            format!(
+                "hushc-state-1 {} {} {N} {} {}{}\n",
+                SIZE.0,
+                SIZE.1,
+                !QUERIES.is_empty(),
+                FIELDS.join(" "),state_schema()
+            )
+        }
+        fn save(&self, path: &str) -> Result<(), String> {
+            if keyed() {
+                let mut bytes=Vec::new();
+                export_rows(self,&mut bytes).map_err(|e|e.to_string())?;
+                if bytes.len()>160*1024*1024 {return Err("checkpoint too large".into());}
+                self.transfer(c"save",path,&mut bytes)?;
+                return Ok(());
+            }
+            let mut data = Self::state_header().into_bytes();
+            data.reserve(8 + S*8 + N * (8 * F + 4));
+            data.extend(self.tick.to_le_bytes());
+            for v in self.state {data.extend(v.to_le_bytes());}
+            for (i, row) in self.rows.iter().enumerate() {
+                let id = self.grid.as_ref().map_or(i, |g| g.ids[i]);
+                data.extend((id as u32).to_le_bytes());
+                for value in row {
+                    data.extend(value.to_le_bytes());
+                }
+            }
+            self.transfer(c"save", path, &mut data)?;
+            Ok(())
+        }
+
+        fn load(&mut self, path: &str) -> Result<(), String> {
+            use std::io::Read;
+            if keyed() {
+                let size=self.transfer(c"checkpoint_size",path,&mut [])?;
+                if !(1..=160*1024*1024).contains(&size){return Err("invalid checkpoint size".into());}
+                let mut data=vec![0u8;size];
+                self.transfer(c"load",path,&mut data)?;
+                let mut bytes=data.as_slice();
+                let header=record(&mut bytes)?;
+                let mut next=World::create()?;
+                import_rows(&mut next,&mut bytes,&header)?;
+                if !bytes.is_empty(){return Err("trailing checkpoint data".into());}
+                *self=next;
+                return Ok(());
+            }
+            let header = Self::state_header();
+            let mut data = vec![0; header.len() + 8 + S*8 + S*8 + N * (8 * F + 4)];
+            self.transfer(c"load", path, &mut data)?;
+            let mut bytes = data
+                .strip_prefix(header.as_bytes())
+                .ok_or("incompatible checkpoint layout")?;
+            fn read<const K: usize>(bytes: &mut &[u8]) -> Result<[u8; K], String> {
+                let mut word = [0; K];
+                bytes.read_exact(&mut word).map_err(|e| e.to_string())?;
+                Ok(word)
+            }
+            let tick = u64::from_le_bytes(read(&mut bytes)?);
+            if tick > i64::MAX as u64 {
+                return Err("invalid saved tick".into());
+            }
+            let mut state=INITIAL;
+            for v in &mut state {*v=f64::from_le_bytes(read(&mut bytes)?);}
+            let state=checked_state(&state)?;
+            let mut seen = vec![false; N];
+            let mut ids = Vec::with_capacity(N);
+            let mut rows = vec![[0.; F]; N];
+            for (i, row) in rows.iter_mut().enumerate() {
+                let id = u32::from_le_bytes(read(&mut bytes)?) as usize;
+                if id >= N || seen[id] || (self.grid.is_none() && id != i) {
+                    return Err("invalid saved row order".into());
+                }
+                seen[id] = true;
+                ids.push(id);
+                for value in row {
+                    *value = f64::from_le_bytes(read(&mut bytes)?);
+                    if !value.is_finite() {
+                        return Err("nonfinite saved value".into());
+                    }
+                }
+            }
+            Self::validate_references(&rows)?;
+            // Validation is complete. Failed reads leave the live world untouched.
+            if let Some(grid) = &mut self.grid {
+                grid.ids = ids;
+            }
+            self.native=Native::default();
+            self.rows = rows;
+            self.tick = tick;
+            self.state=state;
+            Ok(())
+        }
+    }
+
+    fn window(limit: Option<usize>) -> Result<(), String> {
+        let mut world = World::create()?;
+        let mut ctx = Context::new();
+        ctx.invoke(c"open")?;
+        let result = (|| {
+            let mut paused = false;
+            let mut count = 0;
+            let mut command = String::new();
+            loop {
+                let start = Instant::now();
+
+                loop {
+                    ctx.invoke(c"event")?;
+                    let key = ctx.key;
+                    match key {
+                        0 => break,
+                        27 => return Ok(()),
+                        32 if command.is_empty() => paused = !paused,
+                        8 => {
+                            command.pop();
+                        }
+                        13 => {
+                            match command.as_str() {
+                                "quit" => return Ok(()),
+                                "reset" => world = World::create()?,
+                                "pause" => paused = !paused,
+                                "" => {}
+                                name => world.interactive(name),
+                            }
+                            command.clear();
+                        }
+                        32..=126 if command.len() < 80 => command.push(key as u8 as char),
+                        _ => continue,
+                    }
+                    let caption = std::ffi::CString::new(format!("hushc  {command}")).unwrap();
+
+                    ctx.path = caption.as_ptr();
+                    ctx.invoke(c"title")?;
+                    ctx.path = std::ptr::null();
+                }
+                if !paused {
+                    world.step()?;
+                }
+                world.draw()?;
+                ctx.pixels = world.pixels.as_mut_ptr();
+                ctx.invoke(c"present")?;
+                count += 1;
+                if Some(count) == limit {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_secs_f64(DT).saturating_sub(start.elapsed()));
+            }
+        })();
+
+        result.and(ctx.invoke(c"close"))
+    }

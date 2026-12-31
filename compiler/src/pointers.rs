@@ -2,6 +2,7 @@
 //! Pointers originate only from zeroed arena slots, typed fields, or null.
 //! The arena never moves or frees individual objects during one invocation.
 mod local_array;
+mod memory;
 mod vector;
 use crate::ir::{Inst::*, Offset::*, Value::*, *};
 use crate::spec::Documents;
@@ -119,6 +120,8 @@ struct Layout {
 
 #[derive(Default)]
 struct Emitter {
+    memory: Option<BTreeMap<String, Code>>,
+    imports: BTreeMap<String, Foreign>,
     tokens: Vec<String>,
     pos: usize,
     layouts: Vec<Layout>,
@@ -179,6 +182,18 @@ pub(crate) fn lex(text: &str) -> Result<Vec<String>> {
         }
     }
     Ok(tokens)
+}
+
+pub(crate) fn precedence(op: &str) -> Option<u8> {
+    Some(match op {
+        "||" => 1,
+        "&&" => 2,
+        "==" | "!=" => 3,
+        "<" | ">" | "<=" | ">=" => 4,
+        "+" | "-" => 5,
+        "*" | "/" | "%" => 6,
+        _ => return None,
+    })
 }
 
 impl Emitter {
@@ -291,6 +306,8 @@ impl Emitter {
                         | "abs"
                         | "sqrt"
                         | "byte"
+                        | "hc_word"
+                        | "hc_integer"
                         | "input"
                         | "length"
                         | "NULL"
@@ -651,8 +668,54 @@ impl Emitter {
         Ok(())
     }
     fn call(&mut self, name: &str) -> Result<Ty> {
+        if let Some(f) = self.imports.get(name).cloned() {
+            for (i, width) in f.params.iter().enumerate() {
+                if i > 0 {
+                    self.need(",")?;
+                }
+                self.value(Real)?;
+                if *width == Width::F32 {
+                    // Strip the sign before comparing the ordered magnitudes.
+                    self.emit(Binary(IntOp::Shl, 9, 0, Imm(1)));
+                    self.emit(Copy(10, Imm(f64::from(f32::MAX).to_bits() << 1)));
+                    self.emit(Compare(9, Reg(10)));
+                    self.emit(Branch(Cond::Above, "Lnonfinite".into()));
+                }
+                self.push();
+            }
+            self.need(")")?;
+            for i in (0..f.params.len()).rev() {
+                self.pop(i);
+            }
+            self.emit(ForeignCall(f));
+            self.check_finite(0);
+            return Ok(Real);
+        }
         if matches!(name, "vec3" | "normalize" | "dot") {
             return self.vector_call(name);
+        }
+        // Application functions use the existing bounded output ABI. Each
+        // numeric word is an f64 and is written only after checking all 8 bytes.
+        if name == "hc_word" || name == "hc_integer" {
+            self.value(Real)?;
+            self.need(")")?;
+            if name == "hc_integer" {
+                self.emit(FromBits(0, 0));
+                self.emit(ToInt(0, 0));
+                return Ok(Int);
+            }
+            self.writes = true;
+            self.emit(Load(9, CONTEXT, Bytes(0)));
+            self.emit(Load(10, CONTEXT, Bytes(8)));
+            self.emit(Load(11, CONTEXT, Bytes(16)));
+            self.emit(Binary(IntOp::Add, 9, 9, Reg(10)));
+            self.emit(Binary(IntOp::Add, 10, 10, Imm(8)));
+            self.emit(Compare(10, Reg(11)));
+            self.emit(Branch(Cond::Above, "Lbyte".into()));
+            self.emit(Store(0, 9, Bytes(0)));
+            self.emit(Store(10, CONTEXT, Bytes(8)));
+            self.emit(Copy(0, Imm(0)));
+            return Ok(Int);
         }
         if name == "byte" {
             let ty = self.expr(0)?;
@@ -813,6 +876,13 @@ impl Emitter {
             self.emit(Branch(Cond::Overflow, "Loverflow".into()));
             return Ok(Int);
         }
+        if self.memory.is_some()
+            && self
+                .peek()
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        {
+            return self.memory_atom();
+        }
         if matches!(self.peek(), "true" | "false") {
             let v = usize::from(self.peek() == "true");
             self.pos += 1;
@@ -967,14 +1037,8 @@ impl Emitter {
         let mut ty = self.atom(level == 0)?;
         loop {
             let op = self.peek().to_string();
-            let precedence = match op.as_str() {
-                "||" => 1,
-                "&&" => 2,
-                "==" | "!=" => 3,
-                "<" | ">" | "<=" | ">=" => 4,
-                "+" | "-" => 5,
-                "*" | "/" | "%" => 6,
-                _ => break,
+            let Some(precedence) = precedence(&op) else {
+                break;
             };
             if precedence < level {
                 break;
@@ -1139,11 +1203,15 @@ impl Source {
         Ok(())
     }
     pub fn compile(&self) -> Result<(Code, String)> {
+        self.compile_with(BTreeMap::new())
+    }
+    pub fn compile_with(&self, imports: BTreeMap<String, Foreign>) -> Result<(Code, String)> {
         ensure!(
             self.data.len() <= 16384 && self.data.iter().all(|v| v.is_finite()),
             "invalid data buffer"
         );
         let mut e = Emitter {
+            imports,
             data_len: self.data.len(),
             shared: self.shared.clone(),
             ..Emitter::default()
@@ -1305,6 +1373,46 @@ mod tests {
             workers: 1,
             shared: None,
         }
+    }
+
+    #[test]
+    fn foreign_calls_are_typed_and_survive_optimization() -> Result<()> {
+        use crate::target::Target;
+        let imports = BTreeMap::from([(
+            "hc_external_mix".into(),
+            Foreign {
+                name: "mix".into(),
+                symbol: "blend".into(),
+                params: vec![Width::F64, Width::F32],
+                result: Width::F32,
+            },
+        )]);
+        let compile = |expr: &str| {
+            source(&format!("double run() {{return {expr};}}")).compile_with(imports.clone())
+        };
+        for bad in [
+            "blend(1,2)",
+            "hc_external_mix(1)",
+            "hc_external_mix(1,2,3)",
+            "hc_external_mix(NULL,2)",
+        ] {
+            assert!(compile(bad).is_err());
+        }
+        let (ir, _) = compile("2 * hc_external_mix(1.5,hc_external_mix(2,3))")?;
+        let optimized = crate::optimize::optimize(&ir);
+        for code in [&ir, &optimized] {
+            assert_eq!(
+                code.iter()
+                    .filter(|op| matches!(op, ForeignCall(_)))
+                    .count(),
+                2
+            );
+            let arm = Target::Arm64.lower(code)?;
+            assert!(arm.contains("fcvt s1, d1") && arm.contains("fcvt d0, s0"));
+            let x86 = Target::X86_64.lower(code)?;
+            assert!(x86.contains("cvtsd2ss xmm1") && x86.contains("cvtss2sd xmm0"));
+        }
+        Ok(())
     }
 
     const LIST: &str = r#"

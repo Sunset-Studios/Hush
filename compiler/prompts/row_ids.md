@@ -1,0 +1,1 @@
+Extract the requested stable row names for the given collections. Respond with a single JSON object mapping each listed collection to an array of IDs in the order specified in the brief. Use the exact spelling and case. No formulas, field names or other keys. For a group without specified IDs use an empty array. The items key means the single unnamed collection.

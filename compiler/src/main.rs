@@ -1,3 +1,4 @@
+mod application;
 mod arrays;
 mod flow;
 mod grid;
@@ -15,6 +16,7 @@ mod spec;
 mod ssa;
 mod start;
 mod structured;
+mod supervisor;
 mod target;
 mod units;
 
@@ -42,6 +44,7 @@ struct Assembly {
 }
 
 struct Compiler {
+    application: Option<application::Plan>,
     properties: semantic::Requests,
     evolution: semantic::Evolution,
     inputs: spec::Documents,
@@ -65,8 +68,10 @@ fn hash(value: impl Serialize) -> Result<String> {
 }
 
 fn directory(path: &Path) -> Result<PathBuf> {
-    if !path.exists() {
-        fs::create_dir(path)?
+    if let Err(err) = fs::create_dir(path)
+        && err.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(err).with_context(|| format!("creating {}", path.display()));
     }
     ensure!(
         path.symlink_metadata()?.is_dir(),
@@ -133,6 +138,9 @@ impl Compiler {
     }
 
     fn request(&self, system: &str, input: Value) -> Result<String> {
+        self.request_schema(system, input, None)
+    }
+    fn request_schema(&self, system: &str, input: Value, schema: Option<&Value>) -> Result<String> {
         ensure!(
             !self.offline,
             "cached program changed. Supply --model NAME to regenerate"
@@ -140,6 +148,24 @@ impl Compiler {
         let json_plan = env::var("HUSHC_JSON_MODE").as_deref() == Ok("1")
             && [
                 prose::CASES,
+                application::PROMPT,
+                application::BINDINGS.as_str(),
+                application::DISCOVER,
+                application::FOREIGN,
+                application::FOREIGN_MEMORY.as_str(),
+                application::CANVAS,
+                application::PHYSICS,
+                application::ROW_IDS,
+                application::evolution::PROMPT,
+                application::batch::SESSION,
+                application::batch::RELEASE,
+                application::behavior::PROMPT,
+                application::behavior::STATE,
+                application::behavior::ORDER,
+                application::batch::ARGUMENTS,
+                application::batch::RECORDS,
+                application::batch::POOL,
+                application::EXCHANGE,
                 include_str!("../prompts/kernel_plan.md"),
                 include_str!("../prompts/task_plan.md"),
                 include_str!("../prompts/expand.md"),
@@ -147,6 +173,11 @@ impl Compiler {
                 include_str!("../prompts/refine.md"),
             ]
             .contains(&system);
+        let json_plan = if json_plan {
+            schema.cloned().unwrap_or(Value::Bool(true))
+        } else {
+            Value::Bool(false)
+        };
         if let Some(name) = &self.model {
             return model::complete(name, system, input, json_plan);
         }
@@ -559,6 +590,31 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         self.properties = semantic::extract_properties(&mut docs)?;
         self.evolution = semantic::Evolution::extract(&mut docs)?;
         self.verification = semantic::extract(&mut docs)?;
+        if docs.len()
+            == 1 + usize::from(docs.contains_key("Features.md"))
+                + usize::from(docs.contains_key("Library.md"))
+                + usize::from(docs.contains_key("Foreign.md"))
+            && let Some((name, brief)) = docs.iter().find(|(key, _)| {
+                matches!(key.as_str(), "Application.md" | "Canvas.md" | "Physics.md")
+            })
+            && !brief.trim_start().starts_with("# Program ")
+        {
+            let (brief, inline) = brief
+                .split_once("\n## Features\n")
+                .map_or((brief.as_str(), None), |(a, b)| (a, Some(b)));
+            ensure!(
+                inline.is_none() || !docs.contains_key("Features.md"),
+                "choose either Features.md or an inline Features section"
+            );
+            return self.application(
+                root,
+                name,
+                brief,
+                inline.or_else(|| docs.get("Features.md").map(String::as_str)),
+                docs.get("Library.md").map(String::as_str),
+                docs.get("Foreign.md").map(String::as_str),
+            );
+        }
         if let Some((name, brief)) = prose::brief(&docs, self.file.is_some()) {
             start::validate_examples(name, brief)?;
             return self.prose(root, brief);
@@ -656,7 +712,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let mut units = vec![];
         let records = if let Some(source) = &program.pointer {
             self.event("Lowering typed pointers and function calls");
-            let (ir, runtime) = source.compile()?;
+            let (ir, runtime) = if let Some(app) = &self.application {
+                source.compile_with(app.imports())?
+            } else {
+                source.compile()?
+            };
             units = self.typed_units(dir, &ir, &mut graph)?;
             for (input, expected) in &source.tests {
                 cases += &format!(
@@ -665,7 +725,11 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                     serde_json::to_string(expected)?
                 );
             }
-            runtime
+            if let Some(plan) = &self.application {
+                runtime + &plan.runtime()?
+            } else {
+                runtime
+            }
         } else {
             program.record_code()
         };
@@ -692,8 +756,21 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 "Linking and checking {} cases",
                 cases.lines().count()
             ));
-            native::link_units(dir, &names, &kernels, &records, &units, &graph.aliases)?;
+            let mut libraries = vec![];
+            if let Some(app) = &self.application {
+                libraries = app.generate(dir)?;
+            }
+            native::link_units(
+                dir,
+                &names,
+                &kernels,
+                &records,
+                &units,
+                &graph.aliases,
+                &libraries,
+            )?;
             native::check(dir, &cases)?;
+            graph.check_foreign(dir, None)?;
             graph.check_outputs(dir, true)?;
         } else {
             fs::write(
@@ -713,6 +790,16 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
                 fs::rename(dir.join(&file), self.cache.join(file))?;
             }
         }
+        if self.native && self.application.is_some() {
+            fs::rename(dir.join("native.c"), self.cache.join("native.c"))?;
+            for file in ["codec.c", "foreign.c", "batch.c"] {
+                if dir.join(file).exists() {
+                    fs::rename(dir.join(file), self.cache.join(file))?;
+                } else if self.cache.join(file).is_file() {
+                    fs::remove_file(self.cache.join(file))?;
+                }
+            }
+        }
         for file in ["main.rs", "cases"] {
             fs::rename(dir.join(file), self.cache.join(file))?;
         }
@@ -720,6 +807,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let history = directory(&self.cache.join("history"))?;
         save(&history.join(format!("{}.json", hash(&program)?)), &json)?;
         save(&self.cache.join("manifest.json"), &json)?;
+        let cached_plan = lockfile.is_some() && self.bridge;
         if let Some(bytes) = lockfile {
             if self.bridge {
                 save(&self.cache.join("hushc.lock"), &bytes)?
@@ -731,7 +819,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             fs::rename(self.cache.join("pending"), self.cache.join("input"))?;
         }
-        graph.publish(self, dir, &path)?;
+        graph.publish(self, dir, &path, cached_plan)?;
         if self.native {
             Ok(path)
         } else {
@@ -783,7 +871,17 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             action.as_str(),
-            "build" | "emit" | "test" | "run" | "rebuild" | "export" | "inspect" | "verify"
+            "build"
+                | "emit"
+                | "test"
+                | "run"
+                | "rebuild"
+                | "export"
+                | "inspect"
+                | "verify"
+                | "history"
+                | "rollback"
+                | "live"
         ),
         "unknown command '{action}'. Try hushc --help"
     );
@@ -804,6 +902,9 @@ fn main() -> Result<()> {
         root
     };
     let cache = directory(&root.join(".hush"))?;
+    if matches!(action.as_str(), "history" | "rollback" | "live") {
+        return semantic::archive::command(&root, &cache, action, extra);
+    }
     if action == "verify" {
         ensure!(extra.len() <= 1, "use hushc verify PROJECT [OP]");
         return semantic::verify(&root, &cache, extra.first());
@@ -896,6 +997,7 @@ fn main() -> Result<()> {
         .as_ref()
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
     let mut compiler = Compiler {
+        application: None,
         properties: Default::default(),
         evolution: Default::default(),
         inputs: Default::default(),
@@ -929,12 +1031,19 @@ fn main() -> Result<()> {
             Command::new(&path).arg("--out").arg(output).arg("[]"),
         )?);
     } else if action == "run" {
-        let mut cmd = Command::new(path);
+        let mut cmd = Command::new(&path);
+        if compiler.application.is_some() && rest.is_empty() && bridge {
+            compiler.event(format!("Run {} --live in a terminal", path.display()));
+            return Ok(());
+        }
         match rest {
+            [] if compiler.application.is_some() => {
+                cmd.arg("--live");
+            }
             [] => {
                 cmd.args(["run", "[]"]);
             }
-            [_, values] => {
+            [_, values] if compiler.application.is_none() => {
                 cmd.args(["run", values]);
             }
             _ => {
@@ -967,4 +1076,28 @@ fn probes(probes: &str) -> Result<String> {
         );
     }
     Ok(checks)
+}
+
+#[test]
+fn concurrent_cache_creation_still_rejects_non_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("objects");
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                assert_eq!(directory(&path).unwrap(), path);
+            });
+        }
+    });
+    let other = root.path().join("other");
+    fs::write(&other, "").unwrap();
+    assert!(directory(&other).is_err());
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(directory(&link).is_err());
+    }
 }

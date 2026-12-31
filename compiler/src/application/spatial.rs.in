@@ -1,0 +1,308 @@
+
+    #[derive(Clone, Copy)]
+    enum Reduce {
+        Count(usize),
+        Sum(usize, usize),
+        Radial(usize),
+        Projection(f64),
+    }
+    enum Edge {
+        None,
+        Clamp,
+        Reflect,
+        Wrap,
+    }
+
+    fn cell(a: &Row, cols: usize, scale: f64) -> usize {
+        let x = a[AXES[0]].clamp(0., SIZE.0 as f64);
+        let y = a[AXES[1]].clamp(0., SIZE.1 as f64);
+        (1 + (y * scale) as usize) * cols + 1 + (x * scale) as usize
+    }
+
+    #[inline(always)]
+    fn reduce_pair(a: &mut Row, b: &mut Row, mask: usize) -> Result<(), String> {
+        let dx = b[AXES[0]] - a[AXES[0]];
+        let dy = b[AXES[1]] - a[AXES[1]];
+        let r2 = dx * dx + dy * dy;
+        if r2 > EXTENT * EXTENT {
+            return Ok(());
+        }
+        let d = r2.sqrt();
+        let (vx, vy) = (VECTOR[0], VECTOR[1]);
+        let projection = |a: &Row, b: &Row| {
+            let dot = (a[vx] - b[vx]) * dx + (a[vy] - b[vy]) * dy;
+            (dot / d).max(0.)
+        };
+        let mut amount = 0.;
+        for (index, (limit, op)) in QUERIES.iter().enumerate() {
+            if r2 > *limit || mask & (1 << index) == 0 {
+                continue;
+            }
+            match *op {
+                Reduce::Count(out) => {
+                    a[out] += 1.;
+                    b[out] += 1.;
+                }
+                Reduce::Sum(src, out) => {
+                    a[out] += b[src];
+                    b[out] += a[src];
+                }
+                Reduce::Projection(scale) if d > 0. => amount += scale * projection(a, b),
+                Reduce::Radial(id) if d > 0. => {
+                    amount += evaluate([id as f64, d, projection(a, b), DT])?;
+                }
+                _ => {}
+            }
+        }
+        if amount != 0. {
+            let x = (dx / d) * amount;
+            let y = (dy / d) * amount;
+            a[vx] += x;
+            a[vy] += y;
+            b[vx] -= x;
+            b[vy] -= y;
+        }
+        Ok(())
+    }
+
+    fn map_rows(items: &mut [Row], order: &[usize], tick: u64) -> Result<(), String> {
+        for (row, &i) in items.iter_mut().zip(order) {
+            World::map_row(row, i, tick)?;
+        }
+        Ok(())
+    }
+
+    struct Strip {
+        items: Vec<Row>,
+        offsets: Vec<usize>,
+        row: usize,
+        cols: usize,
+        scale: f64,
+        base: usize,
+        order: Vec<usize>,
+        tick: u64,
+    }
+
+    struct Worker {
+        tx: std::sync::mpsc::SyncSender<Strip>,
+        rx: std::sync::mpsc::Receiver<Result<Strip, String>>,
+        strip: Option<Strip>,
+    }
+
+    impl Worker {
+        fn new(cols: usize, scale: f64) -> Self {
+            let (tx, work) = std::sync::mpsc::sync_channel::<Strip>(1);
+            let (done, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                while let Ok(mut strip) = work.recv() {
+                    let result = strip.simulate().map(|_| strip);
+                    if done.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                tx,
+                rx,
+                strip: Some(Strip {
+                    items: vec![],
+                    offsets: vec![],
+                    row: 0,
+                    cols,
+                    scale,
+                    base: 0,
+                    order: vec![],
+                    tick: 0,
+                }),
+            }
+        }
+    }
+
+    impl Strip {
+        fn simulate(&mut self) -> Result<(), String> {
+            let heads = &self.offsets;
+            let first = heads[self.cols] - self.base;
+            let last = heads[heads.len() - 1 - self.cols] - self.base;
+            let stop = self.items.len();
+            visit(
+                &mut self.items,
+                self.base,
+                first..stop,
+                heads,
+                self.row,
+                self.cols,
+                self.scale,
+                usize::MAX,
+            )?;
+            if INDEXED_MAP {
+                map_rows(
+                    &mut self.items[first..last],
+                    &self.order[first..last],
+                    self.tick,
+                )
+            } else {
+                for row in &mut self.items[first..last] {
+                    World::map_row(row, 0, self.tick)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn visit(
+        items: &mut [Row],
+        base: usize,
+        indices: std::ops::Range<usize>,
+        heads: &[usize],
+        row: usize,
+        cols: usize,
+        scale: f64,
+        mask: usize,
+    ) -> Result<(), String> {
+        let mut budget = N * 256;
+        for i in indices {
+            let (before, after) = items.split_at_mut(i);
+            let a = &mut after[0];
+            let c = cell(a, cols, scale) - row;
+            for range in [
+                heads[c - cols - 1]..heads[c - cols + 2],
+                heads[c - 1]..base + i,
+            ] {
+                budget = budget
+                    .checked_sub(range.len())
+                    .ok_or("neighborhood too dense for this frame")?;
+                for b in &mut before[range.start - base..range.end - base] {
+                    reduce_pair(a, b, mask)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    struct Grid {
+        ids: Vec<usize>,
+        workers: Vec<Worker>,
+        heads: Vec<usize>,
+        scratch: Vec<Row>,
+        order: Vec<usize>,
+        cols: usize,
+        side: f64,
+    }
+    impl Grid {
+        fn new(n: usize) -> Self {
+            let side = EXTENT.max(2.);
+            let cols = (SIZE.0 as f64 / side) as usize + 3;
+            let rows = (SIZE.1 as f64 / side) as usize + 3;
+            let workers = if n >= 16384 && rows >= 18 {
+                (0..4).map(|_| Worker::new(cols, 1. / side)).collect()
+            } else {
+                vec![]
+            };
+            Self {
+                workers,
+                ids: (0..n).collect(),
+                heads: vec![0; rows * cols],
+                scratch: vec![[0.; F]; n],
+                order: vec![0; n],
+                cols,
+                side,
+            }
+        }
+        /// Counting sort places neighboring items in contiguous rows. Inspect
+        /// the preceding three cells above and one to the left, plus earlier
+        /// entries in the current cell. Each pair gets a single symmetric update.
+        /// Bands run independently. Process their top rows after joining since
+        /// only those queries can write into a neighboring band.
+        fn apply(&mut self, items: &mut Vec<Row>, tick: u64, mask: usize) -> Result<(), String> {
+            let cols = self.cols;
+            let scale = 1. / self.side;
+            let key = |a: &Row| cell(a, cols, scale);
+            for a in items.iter_mut() {
+                for (_, op) in QUERIES {
+                    match *op {
+                        Reduce::Sum(_, j) | Reduce::Count(j) => a[j] = 0.,
+                        _ => {}
+                    }
+                }
+            }
+            self.heads.fill(0);
+            for p in items.iter() {
+                self.heads[key(p)] += 1;
+            }
+            let mut offset = 0;
+            for count in &mut self.heads {
+                offset += *count;
+                *count = offset;
+            }
+            for (i, p) in items.iter().enumerate().rev() {
+                let end = &mut self.heads[key(p)];
+                *end -= 1;
+                self.scratch[*end] = *p;
+                self.order[*end] = self.ids[i];
+            }
+            self.process(tick, mask)?;
+            // Retain cell locality across ticks. Logical order is restored at the API boundary.
+            std::mem::swap(&mut self.scratch, items);
+            std::mem::swap(&mut self.order, &mut self.ids);
+            Ok(())
+        }
+        fn process(&mut self, tick: u64, mask: usize) -> Result<(), String> {
+            let cols = self.cols;
+            let scale = 1. / self.side;
+            let heads = &self.heads;
+            let n = self.scratch.len();
+            if self.workers.is_empty() || mask != usize::MAX {
+                visit(&mut self.scratch, 0, 0..n, heads, 0, cols, scale, mask)?;
+                return map_rows(&mut self.scratch, &self.order, tick);
+            }
+            let rows = heads.len() / cols - 2;
+            let bands: [usize; 5] = std::array::from_fn(|i| (1 + rows * i / 4) * cols);
+            for (worker, band) in self.workers.iter_mut().zip(bands.windows(2)) {
+                let mut strip = worker.strip.take().ok_or("missing strip")?;
+                strip.base = heads[band[0]];
+                strip.row = band[0];
+                strip.offsets.clear();
+                strip.offsets.extend_from_slice(&heads[band[0]..=band[1]]);
+                strip.items.clear();
+                if INDEXED_MAP {
+                    strip.order.clear();
+                    strip
+                        .order
+                        .extend_from_slice(&self.order[strip.base..heads[band[1]]]);
+                }
+                strip.tick = tick;
+                strip
+                    .items
+                    .extend_from_slice(&self.scratch[strip.base..heads[band[1]]]);
+                worker
+                    .tx
+                    .send(strip)
+                    .map_err(|_| "collection worker stopped")?;
+            }
+            for worker in &mut self.workers {
+                let strip = worker.rx.recv().map_err(|_| "collection worker failed")??;
+                self.scratch[strip.base..strip.base + strip.items.len()]
+                    .copy_from_slice(&strip.items);
+                worker.strip = Some(strip);
+            }
+            for &band in &bands[..4] {
+                visit(
+                    &mut self.scratch,
+                    0,
+                    heads[band]..heads[band + cols],
+                    heads,
+                    0,
+                    cols,
+                    scale,
+                    mask,
+                )?;
+            }
+            for band in bands.windows(2) {
+                for start in [band[0], band[1] - cols] {
+                    let span = heads[start]..heads[start + cols];
+                    map_rows(&mut self.scratch[span.clone()], &self.order[span], tick)?;
+                }
+            }
+            Ok(())
+        }
+    }

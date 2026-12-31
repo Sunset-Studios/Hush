@@ -200,6 +200,7 @@ fn verify(row: &str) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    /* application commands */
     if let Some(name)=args.first_mut() {
         *name=match name.as_str() {
             /* aliases */

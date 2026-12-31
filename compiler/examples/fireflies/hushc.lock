@@ -1,0 +1,70 @@
+{
+  "fingerprint": "b7c8f5db80abd73a32b3c29927846f97b769ff9bc8c01f0e659ee8b3fc65c26e",
+  "plan": {
+    "width": 1600,
+    "height": 900,
+    "count": 256,
+    "background": "090909",
+    "init": {
+      "vx": [
+        -20.0,
+        20.0
+      ],
+      "vy": [
+        -20.0,
+        20.0
+      ],
+      "x": [
+        1.0,
+        1599.0
+      ],
+      "y": [
+        1.0,
+        899.0
+      ]
+    },
+    "update": {
+      "x": "x + vx * dt",
+      "y": "y + vy * dt"
+    },
+    "actions": {
+      "right": {
+        "vx": "vx + (1.0)",
+        "vy": "vy + (0.0)"
+      }
+    },
+    "draw": [],
+    "circles": [
+      {
+        "x": "x",
+        "y": "y",
+        "radius": 1.0,
+        "color": "FFD166"
+      }
+    ],
+    "space": {
+      "axes": [
+        "x",
+        "y"
+      ],
+      "vector": [
+        "vx",
+        "vy"
+      ],
+      "boundary": "reflect",
+      "inset": 1.0,
+      "queries": []
+    }
+  },
+  "bindings": {
+    "fingerprint": "1e6c2f6d0d607e28ae8c15676d59fabca85e290f9d6672f14791ce94940b4e6c",
+    "selection": {
+      "operations": [
+        "sdl2.window",
+        "sqlite.save",
+        "sqlite.load",
+        "libpng.screenshot"
+      ]
+    }
+  }
+}

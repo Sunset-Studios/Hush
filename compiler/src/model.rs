@@ -6,7 +6,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
 };
-pub fn complete(model: &str, system: &str, input: Value, json_plan: bool) -> Result<String> {
+pub fn complete(model: &str, system: &str, input: Value, json_plan: Value) -> Result<String> {
     let base = env::var("HUSHC_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".into());
     let mut body = tempfile::NamedTempFile::new()?;
     let user = input
@@ -17,7 +17,10 @@ pub fn complete(model: &str, system: &str, input: Value, json_plan: bool) -> Res
         "model":model, "stream":false,
         "messages":[{"role":"system","content":system},{"role":"user","content":user}]
     });
-    if json_plan {
+    if json_plan.is_object() {
+        payload["response_format"] =
+            json!({"type":"json_schema","json_schema":{"name":"plan","schema":json_plan}});
+    } else if json_plan == true {
         payload["response_format"] = json!({"type":"json_object"});
     }
     serde_json::to_writer(&mut body, &payload)?;

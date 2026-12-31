@@ -102,6 +102,43 @@ pub(super) fn emit_code(
                     reg(4)
                 );
             }
+
+            MemoryEntry(ref name) => {
+                emit!(
+                    ".globl {prefix}hc_kernel_{name}\n{prefix}hc_kernel_{name}:\n{prologue}mov {},rdi\nmov {},rsi",
+                    reg(INPUT),
+                    reg(LENGTH)
+                );
+            }
+            ForeignLoad(s) => {
+                use foreign::Scalar::*;
+                emit!(
+                    "mov rax,{}\n{}\nmov {},rax",
+                    reg(9),
+                    match s {
+                        U8 => "movzx eax,BYTE PTR [rax]",
+                        I32 => "movsxd rax,DWORD PTR [rax]",
+                        U32 => "mov eax,DWORD PTR [rax]",
+                        F32 => "cvtss2sd xmm0,DWORD PTR [rax]\nmovq rax,xmm0",
+                        Size | F64 => "mov rax,[rax]",
+                    },
+                    reg(0)
+                );
+            }
+            ForeignStore(s) => {
+                use foreign::Scalar::*;
+                emit!(
+                    "mov rcx,{}\nmov rax,{}\n{}",
+                    reg(9),
+                    reg(0),
+                    match s {
+                        U8 => "mov [rcx],al",
+                        I32 | U32 => "mov [rcx],eax",
+                        F32 => "movq xmm0,rax\ncvtsd2ss xmm0,xmm0\nmovss [rcx],xmm0",
+                        Size | F64 => "mov [rcx],rax",
+                    }
+                );
+            }
             Run(fuel) => {
                 emit!(".globl {prefix}hush_run\n{prefix}hush_run:\n{prologue}");
                 for (slot, src) in [
@@ -158,6 +195,23 @@ pub(super) fn emit_code(
                     "jnz"
                 };
                 emit!("mov rax,{}\ntest rax,rax\n{j} {l}", reg(a));
+            }
+            ForeignCall(ref f) => {
+                for (i, width) in f.params.iter().enumerate() {
+                    emit!("movq xmm{i},{}", reg(i));
+                    if *width == Width::F32 {
+                        emit!("cvtsd2ss xmm{i},xmm{i}");
+                    }
+                }
+                // Internal calls and expression pushes can leave either alignment.
+                emit!(
+                    "mov r11,rsp\nand rsp,-16\nsub rsp,16\nmov [rsp],r11\ncall {prefix}{}\nmov rsp,[rsp]",
+                    f.symbol
+                );
+                if f.result == Width::F32 {
+                    emit!("cvtss2sd xmm0,xmm0");
+                }
+                emit!("movq {},xmm0", reg(0));
             }
             Call(ref l) => emit!("call {l}"),
             Enter(n) => {

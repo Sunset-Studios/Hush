@@ -104,13 +104,34 @@ impl Compiler {
         let mut objects = vec![];
         let mut assembly = String::new();
         let mut ir = String::new();
+        if let Some(rules) = self
+            .application
+            .as_ref()
+            .and_then(|app| app.evolution.as_ref())
+        {
+            ir += &format!("Migration {}\n", serde_json::to_string(rules)?);
+        }
+        for (id, prototype) in &graph.declarations {
+            ir += &format!("Declare {id} {prototype:?}\n");
+        }
+        for (name, scope) in &graph.scopes {
+            ir += &format!("ForeignScope {name} {scope:#?}\n");
+        }
         let cache = env::var_os("HOME")
             .map(|home| directory(&PathBuf::from(home).join(".hushc-objects")))
             .transpose()?;
-        for (i, (id, mut body)) in split(code).into_iter().enumerate() {
-            let name = id
-                .strip_prefix("fn/")
-                .map_or("entry".into(), |s| format!("fn_{s}"));
+        let mut bodies = split(code);
+        for (name, scope) in &graph.scopes {
+            if let Some(k) = &scope.kernel {
+                bodies.push((format!("kernel/{name}"), k.code(name)?));
+            }
+        }
+        for (i, (id, mut body)) in bodies.into_iter().enumerate() {
+            let name = if id == "run" {
+                "entry".into()
+            } else {
+                id.replace('/', "_")
+            };
             normalize(&mut body, &name);
             let key = hash((&graph.configuration, &id, format!("{body:?}")))?;
             let file = cache.as_ref().map(|base| base.join(format!("{key}.unit")));

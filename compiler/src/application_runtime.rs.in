@@ -1,0 +1,261 @@
+
+mod application {
+    use super::{Outcome, Output, check};
+    use std::{
+        io::{self, BufRead, Write},
+        time::{Duration, Instant},
+    };
+    const SIZE: (usize, usize) = /* canvas */;
+    const N: usize = /* population */;
+    const DT: f64 = 1.0 / 60.0;
+
+    /// Scalar callbacks have no effect buffer. Application entry points supply bounded storage.
+    fn evaluate<const M: usize>(args: [f64; M]) -> Result<f64, String> {
+        execute(&args, &mut []).map(|v| v.0)
+    }
+    fn execute(args: &[f64], words: &mut [f64]) -> Result<(f64, usize), String> {
+        execute_with_arena(args, words, &mut [])
+    }
+    fn execute_with_arena(args:&[f64],words:&mut [f64],arena:&mut [i64])->Result<(f64,usize),String>{
+        unsafe extern "C" {
+            fn hush_run(
+                data: *const i64,
+                len: usize,
+                arena: *mut i64,
+                end: *mut i64,
+                counters: *mut usize,
+                table: *const f64,
+                output: *mut Output,
+            ) -> Outcome;
+        }
+        let mut stats = [0usize; /* counters */];
+        let mut output = Output {
+            data: words.as_mut_ptr().cast(),
+            length: 0,
+            capacity: std::mem::size_of_val(words),
+            worker: 0,
+            workers: 1,
+            root: 0,
+            base: 0,
+        };
+        let start = arena.as_mut_ptr();
+        let value = check(unsafe {
+            hush_run(
+                args.as_ptr().cast(),
+                args.len(),
+                start,
+                start.wrapping_add(arena.len()),
+                stats.as_mut_ptr(),
+                std::ptr::null(),
+                &mut output,
+            )
+        })?;
+        let v = f64::from_bits(value as u64);
+        if !v.is_finite() {
+            return Err("nonfinite application result".into());
+        }
+        if output.length > output.capacity || output.length % 8 != 0 {
+            return Err("invalid effect buffer".into());
+        }
+        Ok((v, output.length / 8))
+    }
+
+    /* implementation */
+    /* window */
+    impl World {
+        fn render(
+            &mut self,
+            frames: usize,
+            path: Option<&str>,
+            budget: Option<f64>,
+        ) -> Result<(), String> {
+            let target = budget.unwrap_or(60.0);
+            let mut timings = Vec::with_capacity(frames);
+            let start = Instant::now();
+            for _ in 0..frames {
+                let begin = Instant::now();
+                self.step()?;
+                self.draw()?;
+                std::hint::black_box(&self.pixels);
+                timings.push(begin.elapsed());
+            }
+            let elapsed = start.elapsed().as_secs_f64();
+            timings.sort_unstable();
+            let p95 = timings[(frames * 95).div_ceil(100) - 1].as_secs_f64() * 1000.0;
+            let missed = timings
+                .iter()
+                .filter(|t| t.as_secs_f64() > 1.0 / target)
+                .count();
+            println!(
+                "population={N} frames={frames} fps={:.2} ms={:.3} p95_ms={p95:.3} over_budget={missed} {}",
+                frames as f64 / elapsed,
+                elapsed * 1000.0 / frames as f64,
+                Self::info()
+            );
+            if p95 * target > 1000.0 && budget.is_some() {
+                return Err(format!("p95 frame time exceeds {target} FPS budget"));
+            }
+            if let Some(path) = path {
+                let mut file = std::fs::File::create_new(path).map_err(|e| e.to_string())?;
+                write!(file, "P6\n{} {}\n255\n", SIZE.0, SIZE.1)
+                    .and_then(|_| file.write_all(&self.pixels))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+    }
+    fn commands() -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        std::thread::spawn(move || {
+            for line in io::stdin().lock().lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send("quit".into());
+        });
+        rx
+    }
+
+    /* live supervisor */
+
+    fn session(managed: bool) -> Result<(), String> {
+        let mut w = World::create()?;
+        let mut mode = String::new();
+        io::stdin()
+            .read_line(&mut mode)
+            .map_err(|e| e.to_string())?;
+        let mut paused = if managed {
+            let paused = match live::prepare(&mut w, mode.trim()) {
+                Ok(paused) => paused,
+                Err(error) => {
+                    let reason: String = error.chars().filter(|c| !c.is_control()).take(240).collect();
+                    println!("rejected {reason}");
+                    return Ok(());
+                }
+            };
+            println!("active {}", w.tick);
+            paused
+        } else {
+            if mode.trim() == "restore" {
+                restore(&mut w)?;
+            }
+            false
+        };
+        let rx = commands();
+        let mut last = Instant::now();
+        let mut display = Instant::now();
+        let mut elapsed = Duration::ZERO;
+        let mut view = String::with_capacity(2300);
+        eprint!("\x1b[2J");
+        loop {
+            while let Ok(line) = rx.try_recv() {
+                match line.trim() {
+                    "quit" => return Ok(()),
+                    command if managed && command.starts_with("__hush_input ") => {
+                        match w.action(&command[13..]) {
+                            Ok(()) => println!("accepted"),
+                            Err(error) => println!("rejected {error}"),
+                        }
+                    }
+                    "__hush_status" if managed => {
+                        println!("pid {} tick {} paused {paused}", std::process::id(), w.tick);
+                    }
+                    "reload" if managed => {
+                        if !live::freeze(&w, paused, &rx)? {
+                            return Ok(());
+                        }
+                        last = Instant::now();
+                        display = last;
+                    }
+                    "reload" => return snapshot(&w),
+                    "pause" => paused = !paused,
+                    "reset" => w = World::create()?,
+                    "" => {}
+                    command => w.interactive(command),
+                }
+            }
+            let now = Instant::now();
+            if !paused {
+                elapsed += (now - last).min(Duration::from_millis(100));
+            }
+            last = now;
+            while elapsed >= Duration::from_secs_f64(DT) {
+                w.step()?;
+                elapsed -= Duration::from_secs_f64(DT);
+            }
+            if display.elapsed() >= Duration::from_millis(33) {
+                w.preview(&mut view)?;
+                eprint!("{view}\x1b[0m");
+                display = now;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn verify() -> Result<(), String> {
+        verify_callbacks()?;
+        let mut world = World::create()?;
+        world.step()?;
+        world.draw()
+    }
+
+    fn frames(n: &str) -> Result<usize, String> {
+        n.parse()
+            .ok()
+            .filter(|n| (1..=36000).contains(n))
+            .ok_or_else(|| "expected 1–36000 frames".into())
+    }
+
+    pub fn start(args: &[String]) -> Result<(), String> {
+        match args {
+            [flag, name, rest @ ..] if flag == "--call" => foreign_call(name,rest),
+            [flag] if flag == "--licenses" => {
+                print!("{}", include_str!("notices.txt"));
+                Ok(())
+            }
+            [flag] if flag == "--bindings" => {
+                println!("{CAPABILITIES}");
+                Ok(())
+            }
+            [flag, commands @ ..] if flag == "--do" && !commands.is_empty() => {
+                run_commands(commands)
+            }
+            [] => live::supervise().map_err(|e| e.to_string()),
+            [flag] if flag == "--live" => live::supervise().map_err(|e| e.to_string()),
+            [flag] if flag == "--live-worker" => session(true),
+            [flag] if flag == "--session" => session(false),
+
+            [flag] if flag == "--window" => window(None),
+            [flag, n] if flag == "--window" => window(Some(frames(n)?)),
+            [flag, n, fps, actions @ ..] if flag == "--budget" => {
+                let target = fps
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .ok_or("expected positive FPS")?;
+                let mut world=World::create()?;
+                for action in actions {world.action(action)?;}
+                world.render(frames(n)?,None,Some(target))
+            }
+            [flag, n, actions @ ..] if flag == "--rgb" => {
+                let frames = frames(n)?;
+                let mut w = World::create()?;
+                for action in actions {
+                    w.action(action)?;
+                }
+                let mut out = io::stdout().lock();
+                for _ in 0..frames {
+                    w.step()?;
+                    w.draw()?;
+                    out.write_all(&w.pixels).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
+            [flag, n, rest @ ..] if flag == "--frames" && rest.len() <= 1 => {
+                World::create()?.render(frames(n)?, rest.first().map(String::as_str), None)
+            }
+            _ => extra(args),
+        }
+    }
+}
