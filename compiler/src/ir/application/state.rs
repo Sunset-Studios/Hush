@@ -95,18 +95,15 @@ impl<'a> Layout<'a> {
             .iter()
             .find(|(p, _)| p == path)
             .with_context(|| format!("unknown state field {path}"))?;
-        Ok(Scalar::new(
-            f.kind,
-            format!("state->{}", path.replace('.', "->")),
-        ))
+        Ok(Scalar::member(f.kind, path))
     }
 
-    pub(super) fn store(&self, path: &str, value: Scalar) -> Result<String> {
+    pub(super) fn store(&self, path: &str, value: Scalar) -> Result<Operation> {
         let dst = self.member(path)?;
         let valid = match dst.kind {
             Kind::Real => true,
             Kind::Int => value.kind == Kind::Int,
-            Kind::Bool => value.kind == Kind::Bool || matches!(value.code.as_str(), "0" | "1"),
+            Kind::Bool => value.kind == Kind::Bool || value.boolean_literal(),
         };
         ensure!(
             valid,
@@ -114,7 +111,7 @@ impl<'a> Layout<'a> {
             dst.kind,
             value.kind
         );
-        Ok(format!("{}={};", dst.code, value.code))
+        Ok(Operation::Store(dst, value))
     }
 
     pub fn reset(&self) -> String {

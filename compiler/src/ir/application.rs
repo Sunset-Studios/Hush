@@ -107,9 +107,59 @@ impl Flow {
     }
 }
 
-// The instruction stream is a checked sequence of function definitions.
-// Parameters are the current collection length and the caller's numeric input.
-// Calls return the new logical length, so later conditions see prior effects.
+// Structured control flow. Resolve names, operand types and host slots before
+// emitting any functions. A block falls through to the next guard in order.
+struct Block {
+    period: u32,
+    guard: Scalar,
+    steps: Vec<(usize, Operation)>,
+}
+
+enum Operation {
+    Store(Scalar, Scalar),
+    Invoke(String, Scalar),
+    Effect(usize, Scalar),
+    Clear,
+    RemoveLast,
+    Skip,
+}
+
+impl Block {
+    fn emit(&self, body: &mut String, layout: &Layout<'_>, arg: &str) {
+        use std::fmt::Write;
+        write!(
+            body,
+            "if(tick % {} == 0 && ({})){{",
+            self.period, self.guard
+        )
+        .unwrap();
+        for (repeat, op) in &self.steps {
+            write!(body, "for(int i=0;i<{repeat};i++){{").unwrap();
+            match op {
+                Operation::Store(dst, value) => write!(body, "{dst}={value};").unwrap(),
+                Operation::Invoke(name, value) => {
+                    write!(body, "count=app_{name}(count,{value}{arg});").unwrap()
+                }
+                Operation::Effect(index, value) => write!(
+                    body,
+                    "hc_word({index});hc_word({value});count=count+hc_integer(input[6]);"
+                )
+                .unwrap(),
+                Operation::Clear => {
+                    body.push_str("hc_word(-1); hc_word(0); count=0;");
+                    body.push_str(&layout.reset());
+                }
+                Operation::RemoveLast => {
+                    body.push_str("count=count-1; hc_word(-2); hc_word(count);")
+                }
+                Operation::Skip => body.push_str("hc_word(-3); hc_word(0);"),
+            }
+            body.push('}');
+        }
+        body.push('}');
+    }
+}
+
 impl Flow {
     pub(crate) fn events(&self) -> Vec<&str> {
         self.rules
@@ -140,50 +190,49 @@ impl Flow {
         for &event in &events {
             self.cost(event, &mut costs)?;
         }
-        for (id, &event) in events.iter().enumerate() {
+        let mut functions = std::collections::BTreeMap::new();
+        for r in &self.rules {
+            let guard = formula(&r.when, false)?;
+            let mut steps = vec![];
+            for a in &r.actions {
+                let value = formula(
+                    &a.value
+                        .as_str()
+                        .map_or_else(|| a.value.to_string(), str::to_owned),
+                    true,
+                )?;
+                let op = match a.call.as_str() {
+                    "clear_all" => Operation::Clear,
+                    "remove_last" => Operation::RemoveLast,
+                    "skip" => Operation::Skip,
+                    name if name.starts_with("set.") => layout.store(&name[4..], value)?,
+                    name if events.contains(&name) => Operation::Invoke(name.into(), value),
+                    name => Operation::Effect(
+                        actions
+                            .iter()
+                            .position(|&n| n == name)
+                            .context("unknown action")?,
+                        value,
+                    ),
+                };
+                steps.push((a.repeat, op));
+            }
+            functions
+                .entry(r.event.as_str())
+                .or_insert_with(Vec::new)
+                .push(Block {
+                    period: r.every,
+                    guard,
+                    steps,
+                });
+        }
+        for (id, (event, blocks)) in functions.into_iter().enumerate() {
             let name = format!("app_{event}");
             let mut body = format!(
                 "int {name}(int count,double arg{param}){{int tick=hc_integer(input[1]); int capacity=hc_integer(input[3]);int signal=hc_integer(input[5]);"
             );
-            for r in self.rules.iter().filter(|r| r.event == event) {
-                let condition = formula(&r.when, false)?.code;
-                body += &format!("if(tick % {} == 0 && ({condition})){{", r.every);
-                for a in &r.actions {
-                    let value = formula(
-                        &a.value
-                            .as_str()
-                            .map_or_else(|| a.value.to_string(), str::to_owned),
-                        true,
-                    )?;
-                    body += &format!("for(int i=0;i<{};i++){{", a.repeat);
-                    match a.call.as_str() {
-                        "clear_all" => {
-                            body += "hc_word(-1); hc_word(0); count=0;";
-                            body += &layout.reset();
-                        }
-                        target if target.starts_with("set.") => {
-                            body += &layout.store(&target[4..], value)?;
-                        }
-                        "remove_last" => body += "count=count-1; hc_word(-2); hc_word(count);",
-                        "skip" => body += "hc_word(-3); hc_word(0);",
-                        target if events.contains(&target) => {
-                            let value = value.code;
-                            body += &format!("count=app_{target}(count,{value}{arg});")
-                        }
-                        target => {
-                            let value = value.code;
-                            let index = actions
-                                .iter()
-                                .position(|&n| n == target)
-                                .context("unknown action")?;
-                            body += &format!(
-                                "hc_word({index});hc_word({value});count=count+hc_integer(input[6]);"
-                            );
-                        }
-                    }
-                    body += "}";
-                }
-                body += "}";
+            for block in blocks {
+                block.emit(&mut body, &layout, arg);
             }
             body += "return count;}";
             source.definitions.insert(name.clone(), body);
@@ -253,11 +302,11 @@ fn formula(
     use state::Kind::*;
     expression(text, false, imports, |name| {
         Ok(match name {
-            "input" => Scalar::new(Real, "arg"),
-            "i" if iteration => Scalar::new(Int, "i"),
-            "tick" | "count" | "capacity" | "signal" => Scalar::new(Int, name),
-            "true" => Scalar::new(Bool, "1"),
-            "false" => Scalar::new(Bool, "0"),
+            "input" => Scalar::local(Real, "arg"),
+            "i" if iteration => Scalar::local(Int, "i"),
+            "tick" | "count" | "capacity" | "signal" => Scalar::local(Int, name),
+            "true" => Scalar::boolean(true),
+            "false" => Scalar::boolean(false),
             path if path.starts_with("first.") || path.starts_with("last.") => {
                 let (end, field) = path.split_once('.').unwrap();
                 let column = fields

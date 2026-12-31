@@ -854,9 +854,30 @@ fn native_bindings_replay_and_reject_invalid_checkpoints() {
     assert_eq!(run(&["--do", "load"]).stdout, save.stdout);
 }
 
+fn compile_events(root: &Path, reply: Option<&str>) -> Output {
+    use std::{io::Write, process::Stdio};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .arg("build")
+        .arg(root)
+        .arg("--bridge")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(text) = reply {
+        writeln!(
+            cmd.stdin.take().unwrap(),
+            "{}",
+            serde_json::to_string(text).unwrap()
+        )
+        .unwrap();
+    }
+    cmd.wait_with_output().unwrap()
+}
+
 #[test]
 fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
-    use std::{io::Write, process::Stdio};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let brief = fs::read_to_string("examples/meters/Canvas.md").unwrap();
@@ -869,26 +890,7 @@ fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
     fs::create_dir(&cache).unwrap();
     let lock = cache.join("hushc.lock");
     fs::copy("examples/meters/hushc.lock", &lock).unwrap();
-    let compile = |reply: Option<&str>| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
-            .arg("build")
-            .arg(root)
-            .arg("--bridge")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if let Some(text) = reply {
-            writeln!(
-                cmd.stdin.take().unwrap(),
-                "{}",
-                serde_json::to_string(text).unwrap()
-            )
-            .unwrap();
-        }
-        cmd.wait_with_output().unwrap()
-    };
+    let compile = |reply| compile_events(root, reply);
     // Synthetic bridge fixture for an unrelated canvas, independent of the live model challenge.
     let out = compile(Some(
         r#"{"rules":[
@@ -956,26 +958,7 @@ fn typed_state_survives_nested_calls_and_reload() {
     fs::create_dir(&cache).unwrap();
     let lock = cache.join("hushc.lock");
     fs::copy("examples/meters/hushc.lock", &lock).unwrap();
-    let compile = |reply: Option<&str>| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
-            .arg("build")
-            .arg(root)
-            .arg("--bridge")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if let Some(text) = reply {
-            writeln!(
-                cmd.stdin.take().unwrap(),
-                "{}",
-                serde_json::to_string(text).unwrap()
-            )
-            .unwrap();
-        }
-        cmd.wait_with_output().unwrap()
-    };
+    let compile = |reply| compile_events(root, reply);
     let out = compile(Some(
         r#"{"records":[
         {"name":"stats","fields":[{"name":"n","kind":"int","initial":0},{"name":"total","kind":"real","initial":0.5}]},
@@ -1044,6 +1027,12 @@ fn typed_state_survives_nested_calls_and_reload() {
         ("/rules/0/actions/0/value", serde_json::json!("other.x")),
         ("/records/1/fields/0/initial", serde_json::json!(2)),
         ("/records/1/name", serde_json::json!("stats")),
+        ("/rules/1/actions/1/value", serde_json::json!("stats.n + 1")),
+        ("/rules/2/when", serde_json::json!("first.missing > 0")),
+        (
+            "/rules/0/actions/1/call",
+            serde_json::json!("set.last.height"),
+        ),
     ] {
         let mut bad = original.clone();
         *bad["behavior"]["program"].pointer_mut(path).unwrap() = value;

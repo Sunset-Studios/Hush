@@ -118,7 +118,7 @@ impl Kernels {
             ensure!(!initial || slot == 0, "initializers may only read i");
             Ok(Scalar::input(slot + 1))
         })?
-        .code;
+        .to_string();
         Ok(format!("Op::Call({})", self.intern(code)?))
     }
 
