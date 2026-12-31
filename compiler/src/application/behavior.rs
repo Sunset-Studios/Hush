@@ -63,7 +63,7 @@ impl Compiler {
         self.event("Planning shared application state");
         let id = json!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"});
         let field = batch::object(
-            json!({"name":id,"kind":{"enum":["int","real","bool"]},"initial":{"type":"number"}}),
+            json!({"access":{"enum":["mutable","constant"]},"name":id,"kind":{"enum":["int","real","bool"]},"initial":{"type":"number"}}),
         );
         let record = batch::object(json!({"name":id,"fields":batch::list(field,1,8)}));
         let schema = batch::object(json!({"records":batch::list(record,1,8)}));
@@ -147,15 +147,18 @@ impl Compiler {
             }
             let layout = Layout::new(&records)?;
             let setters = layout
-                .paths()
+                .writable()
                 .map(|p| format!("set.{p}"))
                 .collect::<Vec<_>>();
             targets.extend(setters.iter().map(String::as_str));
             if let Some(state) = state {
-                question += &format!("Shared state: {state}\n");
-                for path in layout.paths() {
+                question += &format!(
+                    "Shared state: {state}\nVariables for value and when: {:?}\n",
+                    layout.paths().collect::<Vec<_>>()
+                );
+                for path in layout.writable() {
                     question += &format!(
-                        "Read {path} in a value or condition. To change it call set.{path} with the new value expression.\n"
+                        "Required action: set.{path} changes {path}. Use a separate action for this update, with the new expression as value.\n"
                     );
                 }
                 if text
@@ -167,7 +170,7 @@ impl Compiler {
                     );
                 }
                 question += &format!(
-                    "Required command events: {required:?}. Put each command's actions in order in one rule. Only use frame for an explicit timer. Use when 1 for unconditional commands.\n"
+                    "Required command events: {required:?}. Keep actions in the requested order. Use separate rules for different conditions. Only use frame for an explicit timer. Use when 1 for unconditional commands.\n"
                 );
             }
             question += text;

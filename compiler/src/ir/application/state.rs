@@ -16,6 +16,16 @@ struct Field {
     name: String,
     kind: Kind,
     initial: f64,
+    #[serde(default)]
+    access: Access,
+}
+
+#[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Access {
+    #[default]
+    Mutable,
+    Constant,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -100,6 +110,27 @@ impl<'a> Layout<'a> {
 
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
         self.slots.iter().map(|(path, _)| path.as_str())
+    }
+
+    pub(crate) fn writable(&self) -> impl Iterator<Item = &str> {
+        self.slots
+            .iter()
+            .filter(|(_, f)| f.access == Access::Mutable)
+            .map(|(path, _)| path.as_str())
+    }
+
+    pub(super) fn check_writes(&self, writes: &BTreeSet<&str>) -> Result<()> {
+        for (path, field) in &self.slots {
+            let written = writes.contains(path.as_str());
+            match field.access {
+                Access::Mutable => ensure!(
+                    written,
+                    "missing update for {path}. Keep the existing actions and add a separate action with call set.{path} and the new value expression in the appropriate rule"
+                ),
+                Access::Constant => ensure!(!written, "cannot modify constant {path}"),
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn read(&self, name: &str) -> Result<Scalar> {

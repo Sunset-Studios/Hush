@@ -869,7 +869,9 @@ Use `--state` or `--do` to inspect the values under `state` in the JSON output.
 
 The model can define up to eight named records with eight fields each.
 Fields can hold real numbers, integers from −(2⁵³−1) to 2⁵³−1 or Boolean
-flags (stored as zero or one). A handler can change fields, call other
+flags (stored as zero or one). Identify fixed settings as constants. The
+compiler rejects writes to constants and asks the model to repair missing
+updates to mutable fields. A handler can change fields, call other
 handlers that share the same records, and call numeric operations discovered
 from `Foreign.md`. The same expression checker handles canvas formulas,
 conditions and assignments. A handler can also inspect the first and last

@@ -47,6 +47,7 @@ impl Flow {
     pub(crate) fn validate(&self, actions: &[&str], pool: bool) -> Result<()> {
         ensure!((1..=16).contains(&self.rules.len()), "expected 1–16 rules");
         let layout = Layout::new(&self.records)?;
+        let mut writes = BTreeSet::new();
         for r in &self.rules {
             let frame = r.event == "frame";
             ensure!(
@@ -81,6 +82,7 @@ impl Flow {
                 ensure!((1..=256).contains(&a.repeat), "repeat must be 1 to 256");
                 if let Some(path) = a.call.strip_prefix("set.") {
                     layout.member(path)?;
+                    writes.insert(path);
                 } else {
                     ensure!(
                         actions.contains(&a.call.as_str())
@@ -98,7 +100,7 @@ impl Flow {
                 );
             }
         }
-        Ok(())
+        layout.check_writes(&writes)
     }
     pub(crate) fn removes(&self) -> bool {
         self.rules
@@ -338,6 +340,21 @@ mod tests {
         assert!(cost(&flow("a", 1)).is_err());
         assert!(cost(&flow("add", 17)).is_err());
         assert_eq!(cost(&flow("add", 16)).unwrap(), 256);
+    }
+
+    #[test]
+    fn distinguish_missing_writes_from_fixed_settings() {
+        let check = |access: &str, call: &str| {
+            let flow:Flow=serde_json::from_value(json!({
+                "records":[{"name":"settings","fields":[{"name":"gain","kind":"real","access":access,"initial":1}]}],
+                "rules":[{"event":"change","every":1,"when":"1","actions":[{"call":call,"value":"settings.gain + 1"}]}]
+            })).unwrap();
+            flow.validate(&["play"], false)
+        };
+        assert!(check("constant", "play").is_ok());
+        assert!(check("constant", "set.settings.gain").is_err());
+        assert!(check("mutable", "play").is_err());
+        assert!(check("mutable", "set.settings.gain").is_ok());
     }
 
     #[test]
