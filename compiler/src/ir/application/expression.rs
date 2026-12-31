@@ -40,6 +40,16 @@ impl Scalar {
     pub(super) fn boolean(value: bool) -> Self {
         Self::new(Bool, Node::Integer(i64::from(value)))
     }
+    pub(super) fn reads(&self, path: &str) -> bool {
+        match &self.node {
+            Node::Member(name) => path == name,
+            Node::Binary(_, a, b) => a.reads(path) || b.reads(path),
+            Node::Unary(_, v) => v.reads(path),
+            Node::Select(test, yes, no) => test.reads(path) || yes.reads(path) || no.reads(path),
+            Node::Invoke(_, args) => args.iter().any(|v| v.reads(path)),
+            _ => false,
+        }
+    }
     pub(super) fn boolean_literal(&self) -> bool {
         matches!(self.node, Node::Integer(0 | 1))
     }

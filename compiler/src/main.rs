@@ -157,6 +157,7 @@ impl Compiler {
                 application::batch::RELEASE,
                 application::behavior::PROMPT,
                 application::behavior::STATE,
+                application::behavior::ORDER,
                 application::batch::ARGUMENTS,
                 application::batch::RECORDS,
                 application::batch::POOL,

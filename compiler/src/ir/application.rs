@@ -9,7 +9,7 @@ pub(crate) use expression::{Scalar, expression};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub(crate) use state::{Layout, Record};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +34,14 @@ struct Call {
     #[serde(default = "once")]
     repeat: usize,
     value: Value,
+}
+
+impl Call {
+    fn expression(&self) -> String {
+        self.value
+            .as_str()
+            .map_or_else(|| self.value.to_string(), str::to_owned)
+    }
 }
 
 fn target<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
@@ -101,6 +109,69 @@ impl Flow {
             }
         }
         layout.check_writes(&writes)
+    }
+    // A second proposal may permute complete operations only inside a
+    // straight-line region. Preserve loop bodies, event boundaries and guards.
+    pub(crate) fn review_order(
+        &mut self,
+        imports: &BTreeSet<String>,
+        fields: &[&str],
+        mut propose: impl FnMut(&str, &BTreeMap<String, String>) -> Result<Vec<String>>,
+    ) -> Result<()> {
+        if self.records.is_empty() {
+            return Ok(());
+        }
+        let layout = Layout::new(&self.records)?;
+        for group in self.rules.chunk_by_mut(|a, b| {
+            a.event == b.event && a.every == b.every && a.when == "1" && b.when == "1"
+        }) {
+            let mut steps = group
+                .iter()
+                .flat_map(|r| &r.actions)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !(2..=16).contains(&steps.len()) {
+                continue;
+            }
+            let expressions = steps
+                .iter()
+                .map(|a| formula(&a.expression(), true, &layout, imports, fields))
+                .collect::<Result<Vec<_>>>()?;
+            let dependent = steps.iter().enumerate().any(|(i, a)| {
+                a.call.strip_prefix("set.").is_some_and(|path| {
+                    expressions
+                        .iter()
+                        .enumerate()
+                        .any(|(j, v)| j != i && v.reads(path))
+                })
+            });
+            if !dependent {
+                continue;
+            }
+            let menu = steps
+                .iter()
+                .map(|a| (a.call.clone(), a.expression()))
+                .collect::<BTreeMap<_, _>>();
+            // Repeated target names would not identify a unique permutation.
+            if menu.len() != steps.len() {
+                continue;
+            }
+            let order = propose(&group[0].event, &menu)?;
+            let ranks = order
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name, i))
+                .collect::<BTreeMap<_, _>>();
+            ensure!(
+                order.len() == steps.len() && ranks.keys().copied().eq(menu.keys()),
+                "invalid action permutation"
+            );
+            steps.sort_by_key(|a| ranks[&a.call]);
+            for (slot, step) in group.iter_mut().flat_map(|r| &mut r.actions).zip(steps) {
+                *slot = step;
+            }
+        }
+        Ok(())
     }
     pub(crate) fn removes(&self) -> bool {
         self.rules
@@ -197,12 +268,7 @@ impl Flow {
             let guard = formula(&r.when, false)?;
             let mut steps = vec![];
             for a in &r.actions {
-                let value = formula(
-                    &a.value
-                        .as_str()
-                        .map_or_else(|| a.value.to_string(), str::to_owned),
-                    true,
-                )?;
+                let value = formula(&a.expression(), true)?;
                 let op = match a.call.as_str() {
                     "clear_all" => Operation::Clear,
                     "remove_last" => Operation::RemoveLast,
@@ -340,6 +406,34 @@ mod tests {
         assert!(cost(&flow("a", 1)).is_err());
         assert!(cost(&flow("add", 17)).is_err());
         assert_eq!(cost(&flow("add", 16)).unwrap(), 256);
+    }
+
+    #[test]
+    fn order_review_preserves_operands_repeats_and_guard_boundaries() {
+        let mut flow:Flow=serde_json::from_value(json!({
+            "records":[{"name":"sound","fields":[{"name":"gain","kind":"real","initial":1}]}],
+            "rules":[
+                {"event":"play","every":1,"when":"1","actions":[{"call":"set.sound.gain","value":"sound.gain * 2"}]},
+                {"event":"play","every":1,"when":"1","actions":[{"call":"tone","repeat":3,"value":"min(gain + i, 4)"}]},
+                {"event":"play","every":1,"when":"tick > 2","actions":[{"call":"mute","value":"sound.gain"}]}
+            ]
+        })).unwrap();
+        let imports = BTreeSet::new();
+        assert!(
+            flow.review_order(&imports, &[], |_, _| Ok(vec!["tone".into(), "tone".into()]))
+                .is_err()
+        );
+        flow.review_order(&imports, &[], |event, menu| {
+            assert_eq!(event, "play");
+            assert_eq!(menu.len(), 2);
+            Ok(vec!["tone".into(), "set.sound.gain".into()])
+        })
+        .unwrap();
+        let first = &flow.rules[0].actions[0];
+        assert_eq!(first.repeat, 3);
+        assert_eq!(first.expression(), "min(gain + i, 4)");
+        assert_eq!(flow.rules[1].actions[0].call, "set.sound.gain");
+        assert_eq!(flow.rules[2].actions[0].call, "mute");
     }
 
     #[test]

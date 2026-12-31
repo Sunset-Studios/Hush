@@ -4,6 +4,7 @@ use crate::ir::application::{Flow, Layout, Record};
 use serde_json::json;
 pub(crate) const PROMPT: &str = include_str!("../../prompts/behavior.md");
 
+pub(crate) const ORDER: &str = include_str!("../../prompts/order.md");
 pub(crate) const STATE: &str = include_str!("../../prompts/state.md");
 
 #[derive(Deserialize)]
@@ -59,6 +60,35 @@ impl Lock {
     }
 }
 impl Compiler {
+    fn order_actions(
+        &self,
+        text: &str,
+        event: &str,
+        actions: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sequence {
+            order: Vec<String>,
+        }
+
+        let names = actions.keys().collect::<Vec<_>>();
+        let items = batch::list(json!({"enum":names}), names.len(), names.len());
+        let schema = batch::object(json!({"order": items}));
+        let question = format!(
+            "Event: {event}\nAvailable actions and value expressions: {}\nUser instructions:\n{text}",
+            serde_json::to_string(actions)?
+        );
+        self.event(format!("Checking action order in {event}"));
+        let sequence = self.select_batch(ORDER, question, schema, |s: &Sequence| {
+            let mut proposed = s.order.iter().collect::<Vec<_>>();
+            proposed.sort();
+            ensure!(proposed == names, "use each supplied action exactly once");
+            Ok(())
+        })?;
+        Ok(sequence.order)
+    }
+
     fn declarations(&self, state: &str) -> Result<Vec<Record>> {
         self.event("Planning shared application state");
         let id = json!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"});
@@ -97,7 +127,7 @@ impl Compiler {
         let fingerprint = hash((PROMPT, batch::RELEASE, text, &calls, package))?;
         let imports = app.imports();
         let fingerprint = if state.is_some() || !imports.is_empty() {
-            hash((&fingerprint, STATE, state, &imports, &fields))?
+            hash((&fingerprint, STATE, ORDER, state, &imports, &fields))?
         } else {
             fingerprint
         };
@@ -199,6 +229,9 @@ impl Compiler {
                 check(&flow)
             })?;
             flow.records = records;
+            flow.review_order(&plan.imports, &fields, |event, actions| {
+                self.order_actions(text, event, actions)
+            })?;
             flow
         };
 

@@ -871,7 +871,14 @@ The model can define up to eight named records with eight fields each.
 Fields can hold real numbers, integers from −(2⁵³−1) to 2⁵³−1 or Boolean
 flags (stored as zero or one). Identify fixed settings as constants. The
 compiler rejects writes to constants and asks the model to repair missing
-updates to mutable fields. A handler can change fields, call other
+updates to mutable fields. When one action reads a field that another
+action writes, hushc can ask the model to check their order against your
+brief. This review stays within a single block or consecutive unconditional
+blocks of the same event and period. It only accepts a permutation of the
+original actions with distinct names. Keep examples of expected results to
+check the chosen order.
+
+A handler can change fields, call other
 handlers that share the same records, and call numeric operations discovered
 from `Foreign.md`. The same expression checker handles canvas formulas,
 conditions and assignments. A handler can also inspect the first and last
