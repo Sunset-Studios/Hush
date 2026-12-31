@@ -8,17 +8,17 @@ use anyhow::{Context, Result, ensure};
 pub(crate) use expression::{Scalar, expression};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub(crate) use state::Layout;
+pub(crate) use state::{Layout, Record};
 use std::collections::BTreeSet;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Flow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) records: Vec<state::Record>,
     rules: Vec<Rule>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
     event: String,
@@ -26,7 +26,7 @@ struct Rule {
     when: String,
     actions: Vec<Call>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Call {
     #[serde(deserialize_with = "target")]
@@ -316,7 +316,7 @@ fn formula(
                 let offset = usize::from(end == "last") * fields.len() + column;
                 Scalar::input(7 + layout.len() + offset)
             }
-            path => layout.member(path)?,
+            path => layout.read(path)?,
         })
     })
 }

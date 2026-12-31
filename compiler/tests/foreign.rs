@@ -285,7 +285,8 @@ Lifetime: application
                 {"field":"rows.value","expr":"amplify(rows.value + rows.tag)"}
             ],"result":"acc + rows.value"}}),
         json!({"width":64,"height":64,"count":2,"background":"000000","init":{"level":0,"sum":0},"update":{"level":"adjust(i,4+i)","sum":"transform(2)"},"actions":{},"draw":[{"x":"i","y":0,"w":1,"h":"level","color":"ffffff"}]}),
-        json!({"records":[{"name":"memo","fields":[{"name":"result","kind":"real","initial":0}]}],"rules":[
+        json!({"records":[{"name":"memo","fields":[{"name":"result","kind":"real","initial":0}]}]}),
+        json!({"rules":[
             {"event":"sample","every":1,"when":"flag(0) == 0","actions":[{"call":"set.memo.result","value":"lookup(1)"}]}
         ]}),
     ] {

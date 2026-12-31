@@ -854,7 +854,7 @@ fn native_bindings_replay_and_reject_invalid_checkpoints() {
     assert_eq!(run(&["--do", "load"]).stdout, save.stdout);
 }
 
-fn compile_events(root: &Path, reply: Option<&str>) -> Output {
+fn compile_events(root: &Path, replies: &[&str]) -> Output {
     use std::{io::Write, process::Stdio};
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
         .arg("build")
@@ -865,9 +865,9 @@ fn compile_events(root: &Path, reply: Option<&str>) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    if let Some(text) = reply {
+    for text in replies {
         writeln!(
-            cmd.stdin.take().unwrap(),
+            cmd.stdin.as_mut().unwrap(),
             "{}",
             serde_json::to_string(text).unwrap()
         )
@@ -890,20 +890,18 @@ fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
     fs::create_dir(&cache).unwrap();
     let lock = cache.join("hushc.lock");
     fs::copy("examples/meters/hushc.lock", &lock).unwrap();
-    let compile = |reply| compile_events(root, reply);
+    let compile = |replies: &[&str]| compile_events(root, replies);
     // Synthetic bridge fixture for an unrelated canvas, independent of the live model challenge.
-    let out = compile(Some(
-        r#"{"rules":[
+    let out = compile(&[r#"{"rules":[
           {"event":"frame","every":2,"when":"tick < 4","actions":[{"call":"@raise","repeat":2,"value":"i + 1"},{"call":"skip","value":0}]},
           {"event":"raise","every":1,"when":"input >= 2","actions":[{"call":"boost","value":"input"}]}
-        ]}"#,
-    ));
+        ]}"#]);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(compile(None).status.success());
+    assert!(compile(&[]).status.success());
     let state = || {
         let out = Command::new(root.join("build/program"))
             .args(["--state", "3"])
@@ -936,10 +934,10 @@ fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
             .pointer_mut(path)
             .unwrap() = value;
         fs::write(&lock, serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert!(!compile(None).status.success());
+        assert!(!compile(&[]).status.success());
     }
     fs::write(root.join("Canvas.md"), brief).unwrap();
-    assert!(compile(None).status.success());
+    assert!(compile(&[]).status.success());
     assert_eq!(state(), 13.);
 }
 
@@ -951,31 +949,33 @@ fn typed_state_survives_nested_calls_and_reload() {
     let brief = fs::read_to_string("examples/meters/Canvas.md").unwrap();
     fs::write(
         root.join("Canvas.md"),
-        format!("{brief}\n## State\nRemember a total, count and flag.\n## Behavior\nBoost after two increments."),
+        format!("{brief}\n## State\nRemember a total, count and flag.\n## Behavior\nThe command \"start\" boosts after two increments."),
     )
     .unwrap();
     let cache = root.join(".hush");
     fs::create_dir(&cache).unwrap();
     let lock = cache.join("hushc.lock");
     fs::copy("examples/meters/hushc.lock", &lock).unwrap();
-    let compile = |reply| compile_events(root, reply);
-    let out = compile(Some(
+    let compile = |replies: &[&str]| compile_events(root, replies);
+    let out = compile(&[
         r#"{"records":[
         {"name":"stats","fields":[{"name":"n","kind":"int","initial":0},{"name":"total","kind":"real","initial":0.5}]},
-        {"name":"mode","fields":[{"name":"ready","kind":"bool","initial":0}]}],
-        "rules":[
-        {"event":"inc","every":1,"when":"1","actions":[{"call":"set.stats.n","value":"stats.n + 1"},{"call":"set.stats.total","value":"stats.total + input"}]},
+        {"name":"mode","fields":[{"name":"ready","kind":"bool","initial":0}]}]}"#,
+        r#"{"rules":[{"event":"frame","every":1,"when":"1","actions":[{"call":"boost","value":0}]}]}"#,
+        r#"{"rules":[
+        {"event":"inc","every":1,"when":"1","actions":[{"call":"set.stats.n","value":"stats.n + 1"},{"call":"set.stats.total","value":"total + input"}]},
         {"event":"start","every":1,"when":"1","actions":[{"call":"@inc","repeat":2,"value":"input + i"},{"call":"set.mode.ready","value":"stats.n >= 2"}]},
         {"event":"frame","every":1,"when":"mode.ready && stats.total > 5 && first.height == 10 && last.height == 45","actions":[{"call":"boost","value":0},{"call":"set.mode.ready","value":"false"}]},
         {"event":"wipe","every":1,"when":"1","actions":[{"call":"clear_all","value":0}]}
     ]}"#,
-    ));
+    ]);
     assert!(
         out.status.success(),
         "{} {}",
         String::from_utf8_lossy(&out.stderr),
         String::from_utf8_lossy(&out.stdout)
     );
+    assert!(compile(&[]).status.success());
     let binary = root.join("build/program");
     let run = |args: &[&str]| {
         let o = Command::new(&binary).args(args).output().unwrap();
@@ -1037,6 +1037,6 @@ fn typed_state_survives_nested_calls_and_reload() {
         let mut bad = original.clone();
         *bad["behavior"]["program"].pointer_mut(path).unwrap() = value;
         fs::write(&lock, serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert!(!compile(None).status.success());
+        assert!(!compile(&[]).status.success());
     }
 }

@@ -1,12 +1,40 @@
 //! Checked application functions lowered through the same register IR as numeric kernels.
 use super::*;
-use crate::ir::application::{Flow, Layout};
+use crate::ir::application::{Flow, Layout, Record};
 use serde_json::json;
 pub(crate) const PROMPT: &str = include_str!("../../prompts/behavior.md");
+
+pub(crate) const STATE: &str = include_str!("../../prompts/state.md");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declarations {
+    records: Vec<Record>,
+}
+
+// Only explicit, quoted command names are contracts. Leave all other
+// event names and the implementation up to the model.
+fn commands(text: &str) -> Vec<&str> {
+    let mut names = vec![];
+    let mut parts = text.split('"');
+    while let (Some(before), Some(name)) = (parts.next(), parts.next()) {
+        if before
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|w| w.eq_ignore_ascii_case("command"))
+            && crate::identifier(name)
+        {
+            names.push(name);
+        }
+    }
+    names
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Lock {
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state_key: Option<String>,
     program: Flow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) release: Option<String>,
@@ -31,6 +59,22 @@ impl Lock {
     }
 }
 impl Compiler {
+    fn declarations(&self, state: &str) -> Result<Vec<Record>> {
+        self.event("Planning shared application state");
+        let id = json!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"});
+        let field = batch::object(
+            json!({"name":id,"kind":{"enum":["int","real","bool"]},"initial":{"type":"number"}}),
+        );
+        let record = batch::object(json!({"name":id,"fields":batch::list(field,1,8)}));
+        let schema = batch::object(json!({"records":batch::list(record,1,8)}));
+        let result = self.select_batch(STATE, state.into(), schema, |d: &Declarations| {
+            ensure!(!d.records.is_empty(), "expected state records");
+            Layout::new(&d.records)?;
+            Ok(())
+        })?;
+        Ok(result.records)
+    }
+
     pub(super) fn behavior(
         &self,
         text: &str,
@@ -53,35 +97,81 @@ impl Compiler {
         let fingerprint = hash((PROMPT, batch::RELEASE, text, &calls, package))?;
         let imports = app.imports();
         let fingerprint = if state.is_some() || !imports.is_empty() {
-            hash((&fingerprint, state, &imports, &fields))?
+            hash((&fingerprint, STATE, state, &imports, &fields))?
         } else {
             fingerprint
         };
+        let required = commands(text)
+            .into_iter()
+            .filter(|name| !calls.contains(name))
+            .collect::<Vec<_>>();
         let check = |flow: &Flow| -> Result<()> {
             ensure!(
                 flow.records.is_empty() == state.is_none(),
                 "expected records exactly when State is specified"
             );
             flow.validate(&calls, pool)?;
+            for name in &required {
+                ensure!(
+                    flow.events().contains(name),
+                    "missing requested command {name}. Use event {name} for its actions"
+                );
+            }
             let mut source = plan.source()?;
             flow.lower(&calls, &mut source, &plan.imports, &fields)?;
             source.compile_with(imports.clone())?;
             Ok(())
         };
-        if let Some(lock) = saved.filter(|l| l.fingerprint == fingerprint) {
-            check(&lock.program)?;
-            return Ok(lock);
-        }
+        let state_key = state.map(|s| hash((STATE, s))).transpose()?;
+        let cached_records = match saved {
+            Some(lock) if lock.fingerprint == fingerprint => {
+                check(&lock.program)?;
+                return Ok(lock);
+            }
+            Some(lock) if lock.state_key == state_key => Some(lock.program.records),
+            _ => None,
+        };
         let program = {
             ensure!(self.bridge, "use a model to plan behavior");
+            let records = match (state, cached_records) {
+                (None, _) => vec![],
+                (Some(_), Some(records)) => records,
+                (Some(s), None) => self.declarations(s)?,
+            };
             self.event("Planning application events");
-            let mut question = format!("Existing actions: {calls:?}\n{text}");
+            let mut question = format!("Existing actions: {calls:?}\n");
             let mut targets = calls.clone();
             targets.extend(["clear_all", "skip"]);
             if pool {
                 targets.push("remove_last");
             }
-            let mut choices =
+            let layout = Layout::new(&records)?;
+            let setters = layout
+                .paths()
+                .map(|p| format!("set.{p}"))
+                .collect::<Vec<_>>();
+            targets.extend(setters.iter().map(String::as_str));
+            if let Some(state) = state {
+                question += &format!("Shared state: {state}\n");
+                for path in layout.paths() {
+                    question += &format!(
+                        "Read {path} in a value or condition. To change it call set.{path} with the new value expression.\n"
+                    );
+                }
+                if text
+                    .split_whitespace()
+                    .any(|s| s.eq_ignore_ascii_case("first") || s.eq_ignore_ascii_case("last"))
+                {
+                    question += &format!(
+                        "Read first.field or last.field at event entry only when count > 0. Item fields: {fields:?}.\n"
+                    );
+                }
+                question += &format!(
+                    "Required command events: {required:?}. Put each command's actions in order in one rule. Only use frame for an explicit timer. Use when 1 for unconditional commands.\n"
+                );
+            }
+            question += text;
+            let choices =
                 json!([{"enum":targets},{"type":"string","pattern":"^@[a-z][a-z0-9_]{0,39}$"}]);
             if !imports.is_empty() {
                 for f in imports.values() {
@@ -92,31 +182,26 @@ impl Compiler {
                     );
                 }
             }
-            let mut properties = json!({});
-            if let Some(state) = state {
-                question += &format!(
-                    "\nState: {state}\nInclude records with name and fields. Each field has name, kind (int, real or bool), and numeric initial (0 or 1 for bool). Read record.field in when and value. Write using call set.record.field with value equal to the new expression. input is real. Use integers for int fields. Assignments are visible immediately to later actions and rules. For optional read-only access to the first and last active items at event entry, check count > 0 and use first.field or last.field. Available item fields: {fields:?}. Never name a record first or last."
-                );
-                let id = json!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"});
-                let field = batch::object(
-                    json!({"name":id,"kind":{"enum":["int","real","bool"]},"initial":{"type":"number"}}),
-                );
-                let record = batch::object(json!({"name":id,"fields":batch::list(field,1,8)}));
-                properties["records"] = batch::list(record, 1, 8);
-                choices.as_array_mut().unwrap().push(json!({"type":"string","pattern":"^set[.][a-z][a-z0-9_]{0,31}[.][a-z][a-z0-9_]{0,31}$"}));
-            }
             let call = batch::object(
                 json!({"call":{"anyOf":choices},"repeat":{"type":"integer"},"value":{"type":"string"}}),
             );
             let rule = batch::object(
                 json!({"event":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"},"every":{"type":"integer"},"when":{"type":"string"},"actions":batch::list(call,1,16)}),
             );
-            properties["rules"] = batch::list(rule, 1, 16);
-            self.select_batch(PROMPT, question, batch::object(properties), check)?
+            let schema = batch::object(json!({"rules":batch::list(rule,1,16)}));
+            let mut flow = self.select_batch(PROMPT, question, schema, |proposal: &Flow| {
+                ensure!(proposal.records.is_empty(), "use only declared state");
+                let mut flow = proposal.clone();
+                flow.records = records.clone();
+                check(&flow)
+            })?;
+            flow.records = records;
+            flow
         };
 
         Ok(Lock {
             fingerprint,
+            state_key,
             program,
             release: None,
         })

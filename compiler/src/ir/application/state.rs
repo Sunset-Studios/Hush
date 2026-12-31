@@ -3,14 +3,14 @@
 use super::*;
 use std::collections::BTreeSet;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     name: String,
     fields: Vec<Field>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Field {
     name: String,
@@ -96,6 +96,25 @@ impl<'a> Layout<'a> {
             .find(|(p, _)| p == path)
             .with_context(|| format!("unknown state field {path}"))?;
         Ok(Scalar::member(f.kind, path))
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.slots.iter().map(|(path, _)| path.as_str())
+    }
+
+    pub(super) fn read(&self, name: &str) -> Result<Scalar> {
+        if name.contains('.') {
+            return self.member(name);
+        }
+        let mut candidates = self.slots.iter().filter(|(_, f)| f.name == name);
+        let (path, _) = candidates
+            .next()
+            .with_context(|| format!("unknown state field {name}"))?;
+        ensure!(
+            candidates.next().is_none(),
+            "ambiguous field {name}, qualify with its record name"
+        );
+        self.member(path)
     }
 
     pub(super) fn store(&self, path: &str, value: Scalar) -> Result<Operation> {
