@@ -2,6 +2,8 @@
     /* object reads */
     const DOMAIN: &str=/* migration domain */;
     /* migration */
+    // The optimizer specializes this constant in a private, verified build.
+    const RASTER: u8 = 0;
     struct Group {
         migration: Migration<'static>,
         start: usize,
@@ -61,6 +63,7 @@
         rows: Vec<Row>,
         next: Vec<Row>,
         pixels: Vec<u8>,
+        damage: Vec<(usize,usize)>,
         tick: u64,
     }
 
@@ -94,6 +97,7 @@
                 grid: (!QUERIES.is_empty()).then(|| Grid::new(n)),
                 rows: vec![[0.; F]; n],
                 pixels: vec![0; SIZE.0 * SIZE.1 * 3],
+                damage: if RASTER == 2 { vec![(0,SIZE.0); SIZE.1] } else { Vec::new() },
                 tick: 0,
                 state: INITIAL,
             };
@@ -372,8 +376,44 @@
             self.apply(ops, value)
         }
 
+        fn paint(span: &mut [u8], color: [u8;3]) {
+            if color[0] == color[1] && color[1] == color[2] {
+                span.fill(color[0]);
+            } else {
+                let mut end = 0;
+                for pixel in span.chunks_exact_mut(3).take(8) {
+                    pixel.copy_from_slice(&color);
+                    end += 3;
+                }
+                while end < span.len() {
+                    let n = end.min(span.len() - end);
+                    span.copy_within(..n, end);
+                    end += n;
+                }
+            }
+        }
+
+        fn span(pixels: &mut [u8], damage: &mut [(usize,usize)], y: usize,
+                left: usize, right: usize, color: [u8;3]) {
+            let start = y * SIZE.0;
+            Self::paint(&mut pixels[3*(start+left)..3*(start+right)], color);
+            if RASTER == 2 {
+                let row = &mut damage[y];
+                row.0 = row.0.min(left);
+                row.1 = row.1.max(right);
+            }
+        }
+
         fn draw(&mut self) -> Result<(), String> {
-            if BACKGROUND[0] == BACKGROUND[1] && BACKGROUND[1] == BACKGROUND[2] {
+            if RASTER == 2 {
+                for (y, row) in self.damage.iter_mut().enumerate() {
+                    let (left,right) = std::mem::replace(row, (SIZE.0,0));
+                    if right > left {
+                        let start = y * SIZE.0;
+                        Self::paint(&mut self.pixels[3*(start+left)..3*(start+right)], BACKGROUND);
+                    }
+                }
+            } else if BACKGROUND[0] == BACKGROUND[1] && BACKGROUND[1] == BACKGROUND[2] {
                 self.pixels.fill(BACKGROUND[0]);
             } else {
                 for p in self.pixels.chunks_exact_mut(3) {
@@ -399,13 +439,13 @@
                     let (x, y) = (cmd[1], cmd[2]);
                     match cmd[0] as i32 {
                         1 => Self::rect(
-                            &mut self.pixels,
+                            &mut self.pixels, &mut self.damage,
                             [x, y, cmd[3], cmd[4]],
                             [r, g, b],
                             &mut budget,
                         )?,
                         2 => Self::disk(
-                            &mut self.pixels,
+                            &mut self.pixels, &mut self.damage,
                             x as i32,
                             y as i32,
                             cmd[3] as i32,
@@ -427,11 +467,11 @@
             for group in GROUPS {
                 for (i, row) in rows[group.range(rows.len())].iter().enumerate() {
                     for &(a,b,r,color) in group.circles {
-                        Self::disk(&mut self.pixels,row[a] as i32,row[b] as i32,r as i32,color,&mut budget)?;
+                        Self::disk(&mut self.pixels, &mut self.damage,row[a] as i32,row[b] as i32,r as i32,color,&mut budget)?;
                     }
                     for (ops,color) in group.shapes{
                         let geometry=Self::callback(ops,row,i,self.tick,0.,group.reads,&rows)?;
-                        Self::rect(&mut self.pixels,geometry,*color,&mut budget)?;
+                        Self::rect(&mut self.pixels, &mut self.damage,geometry,*color,&mut budget)?;
                     }
                 }
             }
@@ -439,6 +479,7 @@
         }
         fn disk(
             pixels: &mut [u8],
+            damage: &mut [(usize,usize)],
             x: i32,
             y: i32,
             r: i32,
@@ -452,6 +493,18 @@
                 .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
                 .ok_or("frame exceeds pixel budget")?;
             for dy in -r..=r {
+                if RASTER != 0 {
+                    let py = y.saturating_add(dy) as usize;
+                    if py < SIZE.1 {
+                        let dx = (r*r - dy*dy).isqrt();
+                        let left = x.saturating_sub(dx).max(0) as usize;
+                        let right = (x.saturating_add(dx+1).max(0) as usize).min(SIZE.0);
+                        if left < right {
+                            Self::span(pixels,damage,py,left,right,color);
+                        }
+                    }
+                    continue;
+                }
                 for dx in -r..=r {
                     if dx * dx + dy * dy > r * r {
                         continue;
@@ -468,6 +521,7 @@
         }
         fn rect(
             pixels: &mut [u8],
+            damage: &mut [(usize,usize)],
             [x, y, w, h]: [f64; 4],
             color: [u8; 3],
             budget: &mut usize,
@@ -483,6 +537,10 @@
                 .checked_sub((right - left) * (bottom - top))
                 .ok_or("frame exceeds pixel budget")?;
             for j in top..bottom {
+                if RASTER != 0 {
+                    Self::span(pixels,damage,j,left,right,color);
+                    continue;
+                }
                 let start = j * SIZE.0;
                 for pixel in pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3) {
                     pixel.copy_from_slice(&color);
@@ -534,10 +592,14 @@
         checkpoint(w, io::BufWriter::new(io::stdout().lock()))
     }
 
-    fn checkpoint(w: &World, mut out: impl Write) -> Result<(), String> {
+    fn checkpoint(w: &World, out: impl Write) -> Result<(), String> {
         if keyed() {
             return export_rows(w,out).map_err(|e|e.to_string());
         }
+        full_checkpoint(w, out)
+    }
+
+    fn full_checkpoint(w: &World, mut out: impl Write) -> Result<(), String> {
         writeln!(out, "canvas1 {} {N} {}{}", w.tick, FIELDS.join(" "),state_schema()).map_err(|e| e.to_string())?;
         for v in w.state {out.write_all(&v.to_le_bytes()).map_err(|e|e.to_string())?;}
         for v in World::ordered(&w.rows, w.grid.as_ref()).iter().flatten() {
@@ -547,10 +609,10 @@
     }
 
     fn restore(w: &mut World) -> Result<(), String> {
-        restore_from(w, io::stdin().lock())
+        restore_from(w, io::stdin().lock(), false)
     }
 
-    fn restore_from(w: &mut World, mut input: impl BufRead) -> Result<(), String> {
+    fn restore_from(w: &mut World, mut input: impl BufRead, exact: bool) -> Result<(), String> {
         use std::io::Read;
         let mut header = String::new();
         input
@@ -558,7 +620,7 @@
             .take(1536)
             .read_line(&mut header)
             .map_err(|e| e.to_string())?;
-        if keyed() {
+        if !exact && keyed() {
             let words=header.split_whitespace().map(String::from).collect::<Vec<_>>();
             if words.is_empty()||!header.ends_with('\n'){return Err("invalid snapshot".into());}
             /* legacy physics */
@@ -580,6 +642,9 @@
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| (1..=250000).contains(n))
             .ok_or("invalid count")?;
+        if exact && (n != N || !words.clone().eq(FIELDS.iter().copied())) {
+            return Err("session layout changed".into());
+        }
         let slots: Vec<_> = words
             .map(|name| FIELDS.iter().position(|f| *f == name))
             .collect();

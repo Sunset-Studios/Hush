@@ -49,6 +49,10 @@ impl Worker {
         Ok(worker)
     }
 
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn running(&mut self) -> io::Result<bool> {
         Ok(self.child.try_wait()?.is_none())
     }
@@ -90,9 +94,15 @@ impl Worker {
         Ok(())
     }
 
-    fn prepare(path: &Path, tick: u64, paused: bool, bytes: &[u8]) -> io::Result<Self> {
+    pub(crate) fn prepare(
+        mode: &str,
+        path: &Path,
+        tick: u64,
+        paused: bool,
+        bytes: &[u8],
+    ) -> io::Result<Self> {
         let mut candidate = Self::spawn(path)?;
-        candidate.send(&format!("prepare {paused} {}", bytes.len()))?;
+        candidate.send(&format!("{mode} {paused} {}", bytes.len()))?;
         candidate.channel.get_mut().write_all(bytes)?;
         candidate.expect(&format!("ready {tick}"))?;
         candidate.send("commit")?;
@@ -100,12 +110,41 @@ impl Worker {
         Ok(candidate)
     }
 
-    pub(crate) fn reload(
-        &mut self,
-        path: &Path,
-        publish: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<(bool, String)> {
-        self.send("reload")?;
+    pub(crate) fn frame(&mut self) -> io::Result<String> {
+        self.send("__hush_frame")?;
+        let header = self.reply()?;
+        let words = header.split_whitespace().collect::<Vec<_>>();
+        let ["frame", width, height, _, _] = words.as_slice() else {
+            return Err(io::Error::other("invalid preview header"));
+        };
+        let w = width.parse::<usize>().map_err(io::Error::other)?;
+        let h = height.parse::<usize>().map_err(io::Error::other)?;
+        if !(1..=560).contains(&w) || !(1..=360).contains(&h) {
+            return Err(io::Error::other("invalid preview dimensions"));
+        }
+        let mut rgb = vec![0; w * h * 3];
+        self.channel.read_exact(&mut rgb)?;
+        let mut line = format!("{header} ");
+        line.reserve(rgb.len() * 2);
+        const HEX: &[u8] = b"0123456789abcdef";
+        for byte in rgb {
+            line.push(HEX[(byte >> 4) as usize] as char);
+            line.push(HEX[(byte & 15) as usize] as char);
+        }
+        Ok(line)
+    }
+
+    pub(crate) fn checkpoint(&mut self, exact: bool) -> io::Result<(u64, bool, Vec<u8>)> {
+        let state = self.capture(if exact { "__hush_save" } else { "reload" })?;
+        if !exact {
+            self.send("resume")?;
+            self.expect(&format!("active {}", state.0))?;
+        }
+        Ok(state)
+    }
+
+    fn capture(&mut self, command: &str) -> io::Result<(u64, bool, Vec<u8>)> {
+        self.send(command)?;
         let header = self.reply()?;
         let words = header.split_whitespace().collect::<Vec<_>>();
         let ["checkpoint", tick, paused, size] = words.as_slice() else {
@@ -119,6 +158,24 @@ impl Worker {
         }
         let mut bytes = vec![0; size];
         self.channel.read_exact(&mut bytes)?;
+        Ok((tick, paused, bytes))
+    }
+
+    pub(crate) fn reload(
+        &mut self,
+        path: &Path,
+        publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<(bool, String)> {
+        self.replace(path, false, |_, _, _| publish())
+    }
+
+    pub(crate) fn replace(
+        &mut self,
+        path: &Path,
+        exact: bool,
+        publish: impl FnOnce(u64, bool, &[u8]) -> io::Result<()>,
+    ) -> io::Result<(bool, String)> {
+        let (tick, paused, bytes) = self.capture(if exact { "__hush_freeze" } else { "reload" })?;
         let pid = self.child.id();
         report(format!(
             "Reload checkpoint pid {pid} tick {tick} paused {paused}"
@@ -126,8 +183,15 @@ impl Worker {
         let next = if bytes.is_empty() {
             Err(io::Error::other("could not capture checkpoint"))
         } else {
-            Self::prepare(path, tick, paused, &bytes).and_then(|worker| {
-                publish()?;
+            Self::prepare(
+                if exact { "promote" } else { "prepare" },
+                path,
+                tick,
+                paused,
+                &bytes,
+            )
+            .and_then(|worker| {
+                publish(tick, paused, &bytes)?;
                 Ok(worker)
             })
         };

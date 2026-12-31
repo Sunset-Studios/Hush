@@ -21,8 +21,9 @@ Use a folder or a single .md file for PROJECT
   verify PROJECT [OP]           Retest the last verified binary without rebuilding
   history PROJECT               List archived native builds and their IDs
   rollback PROJECT ID           Recheck and restore a saved build
-  live PROJECT                  Manage a verified app via stdin (status, input COMMAND [VALUE],
-                                pause, reload, rollback ID, quit)
+  daemon                        Serve Hush bridge commands over private stdin/stdout
+  live PROJECT [--fresh]        Manage a verified app via stdin (status, input COMMAND [VALUE],
+                                checkpoint, pause, reload, rollback ID, quit)
   inspect PROJECT [--graph|--ir|--assembly]
   export PROJECT FILE           Build and write output under build/
   emit PROJECT                  Generate assembly without running checks

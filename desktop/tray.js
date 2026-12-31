@@ -1,5 +1,6 @@
 import { app, dialog, Menu, Notification, nativeImage, nativeTheme, screen, Tray } from "electron";
 import path from "node:path";
+import { run_compiler } from "./gateway_compiler.js";
 import { create_app_window } from "./window.js";
 
 import { get_panel_height, get_tray_panel_bounds } from "./tray_bounds.js";
@@ -134,7 +135,77 @@ function load_icon(file, linux) {
   return icon;
 }
 
-export function start_tray(app_url, config, recover = false) {
+// Bind each native menu item to the exact checkout and supervisor that
+// were visible when the menu opened, even if chat switches worktrees.
+export function application_menu(gateway, selected, report = application_notice) {
+  const sessions = gateway.compiler_sessions;
+  const projects = new Set(sessions.keys());
+  if (selected) projects.add(selected);
+  if (!projects.size) return [{ label: "Select a project in Hush", enabled: false }];
+  return [...projects].map((project) => {
+    const session = sessions.get(project);
+    const paused = session?.paused;
+    const item = (label, action) => ({
+      label,
+      click: async () => {
+        try {
+          if (
+            gateway.controller.signal.aborted ||
+            session !== sessions.get(project) ||
+            (action === "pause" && paused !== session.paused)
+          )
+            throw new Error("The session changed. Reopen the tray menu.");
+          if (action === "preview") return await gateway.open_preview(project);
+          const result = await run_compiler(
+            [action],
+            project,
+            null,
+            null,
+            gateway.controller.signal,
+            sessions,
+            gateway.compiler_daemon
+          );
+          const text = result.choices[0].message.content;
+          report(project, text, text.startsWith("Reload rolled back"));
+        } catch (error) {
+          report(project, error.message, true);
+        }
+      },
+    });
+    const submenu = [{ label: project, enabled: false }, { type: "separator" }];
+    if (session) {
+      submenu.push(
+        { label: session.label || "Starting…", enabled: false },
+        item("Open preview", "preview"),
+        item(paused ? "Resume" : "Pause", "pause"),
+        item("Save checkpoint", "checkpoint"),
+        item("Reload published build", "reload"),
+        {
+          ...item("Optimize in background", "optimize"),
+          enabled: !gateway.compiler_daemon.optimizing,
+        },
+        { ...item("Optimization status", "optimization"), enabled: Boolean(session.performance) },
+        { type: "separator" },
+        item("Save and stop", "stop")
+      );
+    } else {
+      submenu.push(item("Start or resume", "live"));
+    }
+    const name = path.basename(project);
+    const duplicate = [...projects].some(
+      (other) => other !== project && path.basename(other) === name
+    );
+    return { label: (duplicate ? project : name).replaceAll("&", "&&"), submenu };
+  });
+}
+
+function application_notice(project, body, failed) {
+  const title = "Hush · " + path.basename(project);
+  if (failed) dialog.showErrorBox(title, body);
+  else if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
+}
+
+export function start_tray(app_url, config, recover = false, applications) {
   const panel_url = new URL(app_url);
   panel_url.searchParams.set("tray", "1");
   const url = panel_url.href;
@@ -198,20 +269,23 @@ export function start_tray(app_url, config, recover = false) {
   };
   const open = request_open_panel.bind(null, state, false);
   if (recover) request_open_panel(state, true);
-  const menu = Menu.buildFromTemplate([
-    { label: config.open_label, click: open },
-    { type: "separator" },
-    { label: config.quit_label, click: () => app.quit() },
-  ]);
+  const menu = () =>
+    Menu.buildFromTemplate([
+      { label: config.open_label, click: open },
+      ...(applications ? [{ label: "Live applications", submenu: applications() }] : []),
+      { type: "separator" },
+      { label: config.quit_label, click: () => app.quit() },
+    ]);
 
   if (linux) {
     // StatusNotifier hosts may consume activation themselves instead of emitting click.
-    tray.setContextMenu(menu);
+    tray.setContextMenu(menu());
+    tray.on("applications-changed", () => tray.setContextMenu(menu()));
   } else {
     tray.on("click", open);
     tray.on("right-click", () => {
       state.panel?.hide();
-      tray.popUpContextMenu(menu, screen.getCursorScreenPoint());
+      tray.popUpContextMenu(menu(), screen.getCursorScreenPoint());
     });
   }
   app.once("will-quit", () => {

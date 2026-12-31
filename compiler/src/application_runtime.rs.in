@@ -161,8 +161,24 @@ mod application {
                     "__hush_status" if managed => {
                         println!("pid {} tick {} paused {paused}", std::process::id(), w.tick);
                     }
-                    "reload" if managed => {
-                        if !live::freeze(&w, paused, &rx)? {
+                    "__hush_frame" if managed => {
+                        w.draw()?;
+                        let (width,height) = SIZE;
+                        let stride = width.div_ceil(560).max(height.div_ceil(360));
+                        let mut out = io::stdout().lock();
+                        let mut pixels = Vec::with_capacity(560 * 360 * 3);
+                        for y in (0..height).step_by(stride) {
+                            for x in (0..width).step_by(stride) {
+                                let offset = 3*(y*width+x);
+                                pixels.extend_from_slice(&w.pixels[offset..offset+3]);
+                            }
+                        }
+                        writeln!(out,"frame {} {} {} {paused}", width.div_ceil(stride),height.div_ceil(stride),w.tick)
+                            .and_then(|_| out.write_all(&pixels))
+                            .and_then(|_| out.flush()).map_err(|e|e.to_string())?;
+                    }
+                    "reload" | "__hush_save" | "__hush_freeze" if managed => {
+                        if !live::freeze(&w, paused, &line, &rx)? {
                             return Ok(());
                         }
                         last = Instant::now();
@@ -200,6 +216,30 @@ mod application {
         world.draw()
     }
 
+    // Isolated replay. Snapshot and pixel comparisons stay outside timed work.
+    fn measure() -> Result<(),String> {
+        let mut w = World::create()?;
+        restore_from(&mut w,io::stdin().lock(),true)?;
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        let mut times = Vec::with_capacity(120);
+        for frame in 0..=128 {
+            let start = Instant::now();
+            if frame != 0 { w.step()?; }
+            w.draw()?;
+            std::hint::black_box(&w.pixels);
+            if frame > 8 { times.push(start.elapsed().as_nanos()); }
+            if matches!(frame,0|1|8|128) {
+                full_checkpoint(&w,&mut out)?;
+                out.write_all(&w.pixels).map_err(|e|e.to_string())?;
+            }
+        }
+        times.sort_unstable();
+        let mean = times.iter().sum::<u128>() / times.len() as u128;
+        out.write_all(&(mean as u64).to_le_bytes())
+            .and_then(|_|out.write_all(&(times[113] as u64).to_le_bytes()))
+            .and_then(|_|out.flush()).map_err(|e|e.to_string())
+    }
+
     fn frames(n: &str) -> Result<usize, String> {
         n.parse()
             .ok()
@@ -223,6 +263,7 @@ mod application {
             }
             [] => live::supervise().map_err(|e| e.to_string()),
             [flag] if flag == "--live" => live::supervise().map_err(|e| e.to_string()),
+            [flag] if flag == "--hush-measure" => measure(),
             [flag] if flag == "--live-worker" => session(true),
             [flag] if flag == "--session" => session(false),
 

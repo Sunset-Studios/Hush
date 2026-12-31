@@ -1,6 +1,7 @@
 //! A verified graph authenticates the complete build, including inspection
 //! files. Only a checked private copy is ever executed by the managed player.
 use super::*;
+pub mod tuning;
 use crate::supervisor::Worker;
 use std::{
     io::{self, BufRead, Write},
@@ -60,6 +61,24 @@ pub(super) fn retain(
         fs::write(dir.join(&name), data)?;
         g.bundle.insert(name, sum);
     }
+    if c.application.is_some() {
+        let stage = candidate.parent().unwrap();
+        for entry in fs::read_dir(stage)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if tuning::private_file(&name) {
+                let data = read(&entry.path())?;
+                fs::write(dir.join(&name), &data)?;
+                g.bundle.insert(name, digest(&data));
+            }
+        }
+    }
+    g.session_version = c.application.is_some().then_some(1);
+    seal(&base, stage, g, candidate)
+}
+
+fn seal(base: &Path, stage: tempfile::TempDir, g: &Graph, candidate: &Path) -> Result<Vec<u8>> {
+    let dir = stage.path();
     let bytes = serde_json::to_vec_pretty(g)?;
     let path = base.join(digest(&bytes));
     fs::write(dir.join("graph.json"), &bytes)?;
@@ -173,6 +192,7 @@ fn history(cache: &Path) -> Result<()> {
 }
 
 struct Snapshot {
+    exact: bool,
     id: String,
     name: String,
     files: BTreeMap<String, Vec<u8>>,
@@ -212,9 +232,12 @@ impl Snapshot {
             digest(cases.as_bytes()) == g.suite,
             "archived suite changed"
         );
+        // Legacy workers export only their migration fields.
+        let exact = g.session_version == Some(1);
         check_saved(g, stage.path(), cases, None)?;
         files.insert("graph.json".to_string(), bytes);
         Ok(Self {
+            exact,
             id,
             name,
             files,
@@ -226,7 +249,17 @@ impl Snapshot {
         self.stage.path().join("candidate")
     }
 
-    fn restore(&self, root: &Path, cache: &Path) -> Result<()> {
+    fn restore(&self, root: &Path, cache: &Path, offline: bool) -> Result<()> {
+        self.publish(root, cache, offline, None)
+    }
+
+    fn publish(
+        &self,
+        root: &Path,
+        cache: &Path,
+        offline: bool,
+        checkpoint: Option<&[u8]>,
+    ) -> Result<()> {
         let history = directory(&cache.join("history"))?;
         let output = directory(&root.join("build"))?;
         let g: Graph = serde_json::from_slice(&self.files["graph.json"])?;
@@ -244,7 +277,7 @@ impl Snapshot {
         )?;
         let mut changes = vec![];
         for (name, data) in &self.files {
-            if name != "graph.json" {
+            if name != "graph.json" && !tuning::private_file(name) {
                 changes.push((cache.join(name), Some(data.as_slice())));
             }
         }
@@ -252,6 +285,18 @@ impl Snapshot {
             if !self.files.contains_key(name) {
                 changes.push((cache.join(name), None));
             }
+        }
+        // Keep the previous session and the offline selection in the
+        // same publication transaction, including rollback on I/O failure.
+        let session = cache.join("session");
+        if let Some(data) = checkpoint {
+            changes.push((session.clone(), Some(data)));
+        }
+        let previous;
+        if offline && session.try_exists()? {
+            previous = read(&session)?;
+            changes.push((cache.join("session.previous"), Some(&previous)));
+            changes.push((session, None));
         }
         let executable = read(&self.executable())?;
         let binary = output.join(&self.name);
@@ -336,13 +381,13 @@ fn switch(
     };
     let next = Snapshot::load(cache, id, true)?;
     let (committed, message) = worker.reload(&next.executable(), || {
-        next.restore(root, cache).map_err(io::Error::other)
+        next.restore(root, cache, false).map_err(io::Error::other)
     })?;
     if committed {
         *active = next;
     } else if target.is_none() {
         active
-            .restore(root, cache)
+            .restore(root, cache, false)
             .context("live worker retained but disk rollback failed")?;
     }
     Ok(format!("{message}. Active artifact {}", &active.id[..16]))
@@ -356,14 +401,88 @@ fn reply(result: Result<String>) {
     println!("{message}");
 }
 
-fn live(root: &Path, cache: &Path) -> Result<()> {
-    let _live = lock(cache, "live.lock")?;
-    let mut active = {
-        let _guard = lock(cache, "lock")?;
-        Snapshot::load(cache, published(cache)?, true)?
+fn checkpoint(cache: &Path, active: &Snapshot, worker: &mut Worker) -> Result<String> {
+    let (tick, paused, bytes) = worker.checkpoint(active.exact)?;
+    ensure!(!bytes.is_empty(), "could not capture session");
+    let data = session_bytes(&active.id, tick, paused, &bytes);
+    save(&cache.join("session"), &data)?;
+    Ok(format!(
+        "Saved artifact {} tick {tick} paused {paused}",
+        &active.id[..16]
+    ))
+}
+
+fn session_bytes(id: &str, tick: u64, paused: bool, bytes: &[u8]) -> Vec<u8> {
+    let mut data = format!("session1 {id} {tick} {paused}\n").into_bytes();
+    data.extend_from_slice(bytes);
+    data.extend_from_slice(digest(&data).as_bytes());
+    data
+}
+
+fn read_session(cache: &Path) -> Result<(String, u64, bool, Vec<u8>)> {
+    use std::io::Read;
+    let path = cache.join("session");
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "unexpected session path"
+    );
+    let limit = crate::supervisor::MAX_BYTES + 256;
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut data)?;
+    ensure!((65..=limit).contains(&data.len()), "invalid session size");
+    let (data, checksum) = data.split_at(data.len() - 64);
+    ensure!(
+        digest(data).as_bytes() == checksum,
+        "session checksum mismatch"
+    );
+    let end = data
+        .iter()
+        .position(|b| *b == b'\n')
+        .context("missing session header")?;
+    let fields = std::str::from_utf8(&data[..end])?
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let ["session1", id, tick, paused] = fields.as_slice() else {
+        anyhow::bail!("invalid session header")
     };
+    let bytes = &data[end + 1..];
+    ensure!(
+        (1..=crate::supervisor::MAX_BYTES).contains(&bytes.len()),
+        "invalid session payload"
+    );
+    Ok((
+        id.to_string(),
+        tick.parse()?,
+        paused.parse()?,
+        bytes.to_vec(),
+    ))
+}
+
+fn resume(cache: &Path) -> Result<(Snapshot, Worker)> {
+    let (id, tick, paused, bytes) = read_session(cache)?;
+    let active = Snapshot::load(cache, id, true)?;
+    let mode = if active.exact { "restart" } else { "prepare" };
+    let worker = Worker::prepare(mode, &active.executable(), tick, paused, &bytes)?;
+    Ok((active, worker))
+}
+
+fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
+    let _live = lock(cache, "live.lock")?;
     env::set_current_dir(root)?;
-    let mut worker = Worker::start(&active.executable())?;
+    let (mut active, mut worker) = {
+        let _guard = lock(cache, "lock")?;
+        if !fresh && cache.join("session").try_exists()? {
+            resume(cache).context("cannot resume saved session. Use /hushc fresh to start over")?
+        } else {
+            let active = Snapshot::load(cache, published(cache)?, true)?;
+            let mut worker = Worker::start(&active.executable())?;
+            checkpoint(cache, &active, &mut worker)?;
+            (active, worker)
+        }
+    };
+    let mut last_save = std::time::Instant::now();
     reply(Ok(format!(
         "Live artifact {} {}",
         &active.id[..16],
@@ -378,51 +497,90 @@ fn live(root: &Path, cache: &Path) -> Result<()> {
         }
     });
     while worker.running()? {
+        if last_save.elapsed() >= std::time::Duration::from_secs(5) {
+            if let Err(error) = checkpoint(cache, &active, &mut worker) {
+                eprintln!("Autosave failed: {error:#}");
+            }
+            last_save = std::time::Instant::now();
+        }
         let line = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(line) => line,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => break,
         };
         let words = line.split_whitespace().collect::<Vec<_>>();
-        match words.as_slice() {
-            ["quit"] => break,
-            ["reload"] => reply(switch(root, cache, &mut worker, &mut active, None)),
-            ["rollback", id] => reply(switch(root, cache, &mut worker, &mut active, Some(id))),
+        if words == ["quit"] {
+            break;
+        }
+        let result: Result<String> = (|| match words.as_slice() {
+            ["frame"] => {
+                ensure!(
+                    active.exact,
+                    "rebuild and reload this application for preview"
+                );
+                Ok(format!("{} {}", &active.id[..16], worker.frame()?))
+            }
+            ["checkpoint"] => checkpoint(cache, &active, &mut worker),
+            ["sample"] => {
+                ensure!(
+                    active.files.contains_key("relink.json"),
+                    "rebuild and reload to enable optimization"
+                );
+                ensure!(
+                    published(cache)? == active.id,
+                    "reload the published build before optimizing"
+                );
+                checkpoint(cache, &active, &mut worker)?;
+                Ok(format!("{} {}", active.id, worker.pid()))
+            }
+            ["promote", parent, pid, id] => {
+                tuning::promote(root, cache, &mut active, &mut worker, parent, pid, id)
+            }
+            ["reload"] | ["rollback", _] => {
+                switch(root, cache, &mut worker, &mut active, words.get(1).copied())
+            }
             ["input", name] | ["input", name, _]
                 if spec::identifier(name)
                     && words
                         .get(2)
                         .is_none_or(|n| n.parse::<f64>().is_ok_and(f64::is_finite)) =>
             {
-                reply(
-                    worker
-                        .input(&words[1..].join(" "))
-                        .map(|_| format!("Applied {name}"))
-                        .map_err(Into::into),
-                );
+                worker.input(&words[1..].join(" "))?;
+                Ok(format!("Applied {name}"))
             }
             ["status"] | ["pause"] => {
                 if words[0] == "pause" {
                     worker.send("pause")?;
                 }
-                reply(Ok(format!(
+                Ok(format!(
                     "Live artifact {} {}",
                     &active.id[..16],
                     worker.status()?
-                )));
+                ))
             }
-            _ => reply(Err(anyhow::anyhow!(
-                "use status, pause, reload, rollback ID or quit"
-            ))),
-        }
+            _ => anyhow::bail!("use status, checkpoint, pause, input, reload, rollback ID or quit"),
+        })();
+        reply(result.and_then(|message| {
+            if matches!(
+                words.first().copied(),
+                Some("reload" | "rollback" | "pause" | "input")
+            ) {
+                checkpoint(cache, &active, &mut worker)
+                    .with_context(|| format!("{message}, but session save failed"))?;
+                last_save = std::time::Instant::now();
+            }
+            Ok(message)
+        }));
     }
+    checkpoint(cache, &active, &mut worker)?;
     worker.stop();
     Ok(())
 }
 
 pub fn command(root: &Path, cache: &Path, action: &str, args: &[String]) -> Result<()> {
     match (action, args) {
-        ("live", []) => live(root, cache),
+        ("live", []) => live(root, cache, false),
+        ("live", [flag]) if flag == "--fresh" => live(root, cache, true),
         ("history", []) => {
             let _guard = lock(cache, "lock")?;
             history(cache)
@@ -431,7 +589,7 @@ pub fn command(root: &Path, cache: &Path, action: &str, args: &[String]) -> Resu
             let _live = lock(cache, "live.lock")?;
             let _guard = lock(cache, "lock")?;
             let target = Snapshot::load(cache, resolve(cache, id)?, false)?;
-            target.restore(root, cache)?;
+            target.restore(root, cache, true)?;
             println!(
                 "Restored verified artifact {} to build/{}",
                 &target.id[..16],
