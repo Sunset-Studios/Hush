@@ -158,6 +158,28 @@ pub fn link_units(
     for name in names.iter().chain(arrays) {
         cmd.arg(format!("-Clink-arg={name}.o"));
     }
+    // Retain the exact object code and static libraries passed to the
+    // linker. Recompilation must never consult mutable project link flags.
+    if records.contains("mod application {") {
+        let mut recipe = Vec::new();
+        for arg in cmd
+            .get_args()
+            .filter_map(|arg| arg.to_str()?.strip_prefix("-Clink-arg="))
+        {
+            if arg.ends_with(".o") || arg.ends_with(".a") {
+                let file = format!(
+                    "relink-{}.{}",
+                    recipe.len(),
+                    if arg.ends_with(".o") { "o" } else { "a" }
+                );
+                fs::copy(dir.join(arg), dir.join(&file))?;
+                recipe.push(file);
+            } else {
+                recipe.push(arg.to_owned());
+            }
+        }
+        fs::write(dir.join("relink.json"), serde_json::to_vec(&recipe)?)?;
+    }
     command(&mut cmd)?;
     Ok(())
 }

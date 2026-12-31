@@ -15,11 +15,12 @@ import { experiment } from "./gateway_experiments.js";
 import { tray_config } from "./config.js";
 import { serve_asset } from "./protocol.js";
 import { SmokeSequenceSession, SmokeSession } from "./smoke.js";
-import { start_tray } from "./tray.js";
+import { application_menu, start_tray } from "./tray.js";
 import { create_app_window } from "./window.js";
 import { GatewaySessions } from "./gateway_sessions.js";
 import { atlas_terminals } from "./gateway_terminal.js";
 import { atlas_project } from "./gateway_atlas.js";
+import { open_preview } from "./gateway_preview.js";
 import { Gateway } from "./gateway.js";
 
 const development = !app.isPackaged && process.argv.includes("--development");
@@ -38,6 +39,10 @@ let quitting = false;
 const projects_file = path.join(app.getPath("userData"), "projects.json");
 const home_folder = app.getPath("home");
 let projects;
+let tray;
+function refresh_applications() {
+  if (tray && !tray.isDestroyed()) tray.emit("applications-changed");
+}
 
 async function load_projects() {
   let paths;
@@ -116,6 +121,7 @@ async function select_project(folder, selected) {
   await writeFile(`${projects_file}.tmp`, JSON.stringify(paths), { mode: 0o600 });
   await rename(`${projects_file}.tmp`, projects_file);
   projects = paths;
+  refresh_applications();
   return result;
 }
 
@@ -408,16 +414,23 @@ let sessions;
 
 function start_gateway() {
   let closing = false;
+  function create_gateway(root) {
+    const instance = new Gateway(root);
+    instance.compiler_sessions.changed = refresh_applications;
+    instance.open_preview = (project) => open_preview(instance, project);
+    return instance;
+  }
   async function restart(failed) {
     await failed.stop();
     if (closing) return null;
-    const next = new Gateway(failed.root);
+    const next = create_gateway(failed.root);
     gateway = next;
+    refresh_applications();
     await next.start();
     return closing ? null : next;
   }
 
-  gateway = new Gateway(path.join(app.getPath("userData"), "gateway"));
+  gateway = create_gateway(path.join(app.getPath("userData"), "gateway"));
   sessions = new GatewaySessions(
     gateway,
     path.join(app.getPath("userData"), development ? "pending-dev" : "pending"),
@@ -654,7 +667,16 @@ app
     }
 
     if (tray_mode) {
-      start_tray(app_url, tray_config, sessions.records.size > 0);
+      try {
+        projects ??= await load_projects();
+      } catch (error) {
+        console.error("Unable to load tray projects", error);
+      }
+      tray = start_tray(app_url, tray_config, sessions.records.size > 0, () => {
+        const current = projects?.[0];
+        const selected = current?.selected || current?.folder;
+        return application_menu(gateway, selected === home_folder ? null : selected);
+      });
       return;
     }
 

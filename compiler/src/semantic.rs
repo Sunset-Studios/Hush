@@ -60,6 +60,8 @@ pub struct Graph {
     pub units: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bundle: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_version: Option<u8>,
     binary: Option<String>,
     suite: String,
 }

@@ -107,6 +107,8 @@
       "desktop/gateway*.js",
       "desktop/gateway*.py",
       "desktop/gateway_preload.cjs",
+      "desktop/gateway_preview.cjs",
+      "desktop/gateway_preview.html",
       "desktop/requirements.txt",
       "desktop/protocol.js",
       "desktop/smoke.js",

@@ -38,7 +38,22 @@ export function compiler_command(messages) {
     return [action, ...args];
   if (action === "rollback" && args.length === 1 && /^[a-f0-9]{12,64}$/.test(args[0]))
     return [action, ...args];
-  if (["history", "live", "reload", "status", "pause", "stop"].includes(action) && !args.length)
+  if (
+    [
+      "history",
+      "live",
+      "fresh",
+      "checkpoint",
+      "optimize",
+      "optimization",
+      "preview",
+      "reload",
+      "status",
+      "pause",
+      "stop",
+    ].includes(action) &&
+    !args.length
+  )
     return [action];
   if (action === "inspect" && args.length === 1 && args[0] === "--graph") return [action, ...args];
   if (
@@ -57,24 +72,64 @@ export function compiler_command(messages) {
   )
     return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
   throw new Error(
-    "Use /hushc build, history, rollback ID, live, status, pause, input COMMAND [VALUE], reload, stop, export FILE, emit, test, verify [OP], inspect --graph, rebuild or run [1,2,3] / run OP LEFT RIGHT / run OP [1,2,3]."
+    "Use /hushc build, history, rollback ID, live, preview, checkpoint, optimize, optimization, fresh, status, pause, input COMMAND [VALUE], reload, stop, export FILE, emit, test, verify [OP], inspect --graph, rebuild or run [1,2,3] / run OP LEFT RIGHT / run OP [1,2,3]."
   );
 }
 
-export async function run_compiler(command, project, complete, on_event, signal, sessions) {
+export async function run_compiler(command, project, complete, on_event, signal, sessions, daemon) {
   signal.throwIfAborted();
   const [action, ...args] = command;
   const bin = process.env.HUSHC_BIN || path.join(homedir(), ".cargo", "bin", "hushc");
   if (project === homedir()) throw new Error("Select a dedicated Markdown project first.");
   if (!path.isAbsolute(bin)) throw new Error("HUSHC_BIN must be an absolute path.");
+  if (action === "optimize" || action === "optimization") {
+    const session = sessions.get(project);
+    if (!session) throw new Error("Start the verified application with /hushc live first.");
+    if (action === "optimization")
+      return response(session.performance || "No optimization requested.");
+    if (daemon.optimizing) throw new Error("Another optimization is in progress.");
+    const sample = await session.request(["sample"], signal);
+    if (daemon.optimizing) throw new Error("Another optimization is in progress.");
+    const [parent, pid] = sample.choices[0].message.content.split(" ");
+    if (!/^[0-9a-f]{64}$/.test(parent) || !/^\d+$/.test(pid))
+      throw new Error("Invalid benchmark baseline");
+    session.performance = "Benchmarking " + parent.slice(0, 16) + " in the background.";
+    daemon.optimizing = daemon
+      .optimize(bin, project, parent, pid, session, sessions)
+      .then(
+        (text) => {
+          session.performance = text;
+        },
+        (error) => {
+          session.performance = "Optimization stopped. " + error.message;
+        }
+      )
+      .finally(() => {
+        daemon.optimizing = null;
+        sessions.changed?.();
+      });
+    sessions.changed?.();
+    return response(session.performance);
+  }
   if (
-    ["live", "status", "pause", "reload", "stop", "input"].includes(action) ||
+    ["live", "fresh", "checkpoint", "frame", "status", "pause", "reload", "stop", "input"].includes(
+      action
+    ) ||
     (action === "rollback" && sessions?.has(project))
   ) {
     let session = sessions.get(project);
-    if (action === "live") {
+    if (action === "live" || action === "fresh") {
       if (session) throw new Error("A live session is already running. Use /hushc status.");
-      session = new LiveCompiler(bin, project, () => sessions.delete(project));
+      session = new LiveCompiler(
+        bin,
+        project,
+        action === "fresh",
+        () => {
+          sessions.delete(project);
+          sessions.changed?.();
+        },
+        () => sessions.changed?.()
+      );
       sessions.set(project, session);
     }
     if (!session) throw new Error("Start the verified application with /hushc live first.");
@@ -86,6 +141,7 @@ export async function run_compiler(command, project, complete, on_event, signal,
   const argv = snapshot ? [action, project] : [action, project, "--bridge"];
   if (snapshot || action === "export") argv.push(...args);
   else if (args.length) argv.push("--", ...args);
+  if (!snapshot) return daemon.request(bin, argv, complete, on_event, signal);
   const child = spawn(bin, argv, {
     cwd: homedir(),
     env: {
@@ -113,40 +169,7 @@ export async function run_compiler(command, project, complete, on_event, signal,
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       signal.throwIfAborted();
-      if (snapshot) {
-        progress.push(line);
-        continue;
-      }
-      const event = JSON.parse(line);
-      if (event.event === "progress") {
-        progress.push(event.label.trim());
-        on_event?.({ state: "status", label: event.label });
-      } else if (event.event === "model") {
-        const response = await complete(
-          [
-            { role: "system", content: event.system },
-            {
-              role: "user",
-              content: typeof event.input === "string" ? event.input : JSON.stringify(event.input),
-            },
-          ],
-          undefined,
-          undefined,
-          undefined,
-          event.json_plan
-        );
-        const message = response?.choices?.[0]?.message?.content;
-        const content = Array.isArray(message)
-          ? message
-              .filter((part) => part?.type === "text")
-              .map((part) => part.text)
-              .join("")
-          : message;
-        if (typeof content !== "string" || !content.trim())
-          throw new Error("hushc needs a text model response");
-        signal.throwIfAborted();
-        child.stdin.write(JSON.stringify(content) + "\n");
-      } else throw new Error("Unknown hushc event");
+      progress.push(line);
     }
     const code = await finished;
     signal.throwIfAborted();
@@ -196,6 +219,181 @@ export async function run_compiler(command, project, complete, on_event, signal,
   }
 }
 
+// Hush runs builds sequentially over a private pipe. Live workers and
+// read-only queries have their own pipes and remain responsive during inference.
+export class CompilerDaemon {
+  tail = Promise.resolve();
+
+  get pid() {
+    return this.child?.pid;
+  }
+
+  request(bin, argv, complete, on_event, signal) {
+    // Cancelling a queued turn must not interrupt another project's build.
+    signal.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    this.tail = this.tail.then(async () => {
+      signal.removeEventListener("abort", cancel);
+      if (signal.aborted) return;
+      try {
+        resolve(await this.build(bin, argv, complete, on_event, signal));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    return promise;
+  }
+
+  async optimize(bin, project, parent, pid, session, sessions) {
+    // The initiating chat turn can finish while the compiler works. Never
+    // route a late result to a replacement supervisor for the same path.
+    const signal = new AbortController().signal;
+    const request = async (action, key) => {
+      const result = await this.request(
+        bin,
+        [action, project, "--bridge", String(key)],
+        null,
+        null,
+        signal
+      );
+      return JSON.parse(result.choices[0].message.content);
+    };
+    const { ticket } = await request("optimize", parent);
+    const process = this.child;
+    let report;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (this.stopped || !process || this.child !== process)
+        throw new Error("Compiler daemon exited.");
+      report = await request("optimization", ticket);
+    } while (report.running);
+    const timings = report.measurements
+      .map((item) => item.name + " " + (item.mean_ns / 1000).toFixed(2) + " µs")
+      .join(", ");
+    if (!report.candidate) return "Retained the current build. " + timings;
+    if (sessions.get(project) !== session || session.closing)
+      throw new Error("Live session changed.");
+    if (report.parent !== parent || !/^([0-9a-f]{64})$/.test(report.candidate))
+      throw new Error("Invalid promotion result.");
+    const result = await session.request(["promote", parent, pid, report.candidate], signal);
+    return "Promoted " + report.winner + ". " + timings + ". " + result.choices[0].message.content;
+  }
+
+  launch(bin) {
+    const child = spawn(bin, ["daemon"], {
+      cwd: homedir(),
+      env: {
+        ...process.env,
+        PATH: path.join(homedir(), ".cargo", "bin") + path.delimiter + process.env.PATH,
+      },
+      windowsHide: true,
+    });
+    this.child = child;
+    this.lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    this.diagnostics = "";
+    const failed = (error) => {
+      if (this.child === child)
+        this.diagnostics =
+          error.code === "ENOENT"
+            ? "Install hushc with cargo install --locked --path compiler from the Hush checkout."
+            : error.message;
+    };
+    child.on("error", failed);
+    child.stdin.on("error", failed);
+    child.stderr.setEncoding("utf8").on("data", (data) => {
+      if (this.child === child) this.diagnostics = (this.diagnostics + data).slice(-4096);
+    });
+    this.closed = new Promise((resolve) =>
+      child.once("close", () => {
+        if (this.child === child) this.child = null;
+        resolve();
+      })
+    );
+    return child;
+  }
+
+  async build(bin, argv, complete, on_event, signal) {
+    signal.throwIfAborted();
+    if (this.stopped) throw new Error("Compiler daemon stopped");
+    const child = this.child ?? this.launch(bin);
+    const pipes = [child, ...child.stdio];
+    for (const pipe of pipes) pipe.ref();
+    const cancel = () => child.kill();
+    signal.addEventListener("abort", cancel, { once: true });
+    let done = false;
+    const progress = [];
+    try {
+      this.diagnostics = "";
+      child.stdin.write(JSON.stringify(argv) + "\n");
+      while (true) {
+        const { value: line, done: ended } = await this.lines.next();
+        signal.throwIfAborted();
+        if (ended) {
+          await this.closed;
+          throw new Error(this.diagnostics.trim() || "hushc daemon exited during a build");
+        }
+        const event = JSON.parse(line);
+        if (event.event === "done") {
+          done = true;
+          if (event.error !== null) throw new Error(event.error);
+          return response(progress.join("\n"));
+        }
+        if (event.event === "progress") {
+          progress.push(event.label.trim());
+          on_event?.({ state: "status", label: event.label });
+        } else if (event.event === "model") {
+          const response = await complete(
+            [
+              { role: "system", content: event.system },
+              {
+                role: "user",
+                content:
+                  typeof event.input === "string" ? event.input : JSON.stringify(event.input),
+              },
+            ],
+            undefined,
+            undefined,
+            undefined,
+            event.json_plan
+          );
+          const message = response?.choices?.[0]?.message?.content;
+          const content = Array.isArray(message)
+            ? message
+                .filter((part) => part?.type === "text")
+                .map((part) => part.text)
+                .join("")
+            : message;
+          if (typeof content !== "string" || !content.trim())
+            throw new Error("hushc needs a text model response");
+          signal.throwIfAborted();
+          child.stdin.write(JSON.stringify(content) + "\n");
+        } else throw new Error("Unknown hushc event");
+      }
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      if (!done) {
+        // A cancelled model turn leaves the protocol mid-request. Do not
+        // replay it or let its eventual response reach another project.
+        if (!child.killed && child.exitCode === null) child.kill();
+        await this.closed;
+      } else {
+        // CLI harnesses may exit with an idle gateway. EOF ends the daemon.
+        for (const pipe of pipes) pipe.unref();
+      }
+    }
+  }
+
+  async stop() {
+    this.stopped = true;
+    if (this.child) {
+      this.child.kill();
+      await this.closed;
+    }
+  }
+}
+
 function response(content) {
   return { choices: [{ message: { role: "assistant", content } }] };
 }
@@ -203,8 +401,8 @@ function response(content) {
 // A gateway owns one persistent supervisor per project. Only the supervisor
 // can choose the executable and commit an artifact to the published paths.
 class LiveCompiler {
-  constructor(bin, project, remove) {
-    const child = (this.child = spawn(bin, ["live", project], {
+  constructor(bin, project, fresh, remove, changed) {
+    const child = (this.child = spawn(bin, ["live", project, ...(fresh ? ["--fresh"] : [])], {
       cwd: homedir(),
       windowsHide: true,
     }));
@@ -219,10 +417,13 @@ class LiveCompiler {
       diagnostics = error.message;
     });
     this.finished = new Promise((resolve) => {
-      child.once("close", () => {
+      child.once("close", (code) => {
+        this.closing = true;
         remove();
         this.pending?.reject(new Error(diagnostics.trim() || "Live session ended"));
-        resolve();
+        resolve(
+          code === 0 ? null : new Error(diagnostics.trim() || "Session stopped unexpectedly")
+        );
       });
     });
     createInterface({ input: child.stdout }).on("line", (line) => {
@@ -233,6 +434,19 @@ class LiveCompiler {
         const value = JSON.parse(line);
         if (typeof value.message !== "string")
           throw new Error(value.error || "Invalid supervisor response");
+        const state = value.message.match(
+          /^Live artifact ([a-f0-9]+) pid (\d+) tick \d+ paused (true|false)$/
+        );
+        if (state) {
+          const [, artifact, pid, paused] = state;
+          const label = (paused === "true" ? "Paused" : "Running") + " · " + artifact;
+          if (label !== this.label || pid !== this.pid) {
+            this.label = label;
+            this.pid = pid;
+            this.paused = paused === "true";
+            changed();
+          }
+        }
         pending.resolve(response(value.message));
       } catch (error) {
         pending.reject(error);
@@ -240,10 +454,25 @@ class LiveCompiler {
     });
   }
 
-  async request(command, signal) {
+  // A panel frame and a chat command can arrive together. Keep the line
+  // protocol ordered even after a rejected command.
+  request(command, signal) {
+    const next = (this.tail ?? Promise.resolve()).then(async () => {
+      const result = await this.exchange(command, signal);
+      if (["reload", "rollback", "promote"].includes(command[0]) && !this.closing)
+        await this.exchange(["status"], signal);
+      return result;
+    });
+    this.tail = next.catch(() => {});
+    return next;
+  }
+
+  async exchange(command, signal) {
+    signal.throwIfAborted();
     if (this.pending || this.closing) throw new Error("Another live operation is in progress.");
     if (command[0] === "stop") {
-      await this.stop();
+      const failure = await this.stop();
+      if (failure) throw failure;
       return response("Live session stopped.");
     }
     const cancel = () => {
@@ -253,7 +482,8 @@ class LiveCompiler {
     try {
       const result = await new Promise((resolve, reject) => {
         this.pending = { resolve, reject };
-        if (command[0] !== "live") this.child.stdin.write(command.join(" ") + "\n");
+        if (!["live", "fresh"].includes(command[0]))
+          this.child.stdin.write(command.join(" ") + "\n");
       });
       signal.throwIfAborted();
       return result;

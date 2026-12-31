@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'"
+  />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #101219;
+      color: #e6ebf6;
+      font: 14px system-ui;
+      margin: 0;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      color-scheme: dark;
+    }
+    header,
+    footer,
+    form,
+    section {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    header,
+    footer {
+      padding: 14px 18px;
+    }
+    header {
+      background: #1a1d27;
+      border-bottom: 1px solid #343744;
+    }
+    strong {
+      font-weight: 600;
+      color: #7de2ce;
+    }
+    code {
+      font:
+        12px ui-monospace,
+        monospace;
+      color: #b6c1d6;
+    }
+    #tick {
+      margin-right: auto;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      border-radius: 7px;
+      padding: 7px 11px;
+      border: 1px solid #404557;
+      background: #262b37;
+      color: inherit;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      background: #363d50;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    #pause {
+      background: #95ecd5;
+      color: #102621;
+      border-color: transparent;
+      min-width: 86px;
+      font-weight: 600;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      place-items: center;
+      padding: 18px;
+      background: radial-gradient(#303442 1px, transparent 1px) 0 0/16px 16px;
+    }
+    canvas {
+      object-fit: contain;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      image-rendering: pixelated;
+    }
+    footer {
+      border-top: 1px solid #343744;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    input {
+      width: 158px;
+    }
+    select {
+      width: 200px;
+    }
+    output {
+      padding: 0 18px 12px;
+      color: #aebbd2;
+      font-size: 13px;
+      max-height: 70px;
+      overflow: auto;
+      overflow-wrap: anywhere;
+    }
+    output.error {
+      color: #ffafa5;
+    }
+  </style>
+  <header>
+    <strong id="state">Connecting</strong><code id="id"></code><code id="tick"></code>
+    <button id="pause">Pause</button><button id="checkpoint">Save</button
+    ><button id="reload">Reload</button><button id="stop">Stop</button>
+  </header>
+  <main><canvas aria-label="Live application frame"></canvas></main>
+  <footer>
+    <form>
+      <input
+        aria-label="Application command"
+        placeholder="e.g. drop 310"
+        required
+        maxlength="110"
+      /><button>Send</button>
+    </form>
+    <section>
+      <select aria-label="Verified build"></select
+      ><button id="rollback">Roll back</button>
+    </section>
+  </footer>
+  <output aria-live="polite">Close this panel to keep running in Hush.</output>
+  <script src="gateway_preview_ui.js"></script>
+</html>

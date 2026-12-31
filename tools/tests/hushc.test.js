@@ -40,6 +40,7 @@ async function setup(t) {
   t.after(() => rm(project, { recursive: true, force: true }));
   await writeFile(path.join(project, "Math.md"), "Return the larger of two integers.");
   const gateway = new Gateway(project);
+  t.after(() => gateway.stop());
   gateway.state = "ready";
   const input = { model: "test", project, messages: [{ role: "user", content: "/hushc emit" }] };
   const events = [];
@@ -74,16 +75,77 @@ test("gateway runs real compiler, repairs invalid assembly and reuses it offline
     return reply([manifest, invalid, valid][requests.length - 1]);
   };
   await run();
+  const pid = gateway.compiler_daemon.pid;
+  assert.ok(pid);
   assert.match(requests[0].messages[1].content, /larger of two integers/);
   assert.match(requests[2].messages[1].content, /unsupported instruction/);
   assert.match(await readFile(path.join(project, ".hush", "maximum.s"), "utf8"), /csel/);
   assert.ok(events.some((e) => e.label?.includes("Emitted only")));
   await run();
   assert.equal(requests.length, 3);
+  assert.equal(gateway.compiler_daemon.pid, pid);
   await writeFile(path.join(project, "Math.md"), "Return maximum. Now 7 and -1 must give -1.");
   gateway.request = async () =>
     reply({ ...manifest, operations: [{ ...manifest.operations[0], tests: [[7, -1, -1, 0]] }] });
   await assert.rejects(run, /conflicting tests/);
+  await writeFile(path.join(project, "Math.md"), "Return the larger of two integers.");
+  await run();
+  assert.equal(gateway.compiler_daemon.pid, pid);
+  await gateway.stop();
+  assert.equal(gateway.compiler_daemon.pid, undefined);
+});
+
+test("queued projects share a daemon without sharing model replies or cancellation", async (t) => {
+  const { gateway, project, run } = await setup(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let count = 0;
+  gateway.request = async () => {
+    if (!count++) {
+      started.resolve();
+      await release.promise;
+      return reply(manifest);
+    }
+    return reply(valid);
+  };
+  const first = run();
+  await started.promise;
+  const pid = gateway.compiler_daemon.pid;
+  const other = await mkdtemp(path.join(tmpdir(), "other hush "));
+  t.after(() => rm(other, { recursive: true, force: true }));
+  await writeFile(path.join(other, "Math.md"), "Other project. Maximum of the two integers.");
+  const queued = (controller) =>
+    gateway.compiler_daemon.request(
+      process.env.HUSHC_BIN || path.resolve("compiler/target/debug/hushc"),
+      ["emit", other, "--bridge"],
+      async (messages) => {
+        if (messages[1].content.includes("Other project"))
+          return reply({ ...manifest, name: "other" });
+        return reply(valid);
+      },
+      null,
+      controller.signal
+    );
+  const cancel = new AbortController();
+  const dropped = queued(cancel);
+  const second = queued(new AbortController());
+  cancel.abort(new Error("cancel queued"));
+  try {
+    await assert.rejects(dropped, /cancel queued/);
+    assert.equal(gateway.compiler_daemon.pid, pid);
+  } finally {
+    release.resolve();
+  }
+  await Promise.all([first, second]);
+  for (const [folder, name] of [
+    [project, "math"],
+    [other, "other"],
+  ])
+    assert.equal(
+      JSON.parse(await readFile(path.join(folder, ".hush", "manifest.json"), "utf8")).name,
+      name
+    );
+  assert.equal(gateway.compiler_daemon.pid, pid);
 });
 
 test("compiler stops after three repairs", async (t) => {
@@ -106,8 +168,14 @@ test("stopping a compiler turn cancels the pending completion", async (t) => {
   };
   const pending = run();
   await started.promise;
+  const pid = gateway.compiler_daemon.pid;
   await gateway.invoke("stop", input.run_id);
   await assert.rejects(pending, /Stopped/);
+  let index = 0;
+  gateway.request = async () => reply(index++ ? valid : manifest);
+  input.run_id = "retry";
+  await run();
+  assert.ok(gateway.compiler_daemon.pid && gateway.compiler_daemon.pid !== pid);
 });
 
 test(
@@ -1075,7 +1143,19 @@ test(
 
 test("artifact and live commands accept only explicit local operations", () => {
   const parse = (content) => compiler_command([{ role: "user", content }]);
-  for (const action of ["live", "status", "history", "reload", "pause", "stop"]) {
+  for (const action of [
+    "live",
+    "preview",
+    "fresh",
+    "checkpoint",
+    "optimize",
+    "optimization",
+    "status",
+    "history",
+    "reload",
+    "pause",
+    "stop",
+  ]) {
     assert.deepEqual(parse("/hushc " + action), [action]);
     assert.throws(() => parse("/hushc " + action + " extra"));
   }
@@ -1131,7 +1211,15 @@ test(
     open();
     const id = (await send("history")).split(" ")[0];
     await assert.rejects(send("reload"), /live first/);
-    assert.ok((await send("live")).includes(id));
+    await assert.rejects(send("optimize"), /live first/);
+    await assert.rejects(send("preview"), /Hush Desktop/);
+    let opened;
+    gateway.open_preview = (root) => {
+      opened = root;
+    };
+    assert.ok((await send("preview")).includes(id));
+    assert.equal(opened, project);
+    await new Promise((resolve) => setTimeout(resolve, 120));
     await assert.rejects(send("live"), /already running/);
     await assert.rejects(send("input missing"), /unknown command/);
     const paused = await send("pause");
@@ -1139,12 +1227,114 @@ test(
     await assert.rejects(send("rollback 0000000000000000"), /unknown artifact/);
     assert.equal(await send("status"), paused);
     assert.match(await send("reload"), /Reload committed/);
+    const frame = async () => {
+      const result = await gateway.compiler_sessions
+        .get(project)
+        .request(["frame"], gateway.controller.signal);
+      return result.choices[0].message.content;
+    };
+    const [image, saved] = await Promise.all([frame(), send("checkpoint")]);
+    assert.match(image, /frame 128 128 [1-9]\d* true [0-9a-f]+$/);
+    assert.equal(image.split(" ").at(-1).length, 128 * 128 * 6);
+    assert.match(saved, /Saved artifact/);
     await gateway.stop();
     open();
+    for (const name of ["Canvas.md", "hushc.lock"])
+      await copyFile(
+        path.join("compiler/examples/migration/evolved", name),
+        path.join(project, name)
+      );
+    execFileSync(process.env.HUSHC_BIN || path.resolve("compiler/target/debug/hushc"), [
+      "build",
+      project,
+    ]);
+    const latest = (await send("history")).split(" ")[0];
+    assert.notEqual(latest, id);
+    const resumed = await send("live");
+    assert.ok(resumed.includes(id));
+    assert.equal(resumed.split(" tick ")[1], paused.split(" tick ")[1]);
+    assert.notEqual(resumed, paused);
+    assert.equal(await frame(), image);
+    await assert.rejects(send("optimize"), /reload the published build/);
+    const session = gateway.compiler_sessions.get(project);
+    await assert.rejects(
+      session.request(["promote", id, "0", latest], gateway.controller.signal),
+      /stale benchmark/
+    );
+    assert.equal(await frame(), image);
+    await send("stop");
+    const file = path.join(project, ".hush", "session");
+    const damaged = await readFile(file);
+    damaged[damaged.length - 1] ^= 1;
+    await writeFile(file, damaged);
+    await assert.rejects(send("live"), /checksum mismatch/);
+    assert.deepEqual(await readFile(file), damaged);
+    assert.ok((await send("fresh")).includes(latest));
+    await send("stop");
     assert.ok((await send("rollback " + id)).includes(id));
     assert.match(await send("verify"), /Verified/);
     await send("live");
     await send("stop");
     await assert.rejects(send("status"), /live first/);
+  }
+);
+
+test(
+  "background optimization keeps a running world responsive and rejects stale promotion",
+  { skip: !can_build },
+  async (t) => {
+    const { execFileSync } = await import("node:child_process");
+    const { copyFile } = await import("node:fs/promises");
+    const { project, gateway, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    for (const name of ["Canvas.md", "hushc.lock"])
+      await copyFile(
+        path.join("compiler/examples/migration/initial", name),
+        path.join(project, name)
+      );
+    const bin = process.env.HUSHC_BIN || path.resolve("compiler/target/debug/hushc");
+    execFileSync(bin, ["build", project], { stdio: "pipe" });
+    gateway.request = async () => assert.fail("optimizer requested a model");
+    const send = async (action) => {
+      input.messages[0].content = "/hushc " + action;
+      return (await run()).choices[0].message.content;
+    };
+    const first = await send("live");
+    const worker = gateway.compiler_sessions.get(project);
+    const initial = worker.pid;
+    assert.match(await send("optimize"), /Benchmarking/);
+    const job = gateway.compiler_daemon.optimizing;
+    await assert.rejects(send("optimize"), /in progress/);
+    assert.match(await send("reload"), /Reload committed/);
+    const replacement = worker.pid;
+    assert.notEqual(initial, replacement);
+    assert.match(await send("status"), /paused false/);
+    await job;
+    const result = await send("optimization");
+    assert.match(result, /stale benchmark|Retained/);
+    const latest = await send("status");
+    assert.equal(worker.pid, replacement);
+    assert.equal(latest.split(" pid ")[0], first.split(" pid ")[0]);
+    assert.ok(Number(latest.match(/tick (\d+)/)[1]) > Number(first.match(/tick (\d+)/)[1]));
+    const report = JSON.parse(
+      await readFile(path.join(project, ".hush", "optimization.json"), "utf8")
+    );
+    assert.equal(report.measurements.length, 3);
+    for (const item of report.measurements) assert.equal(item.rounds_ns.length, 5);
+    await assert.rejects(
+      worker.request(
+        ["promote", report.parent, initial, report.candidate || report.parent],
+        gateway.controller.signal
+      ),
+      /stale benchmark/
+    );
+    await assert.rejects(
+      worker.request(
+        ["promote", report.parent, replacement, report.parent],
+        gateway.controller.signal
+      ),
+      /unmeasured/
+    );
+    assert.equal(worker.pid, replacement);
   }
 );

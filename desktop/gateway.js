@@ -14,7 +14,7 @@ import {
 } from "./gateway_runtime.js";
 import { discover_models } from "./gateway_providers.js";
 import { price_usage, research_model, subscription_usage } from "./gateway_usage.js";
-import { compiler_command, run_compiler } from "./gateway_compiler.js";
+import { CompilerDaemon, compiler_command, run_compiler } from "./gateway_compiler.js";
 import { build_project } from "./gateway_build.js";
 import { bound_context, cache_messages, context_limits, record_usage } from "./gateway_context.js";
 import { TaskBudget, TaskBudgetError } from "./gateway_tasks.js";
@@ -126,6 +126,7 @@ export class Gateway {
   controller = new AbortController();
   runs = new Map();
   compiler_sessions = new Map();
+  compiler_daemon = new CompilerDaemon();
   state = "starting";
   catalog_due = 0;
   catalog_refresh = null;
@@ -161,7 +162,10 @@ export class Gateway {
   }
 
   async shutdown() {
-    await Promise.all([...this.compiler_sessions.values()].map((session) => session.stop()));
+    await Promise.all([
+      this.compiler_daemon.stop(),
+      ...[...this.compiler_sessions.values()].map((session) => session.stop()),
+    ]);
     await stop_child(this.proxy);
     await stop_child(this.database);
   }
@@ -812,14 +816,19 @@ export class Gateway {
             const command = compiler;
             try {
               if (command) {
+                const preview = command[0] === "preview";
+                if (preview && !this.open_preview)
+                  throw new Error("Preview requires Hush Desktop.");
                 result = await run_compiler(
-                  command,
+                  preview ? [this.compiler_sessions.has(project) ? "status" : "live"] : command,
                   project,
                   complete,
                   on_event,
                   signal,
-                  this.compiler_sessions
+                  this.compiler_sessions,
+                  this.compiler_daemon
                 );
+                if (preview) await this.open_preview(project);
               } else {
                 const agent = new Agent(project, complete, on_event, signal, research);
                 result = await agent.run(input.messages, checkpoint);

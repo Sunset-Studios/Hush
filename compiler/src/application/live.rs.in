@@ -38,7 +38,7 @@ mod live {
             return Ok(false);
         }
         let words = mode.split_whitespace().collect::<Vec<_>>();
-        let ["prepare", paused, size] = words.as_slice() else {
+        let ["prepare" | "restart" | "promote", paused, size] = words.as_slice() else {
             return Err("invalid live session".into());
         };
         let paused = paused.parse::<bool>().map_err(|e| e.to_string())?;
@@ -48,7 +48,18 @@ mod live {
             .filter(|n| (1..=MAX_BYTES).contains(n))
             .ok_or("invalid checkpoint length")?;
         let mut input = io::stdin().lock().take(size as u64);
-        if let Err(error) = restore_from(w, &mut input) {
+        if words[0] == "promote" {
+            // A renderer-only replacement must preserve every byte of the
+            // current world, even if it changed since the timing run.
+            let mut saved = Vec::with_capacity(size);
+            input.read_to_end(&mut saved).map_err(|e| e.to_string())?;
+            restore_from(w, saved.as_slice(), true)?;
+            let mut restored = Vec::with_capacity(size);
+            full_checkpoint(w, &mut restored)?;
+            if saved != restored {
+                return Err("optimization changed live state".into());
+            }
+        } else if let Err(error) = restore_from(w, &mut input, words[0] == "restart") {
             io::copy(&mut input, &mut io::sink()).map_err(|e| e.to_string())?;
             return Err(error);
         }
@@ -79,10 +90,16 @@ mod live {
     pub(super) fn freeze(
         w: &World,
         paused: bool,
+        command: &str,
         rx: &std::sync::mpsc::Receiver<String>,
     ) -> Result<bool, String> {
         let mut bytes = Vec::new();
-        if checkpoint(w, &mut bytes).is_err() || bytes.len() > MAX_BYTES {
+        let result = if command != "reload" {
+            full_checkpoint(w, &mut bytes)
+        } else {
+            checkpoint(w, &mut bytes)
+        };
+        if result.is_err() || bytes.len() > MAX_BYTES {
             bytes.clear();
         }
         {
@@ -92,6 +109,7 @@ mod live {
                 .and_then(|_| out.flush())
                 .map_err(|e| e.to_string())?;
         }
+        if command == "__hush_save" { return Ok(true); }
         if !matches!(rx.recv(), Ok(line) if line == "resume") {
             return Ok(false);
         }

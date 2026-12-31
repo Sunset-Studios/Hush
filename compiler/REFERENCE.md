@@ -148,7 +148,12 @@ following commands use the local compiler without requesting a new plan.
 | Hush command | Effect |
 | --- | --- |
 | `/hushc history` | List build IDs, publication state, executable name, type and archive time, newest first. |
-| `/hushc live` | Recheck and start the published application in a managed background session. |
+| `/hushc live` | Resume the saved application or start the published build on first use. |
+| `/hushc preview` | Open or focus the desktop panel for this project, starting the session if needed. |
+| `/hushc checkpoint` | Save the worker state now and report its build and tick. |
+| `/hushc optimize` | [Benchmark alternate renderers](#optimize-a-live-canvas) and promote a verified winner. |
+| `/hushc optimization` | Report background progress or the latest result for this session. |
+| `/hushc fresh` | Start the published application from scratch, replacing the saved session. Stop a running session first. |
 | `/hushc status` | Show active ID, worker PID, simulation tick and pause state. |
 | `/hushc input drop 310` | Send the sandbox's drop command. Substitute any declared canvas action with an optional number. |
 | `/hushc pause` | Toggle pause and report the current state. |
@@ -164,12 +169,47 @@ supervisor resumes the original worker and republishes its saved files.
 A rejected explicit rollback keeps the existing selection. Saved versions
 passed their own tests and may still be incompatible with the current world.
 
-After restarting Hush, use history, rollback and verify, then start a fresh
-session with live. Rollback restores the executable, graph, test suite,
-manifest, generated code, assembly, IR and any archived compiler-side plan.
-Your editable Markdown and project-level lock file stay unchanged. The next
-build uses the current sources. A restart begins a new simulation. To
-persist simulation data use the application's checkpoint features separately.
+Right-click Hush in the menu bar or system tray and choose **Live applications**.
+The selected project can start or resume its verified application. Each active
+checkout has its own submenu with the build ID, running or paused state,
+preview, pause or resume, checkpoint, reload and save-and-stop controls.
+Use **Reload published build** after a successful build. A failed migration
+keeps the old worker. Use the preview to choose a specific rollback target.
+
+Hush starts one `hushc daemon` per gateway on the first compile or optimization request.
+Build, test, emit, rebuild, run and export share a private stdin/stdout pipe
+and execute sequentially. Each request reloads project files and constructs
+a fresh compiler context. Model requests go through the initiating Hush turn.
+Verify, inspect, history and artifact restoration use independent CLI calls.
+Live sessions remain available during model calls. Cancelling a queued build
+leaves the active one alone. Cancelling the active build ends its daemon.
+The next request starts a new one. Hush never automatically replays an
+interrupted build. Quitting Hush releases the daemon and saves live sessions.
+Update older installations with `cargo install --locked --path compiler`
+and restart Hush after replacing the compiler.
+
+The desktop panel displays RGB frames from the running native worker at up
+to ten previews per second. Use its buttons to pause, resume, save, reload,
+stop or roll back. Enter a command such as `drop 310` to send input. Closing
+the panel leaves the worker running. Reopen it with `/hushc preview`.
+
+Hush saves one session per project in `.hush/session` every five seconds,
+after inputs and switches, and at orderly shutdown. On restart, use
+`/hushc preview` or `/hushc live`. Hush checks the file checksum, revalidates
+the saved executable and tests a step on scratch state. A newer published
+build waits for an explicit reload. If recovery fails, keep a copy of the
+session before using `/hushc fresh`. Abrupt termination can lose recent ticks.
+
+Rebuilt applications preserve all typed rows, shared state, tick and pause
+state on restart. Native contexts are recreated from typed data. Private
+library memory and external resources are outside the snapshot. Older
+workers save only migration fields and need a rebuild for graphical preview.
+
+Offline rollback moves the last session to `.hush/session.previous` (one
+backup) and selects the restored build for a new simulation. Rollback
+restores the executable, graph, test suite, manifest, generated code,
+assembly, IR and archived compiler plan. Editable Markdown and the
+project-level lock stay unchanged.
 
 The compiler keeps distinct bundles under `.hush/artifacts/` with no automatic
 pruning. Keep this directory private along with the rest of the project cache.
@@ -181,7 +221,8 @@ need one rebuild to enter history.
 
 For CLI use, run `hushc history PROJECT`, `hushc rollback PROJECT ID` or
 `hushc live PROJECT`. The last command accepts one command per line, such as
-`status`, `input drop 310`, `pause`, `reload`, `rollback ID` and `quit`.
+`status`, `checkpoint`, `input drop 310`, `pause`, `reload`, `rollback ID` and `quit`.
+Use `hushc live PROJECT --fresh` to replace a saved session.
 It reports JSON replies on stdout and a terminal preview on stderr. Use
 one managed session per project. Hush stops its workers on Gateway shutdown.
 This workflow is separate from a standalone `build/program --live` process
@@ -190,6 +231,41 @@ and does not control an SDL window.
 On Apple Silicon, build the checkout compiler and run
 `HUSHC_EVIDENCE="$(mktemp -d)" HUSHC_EVOLUTION=history bash tools/tests/hushc_live.sh`
 to exercise both English projects through Qwen, including a Gateway restart.
+
+## Optimize a live canvas
+
+Start the current verified build with `/hushc live` or `/hushc preview`.
+Load a representative scene, then choose **Optimize in background** in the
+project's tray submenu or send `/hushc optimize`. This opts into one comparison
+and automatic promotion. The daemon runs one benchmark job at a time. Older
+artifacts need a rebuild and reload to retain the linker inputs.
+
+The daemon compiles two renderer variants from the verified runtime, object
+files and static libraries. One paints disks and rectangles as horizontal
+spans. The other also clears only the region touched on each row in the
+previous frame. Both rerun the saved checks in private directories. A
+benchmark replays the typed checkpoint from the session with no new input.
+It compares full typed state and RGB bytes at frames 0, 1, 8 and 128.
+
+Five rounds rotate the execution order. Each run measures 120 simulation
+and drawing steps after eight warmups, excluding process startup, checkpoint
+I/O, window presentation and IPC. A candidate must beat the baseline in at
+least four rounds, lower the median of the mean frame times by at least 5%,
+and keep the median p95 frame time at or below baseline. The fastest
+qualifying variant wins. Results apply to the sampled scene. They cannot
+guarantee performance or equivalence on every input.
+
+Check **Optimization status** or `/hushc optimization` for the outcome.
+`.hush/optimization.json` records the last completed measurements and any
+winning candidate ID. A benchmark win alone does not confirm a live switch.
+The supervisor rechecks the candidate, the running worker and published
+build, then freezes the current world. It checks a byte-for-byte checkpoint
+round trip and a scratch step before replacing the executable, graph and
+session together. Incompatible changes leave the original worker running.
+Use `/hushc status` to confirm the active ID or `/hushc rollback ID` to return
+to a previous build. Optimized builds keep their selected renderer across
+restarts. Rebuild the baseline before another comparison. Archived linker
+inputs and winning bundles require additional project storage.
 
 ## Protect behavior across edits
 

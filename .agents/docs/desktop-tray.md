@@ -21,6 +21,16 @@ test window, regardless of tray settings.
   If the panel is closed, the tray stays active and the next open creates it again.
   The native menu's **Quit** action exits the app.
 
+## Live applications
+
+The native **Live applications** submenu uses the selected checkout and
+all active Gateway compiler sessions. It shows the verified artifact and
+pause state. Menu actions use the same serialized supervisor requests as
+chat and preview. macOS and Windows rebuild the menu on right-click.
+Linux refreshes its installed menu after project and session changes.
+Run `node_modules/.bin/electron tools/tests/hushc_preview.mjs` with a built
+debug compiler to exercise native menu actions and compare restored pixels.
+
 ## Application integration
 
 The panel loads the same application entry point as a regular desktop window,

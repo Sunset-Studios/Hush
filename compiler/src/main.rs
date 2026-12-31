@@ -847,6 +847,56 @@ fn main() -> Result<()> {
             _ => args.push(arg),
         }
     }
+    if args == ["daemon"] {
+        return daemon();
+    }
+    execute(args, model, arch, optimize)
+}
+
+// The gateway owns both ends of the conversation. While a build is in
+// progress the only permitted input is a reply to a model request.
+fn daemon() -> Result<()> {
+    let mut background = semantic::archive::tuning::Background::default();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if io::stdin().read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let result = (|| -> Result<()> {
+            let args: Vec<String> = serde_json::from_str(&line)?;
+            let [action, project, bridge, ..] = args.as_slice() else {
+                bail!("expected a bridge command")
+            };
+            if matches!(action.as_str(), "optimize" | "optimization") {
+                ensure!(
+                    args.len() == 4 && Path::new(project).is_absolute() && bridge == "--bridge",
+                    "invalid optimization request"
+                );
+                return background.request(action, project, &args[3]);
+            }
+            ensure!(
+                matches!(
+                    action.as_str(),
+                    "build" | "test" | "emit" | "rebuild" | "run" | "export"
+                ) && Path::new(project).is_absolute()
+                    && bridge == "--bridge",
+                "invalid daemon command"
+            );
+            execute(args, None, None, true)
+        })();
+        let error = result.err().map(|e| format!("{e:#}"));
+        println!("{}", json!({"event":"done","error":error}));
+        io::stdout().flush()?;
+    }
+}
+
+fn execute(
+    mut args: Vec<String>,
+    model: Option<String>,
+    arch: Option<String>,
+    optimize: bool,
+) -> Result<()> {
     if args == ["help", "spec"] {
         start::guide();
         return Ok(());

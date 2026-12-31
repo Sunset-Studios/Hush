@@ -121,6 +121,9 @@ async function verify_history() {
       );
   }
   await build("initial", brief(false));
+  const daemon = gateway.compiler_daemon.pid;
+  assert.ok(daemon);
+  console.log("Compiler daemon", daemon);
   const first = await current();
   await local("live");
   if (foreign) {
@@ -151,11 +154,17 @@ async function verify_history() {
   assert.ok(updated.includes(revised) && updated.endsWith(frozen.split(" tick ")[1]));
   assert.match(await local("rollback " + first), /Reload committed/);
   check_files("initial");
+  assert.equal(gateway.compiler_daemon.pid, daemon);
+  console.log("Reused compiler daemon", daemon);
   await gateway.stop();
+  assert.equal(gateway.compiler_daemon.pid, undefined);
   gateway = new Gateway(file(".gateway-cache"));
   gateway.state = "ready";
   gateway.request = async () => assert.fail("unexpected model request after restart");
   assert.equal(await current(), first);
+  const resumed = await local("live");
+  assert.ok(resumed.includes(first) && resumed.endsWith(frozen.split(" tick ")[1]));
+  await local("stop");
   renameSync(binary, file("retired"));
   assert.match(await local("rollback " + revised), /Restored verified artifact/);
   check_files("revised");
