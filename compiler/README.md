@@ -53,6 +53,11 @@ In `Canvas.md`, you can also [use a discovered function](REFERENCE.md#use-a-func
 in an expression like `16 * curve(progress)`. Run `hushc verify my-app curve`
 to recheck its examples independently.
 
+Give each item a stable name to [keep state across collection changes](REFERENCE.md#keep-object-identities-across-builds).
+The saved Lamps example reorders both collections and adds a new row while the original dots keep following the same lamps. The [next revision](examples/migration/evolved/Canvas.md) shows how to [convert a field and redirect a reference](REFERENCE.md#evolve-a-schema) when a lamp disappears.
+
+For a [pendulum playground](REFERENCE.md#build-a-pendulum-playground), name disks and rigid rods in [Physics.md](examples/pendulum/Physics.md). Live reload keeps moving disks by name when their order changes.
+
 Try the [sandbox brief](examples/sandbox/Canvas.md) to [discover a library session](REFERENCE.md#discover-a-native-session-for-a-collection) from one description.
 
 ## How changes work
@@ -61,6 +66,15 @@ hushc tracks dependencies between functions and remembers verified examples
 and [properties](REFERENCE.md#protect-behavior-across-edits). When you edit
 the Markdown, it reuses unchanged compiled functions and reruns the checks.
 If a change breaks a saved requirement, the last verified executable stays in place.
+For a running terminal app, [reload](REFERENCE.md#reload-a-running-application)
+also tests the new executable against the live checkpoint. A rejected migration
+returns control to the original process at the same tick.
+
+In Hush agent chat, use `/hushc history` and `/hushc rollback ID` to
+[recover an archived build](REFERENCE.md#manage-builds-from-hush) after a
+restart. Use `/hushc live` to start a managed session, `/hushc reload` to try
+a new build, and `/hushc stop` to end it. A rejected managed reload also
+restores the previous build on disk.
 
 ## Tutorial — Build a scoreboard
 

@@ -58,7 +58,16 @@
       {
         "id":"sqlite.load","doc":"to restore saved state",
         "command":"load","default":"state.sqlite",
-        "hooks":{"load":{
+        "hooks":{"checkpoint_size":{
+          "locals":{"db":"sqlite3 *","stmt":"sqlite3_stmt *"},
+          "steps":[
+            {"call":"sqlite3_open_v2","args":{"filename":"ctx->path","ppDb":"&db","flags":"SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW","zVfs":"NULL"},"expect":"SQLITE_OK"},
+            {"call":"sqlite3_prepare_v2","args":{"db":"db","zSql":"\"SELECT length(payload) FROM hushc_checkpoint WHERE id=1 AND typeof(payload)='blob'\"","nByte":"-1","ppStmt":"&stmt","pzTail":"NULL"},"expect":"SQLITE_OK"},
+            {"call":"sqlite3_step","args":["stmt"],"expect":"SQLITE_ROW"},
+            {"call":"sqlite3_column_int64","args":["stmt","0"],"out":"ctx->len"}
+          ],
+          "cleanup":[{"call":"sqlite3_finalize","args":["stmt"]},{"call":"sqlite3_close_v2","args":["db"]}]
+        },"load":{
           "locals":{"db":"sqlite3 *","stmt":"sqlite3_stmt *","blob":"const void *"},
           "steps":[
             {"call":"sqlite3_open_v2","args":{"filename":"ctx->path","ppDb":"&db","flags":"SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW","zVfs":"NULL"},"expect":"SQLITE_OK"},

@@ -16,6 +16,7 @@ mod spec;
 mod ssa;
 mod start;
 mod structured;
+mod supervisor;
 mod target;
 mod units;
 
@@ -153,6 +154,9 @@ impl Compiler {
                 application::FOREIGN,
                 application::FOREIGN_MEMORY.as_str(),
                 application::CANVAS,
+                application::PHYSICS,
+                application::ROW_IDS,
+                application::evolution::PROMPT,
                 application::batch::SESSION,
                 application::batch::ARGUMENTS,
                 application::batch::RECORDS,
@@ -586,9 +590,9 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
             == 1 + usize::from(docs.contains_key("Features.md"))
                 + usize::from(docs.contains_key("Library.md"))
                 + usize::from(docs.contains_key("Foreign.md"))
-            && let Some((name, brief)) = docs
-                .iter()
-                .find(|(key, _)| matches!(key.as_str(), "Application.md" | "Canvas.md"))
+            && let Some((name, brief)) = docs.iter().find(|(key, _)| {
+                matches!(key.as_str(), "Application.md" | "Canvas.md" | "Physics.md")
+            })
             && !brief.trim_start().starts_with("# Program ")
         {
             let (brief, inline) = brief
@@ -799,6 +803,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         let history = directory(&self.cache.join("history"))?;
         save(&history.join(format!("{}.json", hash(&program)?)), &json)?;
         save(&self.cache.join("manifest.json"), &json)?;
+        let cached_plan = lockfile.is_some() && self.bridge;
         if let Some(bytes) = lockfile {
             if self.bridge {
                 save(&self.cache.join("hushc.lock"), &bytes)?
@@ -810,7 +815,7 @@ For temporary records declare top-level "structures":[{"id":"pair","fields":["le
         } else {
             fs::rename(self.cache.join("pending"), self.cache.join("input"))?;
         }
-        graph.publish(self, dir, &path)?;
+        graph.publish(self, dir, &path, cached_plan)?;
         if self.native {
             Ok(path)
         } else {
@@ -862,7 +867,17 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             action.as_str(),
-            "build" | "emit" | "test" | "run" | "rebuild" | "export" | "inspect" | "verify"
+            "build"
+                | "emit"
+                | "test"
+                | "run"
+                | "rebuild"
+                | "export"
+                | "inspect"
+                | "verify"
+                | "history"
+                | "rollback"
+                | "live"
         ),
         "unknown command '{action}'. Try hushc --help"
     );
@@ -883,6 +898,9 @@ fn main() -> Result<()> {
         root
     };
     let cache = directory(&root.join(".hush"))?;
+    if matches!(action.as_str(), "history" | "rollback" | "live") {
+        return semantic::archive::command(&root, &cache, action, extra);
+    }
     if action == "verify" {
         ensure!(extra.len() <= 1, "use hushc verify PROJECT [OP]");
         return semantic::verify(&root, &cache, extra.first());

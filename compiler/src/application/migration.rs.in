@@ -1,0 +1,235 @@
+/* evolution */
+fn keyed() -> bool {
+    !SIGNATURE.is_empty() || POOL.is_some() || !GROUPS[0].migration.ids.is_empty()
+}
+
+impl Group {
+    fn key(&self, index: usize) -> std::borrow::Cow<'static, str> {
+        if self.migration.ids.is_empty() {
+            std::borrow::Cow::Owned(format!("#{index}"))
+        } else {
+            std::borrow::Cow::Borrowed(self.migration.ids[index])
+        }
+    }
+}
+
+fn export_rows(w: &World, mut out: impl Write) -> io::Result<()> {
+    let rows = World::ordered(&w.rows, w.grid.as_ref());
+    let groups = GROUPS.iter().filter(|g| !g.migration.columns.is_empty());
+    writeln!(out, "hush2 {DOMAIN} {} {}", w.tick, groups.clone().count())?;
+    for g in groups {
+        write!(out, "{} {}", g.migration.name, g.count)?;
+        for &(slot, target) in g.migration.columns {
+            write!(out, " {}:{target}", FIELDS[slot])?;
+        }
+        writeln!(out)?;
+        for (i, row) in rows[g.range(N)].iter().enumerate() {
+            write!(out, "{}", g.key(i))?;
+            for &(slot, target) in g.migration.columns {
+                if target.is_empty() {
+                    write!(out, " {:?}", row[slot])?;
+                } else {
+                    let dest = GROUPS.iter().find(|d| d.migration.name == target).unwrap();
+                    write!(out, " {}", dest.key(row[slot] as usize))?;
+                }
+            }
+            writeln!(out)?;
+        }
+    }
+    out.flush()
+}
+
+fn record(input: &mut impl BufRead) -> Result<Vec<String>, String> {
+    use std::io::Read;
+    let mut line = String::new();
+    input
+        .take(1536)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    if !line.ends_with('\n') {
+        return Err("invalid or truncated migration record".into());
+    }
+    Ok(line.split_whitespace().map(String::from).collect())
+}
+
+fn import_rows(w: &mut World, input: &mut impl BufRead, header: &[String]) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if header.len() != 4 || header[0] != "hush2" || header[1] != DOMAIN {
+        return Err("incompatible migration domain".into());
+    }
+    let tick = header[2]
+        .parse::<u64>()
+        .ok()
+        .filter(|t| *t <= i64::MAX as u64)
+        .ok_or("invalid tick")?;
+    let count = header[3]
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=16).contains(n))
+        .ok_or("invalid group count")?;
+    let mut lookup = BTreeMap::new();
+    for g in GROUPS {
+        let ids = (0..g.count)
+            .map(|i| (g.key(i), i))
+            .collect::<BTreeMap<_, _>>();
+        lookup.insert(g.migration.name, (g, ids));
+    }
+    let mut seen = BTreeSet::new();
+    let mut removed = BTreeSet::new();
+    let mut redirected = BTreeSet::new();
+    let mut total = 0usize;
+    let mut resumed = 0;
+    let mut rows = w.rows.clone();
+    for _ in 0..count {
+        let schema = record(input)?;
+        if !(3..=18).contains(&schema.len()) || !seen.insert(schema[0].clone()) {
+            return Err("invalid or duplicate collection".into());
+        }
+        let n = schema[1]
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=250000).contains(n))
+            .ok_or("invalid collection size")?;
+        total += n;
+        if total > 250000 {
+            return Err("too many migration rows".into());
+        }
+        let dest = lookup.get(schema[0].as_str());
+        let mut fields = BTreeSet::new();
+        let mut mapped = BTreeSet::new();
+        let mut columns = Vec::new();
+        for spec in &schema[2..] {
+            let (name, target) = spec.split_once(':').ok_or("invalid migration field")?;
+            if !fields.insert(name) {
+                return Err("duplicate migration field".into());
+            }
+            let (name, scale, offset) = RENAMES
+                .iter()
+                .find(|r| r.0 == schema[0] && r.1 == name)
+                .map_or((name, 1., 0.), |r| (r.2, r.3, r.4));
+            if !mapped.insert(name) {
+                return Err("ambiguous migration fields".into());
+            }
+            if !target.is_empty() && (scale != 1. || offset != 0.) {
+                return Err("cannot convert an object reference numerically".into());
+            }
+            let column = dest.and_then(|(g, _)| {
+                g.migration
+                    .columns
+                    .iter()
+                    .find(|(slot, _)| FIELDS[*slot] == name)
+            });
+            if column.is_some_and(|&(_, next)| next != target) {
+                return Err(format!(
+                    "incompatible reference type for {}.{name}",
+                    schema[0]
+                ));
+            }
+            columns.push((column.map(|c| c.0), target, scale, offset));
+        }
+        if RENAMES
+            .iter()
+            .any(|r| r.0 == schema[0] && !mapped.contains(r.2))
+        {
+            return Err(format!("missing rename source in {}", schema[0]));
+        }
+        if DOMAIN != "canvas"
+            && dest.is_none_or(|(g, _)| {
+                fields.len() != g.migration.columns.len()
+                    || columns.iter().any(|(slot, ..)| slot.is_none())
+            })
+        {
+            return Err("incompatible session fields".into());
+        }
+        let mut keys = BTreeSet::new();
+        for _ in 0..n {
+            let row = record(input)?;
+            if row.len() != columns.len() + 1 || row[0].len() > 32 || !keys.insert(row[0].clone()) {
+                return Err("invalid or duplicate migration ID".into());
+            }
+            if dest.is_some_and(|(g, _)| {
+                !g.migration.columns.is_empty()
+                    && g.migration.ids.is_empty() != row[0].starts_with('#')
+            }) {
+                return Err(format!("identity mode changed for {}", schema[0]));
+            }
+            let idx = dest.and_then(|(g, ids)| ids.get(row[0].as_str()).map(|i| g.start + i));
+            if idx.is_none()
+                && let Some(rule) = DELETIONS.iter().find(|d| d.0 == schema[0])
+            {
+                if rule.1 {
+                    return Err(format!("deletion forbidden for {}.{}", schema[0], row[0]));
+                }
+                if !rule.2.is_empty() {
+                    removed.insert((rule.0, row[0].clone()));
+                }
+            }
+            resumed += usize::from(idx.is_some());
+            for (&(slot, target, scale, offset), s) in columns.iter().zip(&row[1..]) {
+                let value = if target.is_empty() {
+                    let x = s
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("invalid numeric state")?;
+                    let converted = if scale == 1. && offset == 0. {
+                        x
+                    } else {
+                        x * scale + offset
+                    };
+                    if !converted.is_finite() {
+                        return Err("migration conversion overflow".into());
+                    }
+                    converted
+                } else if idx.is_some() && slot.is_some() {
+                    let ids = &lookup.get(target).ok_or("missing reference collection")?.1;
+                    if let Some(&index) = ids.get(s.as_str()) {
+                        index as f64
+                    } else if let Some(rule) =
+                        DELETIONS.iter().find(|d| d.0 == target && !d.2.is_empty())
+                    {
+                        redirected.insert((rule.0, s.clone()));
+                        *ids.get(rule.2).ok_or("missing redirect target")? as f64
+                    } else {
+                        return Err(format!("dangling object reference {target}.{s}"));
+                    }
+                } else {
+                    continue;
+                };
+                if let (Some(i), Some(j)) = (idx, slot) {
+                    rows[i][j] = value;
+                }
+            }
+        }
+    }
+    if !redirected.is_subset(&removed) {
+        return Err("redirect references unknown source object".into());
+    }
+    if DOMAIN == "physics"
+        && (seen.len() != 1
+            || !seen.contains("bodies")
+            || rows.iter().flatten().any(|v| v.abs() > 1e8))
+    {
+        return Err("invalid physics snapshot".into());
+    }
+    World::validate_references(&rows)?;
+    if let Some((occupied, _, _)) = POOL {
+        if seen.len() != 1
+            || !seen.contains("items")
+            || rows.iter().any(|r| {
+                !matches!(r[occupied], 0.0 | 1.0) || r.iter().any(|x| x.abs() > f32::MAX as f64)
+            })
+        {
+            return Err("invalid foreign session state".into());
+        }
+    }
+    w.rows = rows;
+    w.tick = tick;
+    let unit = if DOMAIN == "physics" {
+        "bodies"
+    } else {
+        "records"
+    };
+    eprintln!("Resumed {resumed} {unit} by name at tick {tick}");
+    Ok(())
+}

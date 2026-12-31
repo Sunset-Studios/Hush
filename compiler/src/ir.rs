@@ -2,7 +2,10 @@
 //! Each function has integer and f64 temporaries. Slots 0..7 carry argument
 //! words, 0..2 carry results. Runtime state lives across internal calls.
 //! Frames, spills, argument placement and native symbols belong to the target.
+pub mod collection;
+pub mod evolution;
 pub mod foreign;
+pub mod physics;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Width {
     F32,

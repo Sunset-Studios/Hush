@@ -12,6 +12,8 @@ pub const PROMPT: &str = include_str!("../prompts/application.md");
 mod bindings;
 mod canvas;
 mod discovery;
+pub(crate) mod evolution;
+use crate::ir::evolution::Evolution;
 mod foreign;
 pub use foreign::Example as ForeignExample;
 pub(crate) use foreign::batch;
@@ -22,39 +24,94 @@ pub static FOREIGN_MEMORY: std::sync::LazyLock<String> = std::sync::LazyLock::ne
 });
 pub const DISCOVER: &str = include_str!("../prompts/discover_binding.md");
 mod packages;
+mod physics;
 mod spatial;
+pub const ROW_IDS: &str = include_str!("../prompts/row_ids.md");
+pub const PHYSICS: &str = include_str!("../prompts/physics.md");
 
 pub static BINDINGS: std::sync::LazyLock<String> = std::sync::LazyLock::new(bindings::prompt);
-pub const CANVAS: &str = include_str!("../prompts/canvas.md");
+const PREVIOUS_CANVAS: &str = concat!(
+    include_str!("../prompts/canvas.md"),
+    include_str!("../prompts/collections.md")
+);
 
+pub const CANVAS: &str = concat!(
+    include_str!("../prompts/canvas.md"),
+    include_str!("../prompts/collections.md"),
+    include_str!("../prompts/identities.md")
+);
 fn template(implementation: &str) -> String {
-    include_str!("application_runtime.rs.in").replace("/* implementation */", implementation)
+    include_str!("application_runtime.rs.in")
+        .replace(
+            "/* live supervisor */",
+            include_str!("application/live.rs.in"),
+        )
+        .replace("/* shared supervisor */", include_str!("supervisor.rs"))
+        .replace("/* implementation */", implementation)
 }
 
 impl Plan {
+    pub(crate) fn physics(&self) -> Option<&crate::ir::physics::Scene> {
+        match &self.plan.layout {
+            canvas::Layout::Named { physics, .. } => physics.as_ref(),
+            _ => None,
+        }
+    }
+    pub(crate) fn identities(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut ids = self.plan.identities();
+        if let Some(scene) = self.physics() {
+            ids.insert(
+                "bodies".into(),
+                scene.bodies.iter().map(|b| b.id.clone()).collect(),
+            );
+        }
+        ids
+    }
     pub fn runtime(&self) -> Result<String> {
         let batch = match &self.batch {
             Some(batch) => batch.runtime()?,
             None => String::from(
                 "const POOL:Option<(usize,usize,[u8;3])>=None;
                  const PANEL:Option<[usize;4]>=None;
-                 fn batch(_: &mut [Row])->Result<(),String>{Ok(())}",
+                 fn close_batch() {} fn batch(_: &mut [Row], _: &mut bool)->Result<(),String>{Ok(())}",
             ),
         };
-        Ok(self.plan.runtime()?.replace("/* batch */", &batch).replace(
-            "/* window */",
-            &bindings::emit(
-                self.bindings.as_ref(),
-                self.discovery.as_ref(),
-                &self.foreign,
-            )?,
-        ))
+        let domain = if let Some(b) = &self.batch {
+            b.domain()?
+        } else if self.physics().is_some() {
+            "physics".into()
+        } else {
+            "canvas".into()
+        };
+        Ok(self
+            .plan
+            .runtime()?
+            .replace("/* migration domain */", &format!("{domain:?}"))
+            .replace(
+                "/* evolution */",
+                &self
+                    .evolution
+                    .as_ref()
+                    .unwrap_or(&Evolution::default())
+                    .emit(self)?,
+            )
+            .replace("/* batch */", &batch)
+            .replace(
+                "/* window */",
+                &bindings::emit(
+                    self.bindings.as_ref(),
+                    self.discovery.as_ref(),
+                    &self.foreign,
+                )?,
+            ))
     }
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evolution: Option<Evolution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) batch: Option<batch::Lock>,
     plan: canvas::Plan,
@@ -96,8 +153,40 @@ impl Compiler {
     ) -> Result<PathBuf> {
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
-        let canvas = name == "Canvas.md";
-        let prompt = if canvas { CANVAS } else { PROMPT };
+        let physics = name == "Physics.md";
+        let canvas = name == "Canvas.md" || physics;
+        let normalized;
+        let brief = if canvas && brief.contains("\r\n## Migration") {
+            normalized = brief.replace("\r\n", "\n");
+            &normalized
+        } else {
+            brief
+        };
+        ensure!(
+            !canvas || !brief.ends_with("\n## Migration"),
+            "empty migration section"
+        );
+        let (brief, migration) = if canvas {
+            match brief.split_once("\n## Migration\n") {
+                Some((body, text)) => {
+                    ensure!(
+                        !text.trim().is_empty() && !body.trim().is_empty(),
+                        "empty migration or application"
+                    );
+                    (body.trim(), Some(text.trim()))
+                }
+                None => (brief, None),
+            }
+        } else {
+            (brief, None)
+        };
+        let prompt = if physics {
+            PHYSICS
+        } else if canvas {
+            CANVAS
+        } else {
+            PROMPT
+        };
         let saved = if self.fresh {
             None
         } else {
@@ -106,7 +195,7 @@ impl Compiler {
                 .map(serde_json::from_value::<Plan>)
                 .transpose()?
         };
-        let batch = if canvas && foreign.is_none() {
+        let batch = if canvas && !physics && foreign.is_none() {
             self.batch(brief, saved.as_ref().and_then(|s| s.batch.as_ref()))?
         } else {
             None
@@ -154,9 +243,25 @@ impl Compiler {
         } else {
             hash((prompt, EXCHANGE, brief))?
         };
-        let cached = saved.filter(|s| s.fingerprint == fingerprint);
+        let fingerprint = match migration {
+            Some(text) => hash((&fingerprint, evolution::PROMPT, text))?,
+            None => fingerprint,
+        };
+        let previous = if migration.is_none() && canvas && !physics && batch.is_none() {
+            vec![
+                hash((include_str!("../prompts/canvas.md"), brief))?,
+                hash((PREVIOUS_CANVAS, brief))?,
+            ]
+        } else {
+            vec![]
+        };
+        let prior = saved.as_ref().map(Plan::identities).unwrap_or_default();
+        let cached =
+            saved.filter(|s| s.fingerprint == fingerprint || previous.contains(&s.fingerprint));
+        let rules = cached.as_ref().and_then(|p| p.evolution.clone());
         let mut snapshot = if let Some(b) = &batch {
             Plan {
+                evolution: None,
                 fingerprint,
                 plan: b.canvas()?,
                 batch: None,
@@ -172,6 +277,7 @@ impl Compiler {
             self.event("Planning the 2D application");
             let mut reply = self.request(prompt, Value::String(brief.into()))?;
             Plan {
+                evolution: None,
                 batch: None,
                 bindings: None,
                 discovery: None,
@@ -181,8 +287,14 @@ impl Compiler {
                     let mut attempts = 0;
                     loop {
                         let checked = (|| -> Result<canvas::Plan> {
-                            let mut plan = structured::decode::<canvas::Plan>(&reply)
-                                .context("invalid canvas plan")?;
+                            let mut plan = if physics {
+                                structured::decode::<crate::ir::physics::Scene>(&reply)?.expand()?
+                            } else {
+                                canvas::Plan::decode(&reply).context("invalid canvas plan")?
+                            };
+                            if !physics {
+                                plan.complete_ids(self, brief, &prior)?;
+                            }
                             plan.imports = imports.clone();
                             let source = plan.source()?;
                             source.compile_with(foreign::imports(&locks))?;
@@ -214,6 +326,10 @@ impl Compiler {
                 },
             }
         };
+        ensure!(
+            physics == snapshot.physics().is_some(),
+            "expected a matching Physics.md scene"
+        );
         snapshot.bindings = if let Some(text) = features {
             let text = text.trim();
             ensure!(!text.is_empty(), "describe the requested features");
@@ -249,7 +365,7 @@ impl Compiler {
         };
         snapshot.discovery = if let Some(text) = library {
             ensure!(
-                !snapshot.plan.actions.contains_key("export"),
+                !snapshot.plan.has_action("export"),
                 "application action shadows export"
             );
             Some(self.discover(text.trim(), snapshot.discovery.take())?)
@@ -257,6 +373,15 @@ impl Compiler {
             None
         };
         snapshot.batch = batch;
+        snapshot.evolution = match (migration, rules) {
+            (Some(_), Some(e)) => Some(e),
+            (Some(text), None) => {
+                ensure!(self.bridge, "use a model to plan migration");
+                self.event("Planning schema and lifecycle changes");
+                Some(evolution::plan(self, &snapshot, text)?)
+            }
+            (None, _) => None,
+        };
         snapshot.foreign = locks;
         snapshot.plan.imports = imports;
         let source = snapshot.plan.source()?;

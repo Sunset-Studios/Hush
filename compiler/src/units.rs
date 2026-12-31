@@ -104,6 +104,13 @@ impl Compiler {
         let mut objects = vec![];
         let mut assembly = String::new();
         let mut ir = String::new();
+        if let Some(rules) = self
+            .application
+            .as_ref()
+            .and_then(|app| app.evolution.as_ref())
+        {
+            ir += &format!("Migration {}\n", serde_json::to_string(rules)?);
+        }
         for (id, prototype) in &graph.declarations {
             ir += &format!("Declare {id} {prototype:?}\n");
         }

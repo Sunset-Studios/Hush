@@ -48,13 +48,14 @@
     }
 
     impl World {
-        fn transfer(&self, hook: &CStr, path: &str, data: &mut [u8]) -> Result<(), String> {
+        fn transfer(&self, hook: &CStr, path: &str, data: &mut [u8]) -> Result<usize, String> {
             let name = CString::new(path).map_err(|_| "invalid path")?;
             let mut ctx = Context::new();
             ctx.path = name.as_ptr();
             ctx.data = data.as_mut_ptr();
             ctx.len = data.len();
-            ctx.invoke(hook).map_err(|e| format!("{path}: {e}"))
+            ctx.invoke(hook).map_err(|e| format!("{path}: {e}"))?;
+            Ok(ctx.len)
         }
         fn screenshot(&mut self, path: &str) -> Result<(), String> {
             self.encode(c"screenshot", path)
@@ -118,7 +119,7 @@
     impl World {
         fn state_header() -> String {
             format!(
-                "hushc-state-1 {} {} {N} {} {}\n",
+                "hushc-state-1{SIGNATURE} {} {} {N} {} {}\n",
                 SIZE.0,
                 SIZE.1,
                 !QUERIES.is_empty(),
@@ -126,6 +127,13 @@
             )
         }
         fn save(&self, path: &str) -> Result<(), String> {
+            if keyed() {
+                let mut bytes=Vec::new();
+                export_rows(self,&mut bytes).map_err(|e|e.to_string())?;
+                if bytes.len()>160*1024*1024 {return Err("checkpoint too large".into());}
+                self.transfer(c"save",path,&mut bytes)?;
+                return Ok(());
+            }
             let mut data = Self::state_header().into_bytes();
             data.reserve(8 + N * (8 * F + 4));
             data.extend(self.tick.to_le_bytes());
@@ -142,6 +150,19 @@
 
         fn load(&mut self, path: &str) -> Result<(), String> {
             use std::io::Read;
+            if keyed() {
+                let size=self.transfer(c"checkpoint_size",path,&mut [])?;
+                if !(1..=160*1024*1024).contains(&size){return Err("invalid checkpoint size".into());}
+                let mut data=vec![0u8;size];
+                self.transfer(c"load",path,&mut data)?;
+                let mut bytes=data.as_slice();
+                let header=record(&mut bytes)?;
+                let mut next=World::create()?;
+                import_rows(&mut next,&mut bytes,&header)?;
+                if !bytes.is_empty(){return Err("trailing checkpoint data".into());}
+                *self=next;
+                return Ok(());
+            }
             let header = Self::state_header();
             let mut data = vec![0; header.len() + 8 + N * (8 * F + 4)];
             self.transfer(c"load", path, &mut data)?;
@@ -174,6 +195,7 @@
                     }
                 }
             }
+            Self::validate_references(&rows)?;
             // Validation is complete. Failed reads leave the live world untouched.
             if let Some(grid) = &mut self.grid {
                 grid.ids = ids;

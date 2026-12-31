@@ -853,3 +853,68 @@ fn native_bindings_replay_and_reject_invalid_checkpoints() {
     assert!(invoke(root, "build").status.success());
     assert_eq!(run(&["--do", "load"]).stdout, save.stdout);
 }
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn named_collections_read_a_snapshot_by_object_index() {
+    use serde_json::json;
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Canvas.md"),
+        "Two markers follow targets selected by number.",
+    )
+    .unwrap();
+    let plan = json!({"width":64,"height":64,"background":"000000","collections":{
+        "anchors":{"count":2,"init":{"x":"10+10*i"},"update":{"x":"x+1"},
+            "actions":{"move":{"x":"x+value"}},"draw":[]},
+        "markers":{"count":2,"init":{"id":"1-i","y":0},
+        "update":{"y":"anchors[id].x+markers[i].y"},"actions":{"move":{"y":"anchors[0].x"},"choose":{"id":"value"}},
+        "draw":[{"x":"anchors[id].x","y":"y","w":1,"h":1,"color":"ff0000"}]}
+    }});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .arg("build")
+        .arg(root)
+        .arg("--bridge")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", json!(plan.to_string())).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = |args: &[&str]| {
+        Command::new(root.join("build/program"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--state", "1", "move 3"]);
+    let state: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(state["fields"], json!(["id", "x", "y"]));
+    assert_eq!(
+        state["rows"],
+        json!([[0., 14., 0.], [0., 24., 0.], [1., 0., 33.], [0., 0., 23.]])
+    );
+    let rgb = run(&["--rgb", "1", "move 3"]);
+    let offset = (33 * 64 + 24) * 3;
+    assert_eq!(&rgb.stdout[offset..offset + 3], &[255, 0, 0]);
+    for action in ["choose 2", "choose -1", "choose 0.5"] {
+        let out = run(&["--state", "1", action]);
+        assert!(
+            !out.status.success()
+                && String::from_utf8_lossy(&out.stderr).contains("invalid object reference")
+        );
+    }
+    assert!(invoke(root, "verify").status.success());
+}

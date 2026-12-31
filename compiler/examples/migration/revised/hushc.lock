@@ -1,0 +1,51 @@
+{
+  "fingerprint": "bc96865da4155a30d4541e8b484f361b76206055b00324b3c16e1c169dbdab52",
+  "plan": {
+    "width": 128,
+    "height": 128,
+    "background": "000000",
+    "collections": {
+      "dots": {
+        "ids": [
+          "east",
+          "west"
+        ],
+        "count": 2,
+        "init": {
+          "choice": "i",
+          "y": "0"
+        },
+        "update": {
+          "y": "lamps[choice].x"
+        },
+        "actions": {},
+        "draw": [
+          {
+            "x": "i",
+            "y": "y",
+            "w": "2",
+            "h": "2",
+            "color": "ffffff"
+          }
+        ]
+      },
+      "lamps": {
+        "ids": [
+          "green",
+          "blue",
+          "red"
+        ],
+        "count": 3,
+        "init": {
+          "choice": "i",
+          "x": "10 + 10 * i"
+        },
+        "update": {
+          "x": "x + 1"
+        },
+        "actions": {},
+        "draw": []
+      }
+    }
+  }
+}

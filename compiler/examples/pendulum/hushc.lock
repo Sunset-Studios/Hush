@@ -1,0 +1,129 @@
+{
+  "fingerprint": "ca7cb516bcd9ee0d6c6df598278f1442e9ca1f4a2274aaed8cadf149c3773f03",
+  "plan": {
+    "width": 480,
+    "height": 320,
+    "background": "101a2a",
+    "collections": {
+      "bodies": {
+        "count": 3,
+        "init": {
+          "vx": 0,
+          "vy": 0,
+          "x": 0,
+          "y": 0
+        },
+        "update": {
+          "vy": "vy + (240.0) * dt",
+          "x": "x + vx * dt",
+          "y": "y + (vy + (240.0) * dt) * dt"
+        },
+        "actions": {
+          "push": {
+            "vx": "vx + value"
+          }
+        },
+        "draw": [],
+        "circles": [
+          {
+            "x": "x",
+            "y": "y",
+            "radius": 10.0,
+            "color": "ffbd57"
+          }
+        ]
+      },
+      "constraints": {
+        "count": 2,
+        "init": {
+          "length": 0
+        },
+        "update": {},
+        "actions": {},
+        "draw": []
+      },
+      "obstacles": {
+        "count": 2,
+        "init": {
+          "x": 0,
+          "y": 0
+        },
+        "update": {},
+        "actions": {},
+        "draw": [],
+        "circles": [
+          {
+            "x": "x",
+            "y": "y",
+            "radius": 10.0,
+            "color": "55d7c3"
+          }
+        ]
+      }
+    },
+    "physics": {
+      "width": 480,
+      "height": 320,
+      "gravity": 240.0,
+      "radius": 10,
+      "bodies": [
+        {
+          "id": "bob",
+          "x": 180.0,
+          "y": 80.0,
+          "vx": 0.0,
+          "vy": 0.0
+        },
+        {
+          "id": "bead",
+          "x": 260.0,
+          "y": 80.0,
+          "vx": 0.0,
+          "vy": 0.0
+        },
+        {
+          "id": "ball",
+          "x": 380.0,
+          "y": 60.0,
+          "vx": 0.0,
+          "vy": 90.0
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "pivot",
+          "x": 100.0,
+          "y": 80.0
+        },
+        {
+          "id": "bumper",
+          "x": 380.0,
+          "y": 210.0
+        }
+      ],
+      "constraints": [
+        {
+          "id": "arm",
+          "a": "pivot",
+          "b": "bob",
+          "length": 80.0
+        },
+        {
+          "id": "link",
+          "a": "bob",
+          "b": "bead",
+          "length": 80.0
+        }
+      ]
+    }
+  },
+  "bindings": {
+    "fingerprint": "ecd3dce3e46fd48d59f809c64fe4fa121ec77fcc1335623fac268487b71afe91",
+    "selection": {
+      "operations": [
+        "sdl2.window",
+        "libpng.screenshot"
+      ]
+    }
+  }
+}

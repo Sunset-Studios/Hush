@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod archive;
 mod evolution;
 mod properties;
 pub use evolution::Evolution;
@@ -57,6 +58,8 @@ pub struct Graph {
     artifacts: BTreeMap<String, String>,
     #[serde(default)]
     pub units: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bundle: BTreeMap<String, String>,
     binary: Option<String>,
     suite: String,
 }
@@ -268,7 +271,7 @@ impl Graph {
         deps.extend(
             self.nodes
                 .iter()
-                .filter(|(_, n)| n.kind == "batch")
+                .filter(|(_, n)| matches!(n.kind.as_str(), "batch" | "migration"))
                 .map(|(id, _)| id.clone()),
         );
         if let Some(shared) = &source.shared {
@@ -333,6 +336,72 @@ impl Graph {
         }
         if let Some(source) = &p.pointer {
             if let Some(app) = &c.application {
+                if let Some(rules) = &app.evolution {
+                    let mut deps = app
+                        .identities()
+                        .keys()
+                        .map(|name| format!("collection/{name}"))
+                        .collect::<Vec<_>>();
+                    deps.extend(app.batch.iter().map(|b| format!("batch/{}", b.package)));
+                    g.insert(
+                        "migration",
+                        "migration",
+                        if app.physics().is_some() {
+                            "Physics.md"
+                        } else {
+                            "Canvas.md"
+                        },
+                        rules,
+                        deps,
+                    )?;
+                }
+                for (name, ids) in app.identities() {
+                    let group = format!("collection/{name}");
+                    let dependencies = app
+                        .batch
+                        .iter()
+                        .map(|batch| format!("batch/{}", batch.package))
+                        .collect();
+                    g.insert(&group, "collection", "Canvas.md", &ids, dependencies)?;
+                    for id in &ids {
+                        g.insert(
+                            &format!("member/{name}/{id}"),
+                            "member",
+                            "Canvas.md",
+                            id,
+                            vec![group.clone()],
+                        )?;
+                    }
+                }
+                if let Some(scene) = app.physics() {
+                    for body in &scene.bodies {
+                        g.insert(
+                            &format!("object/{}", body.id),
+                            "body",
+                            "Physics.md",
+                            body,
+                            vec![],
+                        )?;
+                    }
+                    for disk in &scene.obstacles {
+                        g.insert(
+                            &format!("object/{}", disk.id),
+                            "obstacle",
+                            "Physics.md",
+                            disk,
+                            vec![],
+                        )?;
+                    }
+                    for rod in &scene.constraints {
+                        g.insert(
+                            &format!("constraint/{}", rod.id),
+                            "constraint",
+                            "Physics.md",
+                            rod,
+                            vec![format!("object/{}", rod.a), format!("object/{}", rod.b)],
+                        )?;
+                    }
+                }
                 if let Some(b) = &app.batch {
                     let package = format!("package/{}", b.package);
                     g.insert(&package, "package", "Canvas.md", &b.pin, vec![])?;
@@ -433,6 +502,22 @@ impl Graph {
                     g.invariants.contains(rule),
                     "removed verified invariant: {rule}"
                 );
+            }
+            for (id, node) in &g.nodes {
+                if let Some(previous) = old.nodes.get(id) {
+                    if node.kind == "constraint" {
+                        ensure!(
+                            node.dependencies == previous.dependencies,
+                            "changed endpoints of {id}. Give a replacement constraint a new name"
+                        );
+                    }
+                    if id.starts_with("object/") {
+                        ensure!(
+                            node.kind == previous.kind,
+                            "changed mobility of {id}. Give a replacement disk a new name"
+                        );
+                    }
+                }
             }
             g.reconcile(&old, &c.evolution)?;
             for (name, cases) in old.foreign {
@@ -571,6 +656,9 @@ impl Graph {
         let asm = fs::read_to_string(dir.join(format!("{id}.s")))?;
         let ir = fs::read(dir.join(format!("{id}.ir")))?;
         self.artifacts.insert(id.into(), artifact(&asm, &ir));
+        self.bundle
+            .insert(format!("{id}.s"), digest(asm.as_bytes()));
+        self.bundle.insert(format!("{id}.ir"), digest(&ir));
         Ok(())
     }
 
@@ -592,7 +680,13 @@ impl Graph {
         Ok(())
     }
 
-    pub fn publish(mut self, c: &Compiler, dir: &Path, path: &Path) -> Result<()> {
+    pub fn publish(
+        mut self,
+        c: &Compiler,
+        dir: &Path,
+        path: &Path,
+        cached_plan: bool,
+    ) -> Result<()> {
         if !c.native {
             return save(
                 &c.cache.join("preview.json"),
@@ -605,7 +699,7 @@ impl Graph {
         self.suite = digest(&cases);
         let history = directory(&c.cache.join("history"))?;
         save(&history.join(format!("{}.cases", self.suite)), &cases)?;
-        let bytes = serde_json::to_vec_pretty(&self)?;
+        let bytes = archive::retain(c, &mut self, &candidate, cached_plan)?;
         save(
             &history.join(format!("{}.graph.json", digest(&bytes))),
             &bytes,
@@ -633,7 +727,7 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
         receipt(&bytes)?.is_file(),
         "unrecognized snapshot, rebuild locally"
     );
-    let mut g: Graph = serde_json::from_slice(&bytes)?;
+    let g: Graph = serde_json::from_slice(&bytes)?;
     ensure!(spec::identifier(&g.name), "invalid binary name");
     let binary = root.join("build").join(&g.name);
     let executable = fs::read(&binary)?;
@@ -646,6 +740,16 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
         digest(suite.as_bytes()) == g.suite,
         "verified suite changed"
     );
+    let stage = tempfile::tempdir_in(root.join("build"))?;
+    let candidate = stage.path().join("candidate");
+    fs::write(&candidate, executable)?;
+    fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
+    let count = check_saved(g, stage.path(), &suite, filter)?;
+    println!("Verified {count} cases");
+    Ok(())
+}
+
+fn check_saved(mut g: Graph, dir: &Path, suite: &str, filter: Option<&String>) -> Result<usize> {
     let mut cases = String::new();
     for line in suite.lines() {
         let op = line.split_whitespace().next().context("invalid case")?;
@@ -655,19 +759,14 @@ pub fn verify(root: &Path, cache: &Path, filter: Option<&String>) -> Result<()> 
         }
     }
 
-    let stage = tempfile::tempdir_in(root.join("build"))?;
-    let candidate = stage.path().join("candidate");
-    fs::write(&candidate, executable)?;
-    fs::set_permissions(&candidate, binary.metadata()?.permissions())?;
     if !cases.is_empty() {
-        native::check(stage.path(), &cases)?;
+        native::check(dir, &cases)?;
     }
-    let mut count = cases.lines().count() + g.check_foreign(stage.path(), filter)?;
+    let mut count = cases.lines().count() + g.check_foreign(dir, filter)?;
     ensure!(count > 0, "no matching verification tasks");
     if filter.is_none_or(|id| g.resolve(id) == "run") {
-        g.check_outputs(stage.path(), false)?;
+        g.check_outputs(dir, false)?;
         count += g.outputs.len();
     }
-    println!("Verified {count} cases");
-    Ok(())
+    Ok(count)
 }

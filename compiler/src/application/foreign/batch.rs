@@ -1,4 +1,4 @@
-//! A synchronous batch owns its C handles for a single tick. Persistent
+//! A batch owns C handles for one tick or one world. Persistent
 //! numeric columns can be saved, restored and replayed without C pointers.
 use super::*;
 use crate::ir::Prototype;
@@ -9,7 +9,10 @@ use serde_json::json;
 pub(crate) const SESSION: &str = include_str!("../../../prompts/session.md");
 pub(crate) const ARGUMENTS: &str = include_str!("../../../prompts/arguments.md");
 pub(crate) const RECORDS: &str = include_str!("../../../prompts/records.md");
-pub(crate) const POOL: &str = include_str!("../../../prompts/pool.md");
+pub(crate) const POOL: &str = concat!(
+    include_str!("../../../prompts/pool.md"),
+    include_str!("../../../prompts/slots.md")
+);
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +38,8 @@ struct Columns {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Pool {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ids: Vec<String>,
     width: usize,
     height: usize,
     capacity: usize,
@@ -224,6 +229,7 @@ fn literal(v: &Value) -> Result<String> {
 
 impl Pool {
     fn validate(&self) -> Result<()> {
+        crate::ir::collection::check_ids(&self.ids, self.capacity).map_err(anyhow::Error::msg)?;
         ensure!(
             (1..=32).contains(&self.capacity)
                 && (32..=4096).contains(&self.width)
@@ -377,7 +383,7 @@ fn pool_schema(fixed: bool) -> Value {
           "command":{"type":"string","pattern":"^[a-z]{1,24}$"},
           "spawn":list(json!({"anyOf":[{"const":"value"},{"type":"number"}]}),2,2),
           "background":color,"highlight":color,"color":color,
-          "panel":panel
+          "panel":panel,"ids":list(json!({"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_]{0,31}$"}),0,32)
         }),
     )
 }
@@ -431,7 +437,20 @@ impl Compiler {
         let (sdk, header) = p.prepare()?;
         let pin = hash(p)?;
         let fingerprint = hash(("center-v1", brief, &pin, SESSION, RECORDS, ARGUMENTS, POOL))?;
-        let saved = saved.filter(|l| l.fingerprint == fingerprint);
+        let previous = hash((
+            "center-v1",
+            brief,
+            &pin,
+            SESSION,
+            RECORDS,
+            ARGUMENTS,
+            include_str!("../../../prompts/pool.md"),
+        ))?;
+        let named = saved.is_some_and(|l| !l.pool.ids.is_empty())
+            || brief
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w.eq_ignore_ascii_case("ids"));
+        let saved = saved.filter(|l| l.fingerprint == fingerprint || l.fingerprint == previous);
         let path = sdk.join("include").join(header);
         let api = Api::load(&path)?;
         let docs = fs::read_to_string(&path)?;
@@ -490,6 +509,10 @@ impl Compiler {
                     ensure!(
                         session.fixed.is_none() || p.panel.is_some(),
                         "include a panel for the fixed item"
+                    );
+                    ensure!(
+                        !named || !p.ids.is_empty(),
+                        "preserve the requested stable slot IDs"
                     );
                     p.validate()
                 },
@@ -608,6 +631,21 @@ impl Compiler {
 }
 
 impl Lock {
+    pub(crate) fn domain(&self) -> Result<String> {
+        let mut state = self.columns.state.clone();
+        state.sort();
+        Ok(format!(
+            "batch-{}",
+            hash((
+                &self.package,
+                &self.pin,
+                &self.session.create,
+                &self.columns.axes,
+                state,
+                &self.columns.signal
+            ))?
+        ))
+    }
     fn names(&self) -> Vec<String> {
         self.columns
             .axes
@@ -652,28 +690,47 @@ impl Lock {
             imports: Default::default(),
             width: p.width,
             height: p.height,
-            count: p.capacity,
             background: p.background.clone(),
-            init,
-            update: Default::default(),
-            actions: BTreeMap::from([(p.command.clone(), spawn)]),
-            draw: vec![],
-            circles: vec![canvas::Circle {
-                x: names[0].clone(),
-                y: names[1].clone(),
-                radius: p.radius,
-                color: p.color.clone(),
-            }],
-            space: None,
+            layout: canvas::Layout::Single(canvas::Collection {
+                ids: p.ids.clone(),
+                count: p.capacity,
+                init,
+                update: Default::default(),
+                actions: BTreeMap::from([(p.command.clone(), spawn)]),
+                draw: vec![],
+                circles: vec![canvas::Circle {
+                    x: names[0].clone(),
+                    y: names[1].clone(),
+                    radius: p.radius,
+                    color: p.color.clone(),
+                }],
+                space: None,
+            }),
         })
     }
 
     pub(crate) fn runtime(&self) -> Result<String> {
         Ok(format!(
             r#"
-            unsafe extern "C" {{fn hc_batch(data:*mut f64,count:usize)->i32;}}
-            fn batch(rows:&mut [Row])->Result<(),String>{{
-                if unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len())}}!=0{{return Err("native batch failed".into());}}
+            unsafe extern "C" {{
+                fn hc_batch(data:*mut f64,count:usize,opening:i32)->i32;
+                fn hc_close();
+            }}
+            fn trace_context(event:&str) {{
+                if std::env::var_os("HUSHC_TRACE_CONTEXT").is_some() {{ eprintln!("native context {{event}}"); }}
+            }}
+            fn close_batch() {{
+                unsafe{{hc_close();}}
+                trace_context("closed");
+            }}
+            fn batch(rows:&mut [Row],active:&mut bool)->Result<(),String>{{
+                let opening=!*active;
+                let status=unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len(),opening as i32)}};
+                if status==2 {{ return Err("foreign context ownership conflict".into()); }}
+                if opening {{ trace_context("opened"); }}
+                *active=LONG_LIVED && status==0;
+                if !*active {{ close_batch(); }}
+                if status!=0 {{return Err("native batch failed".into());}}
                 Ok(())
             }}
             const POOL:Option<(usize,usize,[u8;3])>=Some(({}, {}, {:?}));
@@ -696,8 +753,22 @@ impl Lock {
         let stride = self.names().len() + 1;
         let capacity = self.pool.capacity;
         let mut code = format!(
-            "#include <math.h>\n#include <stddef.h>\n#include <float.h>\n#include \"{header}\"\nint hc_batch(double *data,size_t n){{\nif(n>{capacity}) return 1;\n{ty} handles[{capacity}]={{0}};\nint status=1;\n{}();\n",
-            s.begin
+            "#include <math.h>\n#include <stddef.h>\n#include <float.h>\n#include \"{header}\"\n
+static {ty} handles[{capacity}];
+static int active;
+void hc_close(void){{
+    if(!active) return;
+    {}();
+    for(size_t i=0;i<{capacity};i++) handles[i]=NULL;
+    active=0;
+}}
+int hc_batch(double *data,size_t n,int opening){{
+    if(opening==active) return 2;
+    int status=1;
+    if(opening){{
+        active=1;
+        {}();\n",
+            s.end, s.begin
         );
         for (name, v) in &s.configure {
             code += &format!("{name}({});\n", args(v)?);
@@ -715,11 +786,21 @@ impl Lock {
                 code += &format!("fixed->{field}={};\n", literal(value)?);
             }
         }
+        code += &format!("}}\nif(n>{capacity}) goto done;\n");
         let (pair, _) = constructor(api, create)?;
         let rest = args(&c.args)?;
         let comma = if rest.is_empty() { "" } else { "," };
+        let mut order = (0..capacity).collect::<Vec<_>>();
+        if !self.pool.ids.is_empty() {
+            order.sort_by_key(|&i| &self.pool.ids[i]);
+        }
+        let order = order
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         code += &format!(
-            "for(size_t i=0;i<n;i++){{double *r=data+i*{stride};if(!r[{}])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h;\n",
+            "static const size_t order[]={{ {order} }};for(size_t k=0;k<{capacity};k++){{size_t i=order[k];if(i>=n)continue;double *r=data+i*{stride};if(!r[{}] || handles[i])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h;\n",
             self.index("occupied"),
             s.create,
             self.index(&c.axes[0]),
@@ -738,7 +819,7 @@ impl Lock {
                 self.index(field)
             );
         }
-        Ok(code + &format!("}}\nstatus=0;done:{}();return status;}}\n", s.end))
+        Ok(code + "}\nstatus=0;done:return status;}\n")
     }
     pub(crate) fn link(
         &self,

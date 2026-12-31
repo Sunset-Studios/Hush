@@ -1072,3 +1072,79 @@ test(
     assert.equal(prompts.length, 4);
   }
 );
+
+test("artifact and live commands accept only explicit local operations", () => {
+  const parse = (content) => compiler_command([{ role: "user", content }]);
+  for (const action of ["live", "status", "history", "reload", "pause", "stop"]) {
+    assert.deepEqual(parse("/hushc " + action), [action]);
+    assert.throws(() => parse("/hushc " + action + " extra"));
+  }
+  assert.deepEqual(parse("/hushc rollback 0123456789abcdef"), ["rollback", "0123456789abcdef"]);
+  assert.deepEqual(parse("/hushc input drop 310"), ["input", "drop", "310"]);
+  for (const invalid of [
+    "rollback ../build",
+    "rollback 01",
+    "rollback 0123456789abcdef --bridge",
+    "input drop NaN",
+    "input save ../../data",
+    "input drop 1\nreload",
+  ])
+    assert.throws(() => parse("/hushc " + invalid));
+});
+
+test(
+  "Gateway controls a verified application and recovers after shutdown",
+  { skip: !can_build },
+  async (t) => {
+    const { execFileSync } = await import("node:child_process");
+    const { copyFile } = await import("node:fs/promises");
+    const project = await mkdtemp(path.join(tmpdir(), "hush history "));
+    let gateway;
+    t.after(async () => {
+      await gateway?.stop();
+      await rm(project, { recursive: true, force: true });
+    });
+    const open = () => {
+      gateway = new Gateway(project);
+      gateway.state = "ready";
+      gateway.request = async () => assert.fail("unexpected model call");
+    };
+    const send = async (action) => {
+      const result = await gateway.invoke(
+        "agent",
+        { project, model: "test", messages: [{ role: "user", content: "/hushc " + action }] },
+        () => {},
+        project
+      );
+      return result.choices[0].message.content;
+    };
+    for (const name of ["Canvas.md", "hushc.lock"])
+      await copyFile(
+        path.join("compiler/examples/migration/initial", name),
+        path.join(project, name)
+      );
+    execFileSync(
+      process.env.HUSHC_BIN || path.resolve("compiler/target/debug/hushc"),
+      ["build", project],
+      { stdio: "pipe" }
+    );
+    open();
+    const id = (await send("history")).split(" ")[0];
+    await assert.rejects(send("reload"), /live first/);
+    assert.ok((await send("live")).includes(id));
+    await assert.rejects(send("live"), /already running/);
+    await assert.rejects(send("input missing"), /unknown command/);
+    const paused = await send("pause");
+    assert.match(paused, /paused true/);
+    await assert.rejects(send("rollback 0000000000000000"), /unknown artifact/);
+    assert.equal(await send("status"), paused);
+    assert.match(await send("reload"), /Reload committed/);
+    await gateway.stop();
+    open();
+    assert.ok((await send("rollback " + id)).includes(id));
+    assert.match(await send("verify"), /Verified/);
+    await send("live");
+    await send("stop");
+    await assert.rejects(send("status"), /live first/);
+  }
+);

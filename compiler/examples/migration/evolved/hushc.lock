@@ -1,0 +1,68 @@
+{
+  "fingerprint": "6e24b4d0a1b1b80c5d4e40787cbdb8728a6f92e16c406de2a353ac261a4379e1",
+  "evolution": {
+    "renames": [
+      {
+        "collection": "lamps",
+        "from": "x",
+        "to": "level",
+        "scale": 2.0,
+        "offset": 5.0
+      }
+    ],
+    "deletions": [
+      {
+        "collection": "lamps",
+        "policy": "redirect",
+        "fallback": "green"
+      }
+    ],
+    "lifetime": "tick"
+  },
+  "plan": {
+    "width": 128,
+    "height": 128,
+    "background": "000000",
+    "collections": {
+      "dots": {
+        "ids": [
+          "east",
+          "west"
+        ],
+        "count": 2,
+        "init": {
+          "choice": "i",
+          "y": "0"
+        },
+        "update": {
+          "y": "lamps[choice].level"
+        },
+        "actions": {},
+        "draw": [
+          {
+            "x": "i",
+            "y": "y",
+            "w": "2",
+            "h": "2",
+            "color": "ffffff"
+          }
+        ]
+      },
+      "lamps": {
+        "ids": [
+          "green",
+          "red"
+        ],
+        "count": 2,
+        "init": {
+          "level": "10 + 10 * i"
+        },
+        "update": {
+          "level": "level + 1"
+        },
+        "actions": {},
+        "draw": []
+      }
+    }
+  }
+}

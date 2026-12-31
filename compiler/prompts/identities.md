@@ -1,0 +1,2 @@
+
+If the user gives item names or stable IDs, include "ids" inside each named collection. It is an array of unique strings in exactly the requested row order, one per item. Preserve spelling. For example a collection with count 2 can have "ids":["oak","pine"]. Use only letters, digits and underscores starting with a letter. Keep init formulas scalar in i. When a field selects another object, use that field directly as the index, e.g. trees[choice].x.

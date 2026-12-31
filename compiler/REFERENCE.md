@@ -138,6 +138,59 @@ are compared as text. For an intentional
 breaking change, start a new project directory with the revised specifications.
 `emit` writes a preview and never advances the verified graph.
 
+## Manage builds from Hush
+
+Select a project in Hush agent chat and send `/hushc build`. Native builds
+made by this version of hushc enter project-local history after passing their
+checks. An assembly preview or a failed verification adds no entry. The
+following commands use the local compiler without requesting a new plan.
+
+| Hush command | Effect |
+| --- | --- |
+| `/hushc history` | List build IDs, publication state, executable name, type and archive time, newest first. |
+| `/hushc live` | Recheck and start the published application in a managed background session. |
+| `/hushc status` | Show active ID, worker PID, simulation tick and pause state. |
+| `/hushc input drop 310` | Send the sandbox's drop command. Substitute any declared canvas action with an optional number. |
+| `/hushc pause` | Toggle pause and report the current state. |
+| `/hushc reload` | Try the latest published application against the live checkpoint. |
+| `/hushc rollback ID` | Restore the selected build. During a session, validate it against the running state before switching. |
+| `/hushc stop` | End the managed session and release its native resources. |
+
+Copy the ID from history. A unique prefix of 12–64 lowercase hexadecimal
+digits also works. The published version is the disk selection. While you
+edit and build, the live worker keeps running its previous version until
+you request a reload. If the new worker rejects the checkpoint, the
+supervisor resumes the original worker and republishes its saved files.
+A rejected explicit rollback keeps the existing selection. Saved versions
+passed their own tests and may still be incompatible with the current world.
+
+After restarting Hush, use history, rollback and verify, then start a fresh
+session with live. Rollback restores the executable, graph, test suite,
+manifest, generated code, assembly, IR and any archived compiler-side plan.
+Your editable Markdown and project-level lock file stay unchanged. The next
+build uses the current sources. A restart begins a new simulation. To
+persist simulation data use the application's checkpoint features separately.
+
+The compiler keeps distinct bundles under `.hush/artifacts/` with no automatic
+pruning. Keep this directory private along with the rest of the project cache.
+Each graph records file digests. Restoration requires the matching verification
+receipt in the local user's `~/.hushc-objects`, checks the archived bytes,
+and reruns the saved checks on a private copy before publication. Keep enough
+space for previous builds and temporary copies. Older builds without a bundle
+need one rebuild to enter history.
+
+For CLI use, run `hushc history PROJECT`, `hushc rollback PROJECT ID` or
+`hushc live PROJECT`. The last command accepts one command per line, such as
+`status`, `input drop 310`, `pause`, `reload`, `rollback ID` and `quit`.
+It reports JSON replies on stdout and a terminal preview on stderr. Use
+one managed session per project. Hush stops its workers on Gateway shutdown.
+This workflow is separate from a standalone `build/program --live` process
+and does not control an SDL window.
+
+On Apple Silicon, build the checkout compiler and run
+`HUSHC_EVIDENCE="$(mktemp -d)" HUSHC_EVOLUTION=history bash tools/tests/hushc_live.sh`
+to exercise both English projects through Qwen, including a Gateway restart.
+
 ## Protect behavior across edits
 
 Add a Markdown file starting with `# Properties` to test behavior beyond
@@ -290,10 +343,10 @@ canvas size, background, number of items, starting values, changes each tick,
 commands and filled rectangles. Select the folder in Hush and send
 `/hushc build` or run `hushc build FOLDER --model NAME`. Run `build/program`
 inside the folder. After a successful rebuild, type `reload` in the live
-terminal. Matching field names keep their values by item index. New fields
+terminal. Without explicit IDs, matching field names keep their values by item index. New fields
 and items use their initial values. Removed data is discarded.
 
-The model chooses up to 16 numeric fields per item in one fixed collection
+For a single collection the model chooses up to 16 numeric fields per item in a fixed set
 of up to 250,000 items. Each update or command reads the previous values
 of that item and assigns its fields together. Commands can take one number.
 A tick represents 1/60 second. The runtime clips up to 16 rectangles per item
@@ -303,6 +356,244 @@ exchange within a distance. Specify which two fields give the coordinates.
 For example, ask for the sum of all other stores’ sales within 20 pixels of
 each store. Items are excluded from their own queries. Coincident items
 contribute to counts and sums. They have no direction for a vector exchange.
+
+### Read objects across collections
+
+Try the [Markers brief](examples/markers/Canvas.md) and its saved Qwen plan offline.
+
+```sh
+hushc build compiler/examples/markers
+compiler/examples/markers/build/program --state 1
+```
+
+The model names the collections, defines each one's fields and chooses how
+to reference another item. For example, `anchors[targetId].x` looks up the
+anchor selected by the current marker. At tick one, the anchors have moved
+to 11 and 21. The two markers have read the previous values in reverse order,
+so their y coordinates are 20 and 10. Drawing sees the completed tick.
+
+An update, command or rectangle expression can read a field using a constant
+index, the local index `i` or a local numeric field. Indices start at zero.
+The compiler checks collection and field names and static bounds. A negative,
+fractional or out-of-range dynamic index rejects the transition. Commands
+apply to all collections defining that command. Each item writes only its own
+fields. A second preallocated row buffer keeps reads consistent across a tick.
+
+State rows are grouped by collection name in lexical order, with zeroes for
+unused fields. The limits
+are 16 collections, 250,000 total rows, 16 distinct field names, 16 commands,
+16 shapes overall and 16 distinct object reads per collection. Spatial queries
+and native batch sessions currently use the single-collection form.
+
+### Reload a running application
+
+Start the app with `build/program --live` or run the executable without
+arguments. Rebuild the project in Hush with `/hushc build`, then type
+`reload` in the terminal. A session started with an older supervisor needs
+a one-time restart to gain transactional reload. SDL2 windows still need a
+restart for each revision.
+
+1. The supervisor freezes the current worker between ticks. The worker keeps
+   its world, native handles and pause setting while sending a checkpoint
+   over a local socket. Commands entered during the handoff stay queued.
+2. A second process runs the newly published executable. It must consume
+   the entire checkpoint, restore the original tick and draw the migrated
+   frame. It also advances and draws a scratch world for one tick to catch
+   failures that only occur with migrated data.
+3. The supervisor waits for readiness and activation from that same process.
+   Only then does it retire the previous worker. `Reload committed` reports
+   the new process ID, original tick and pause setting. A paused app stays paused.
+4. If the candidate fails to launch, rejects the state, fails the test step,
+   exits early or stops responding during the handshake, the supervisor discards
+   it and resumes the original worker. `Reload rolled back` reports the retained
+   worker and reason. Fix the brief, rebuild and type `reload` again.
+
+The checkpoint limit is 160 MiB. Socket operations have a 15-second inactivity
+timeout. Allow memory for the original world, checkpoint, candidate and scratch
+world during reload. For this standalone terminal mode, only the live handoff rolls back. The new build remains
+on disk with its lock and graph. A clean launch starts that build. Validation
+covers the first transition and cannot undo external effects of library calls
+or recover later runtime failures. Use trusted libraries whose calls can run
+in a separate candidate process.
+
+To test on Apple Silicon after building the compiler, run this from the
+repository root. Each project starts from an English brief. Hush asks Qwen
+for a verified but incompatible edit, retries the failed reload and finally
+builds a compatible revision. The Physac test also compares SQLite saves
+made on either side of a rejection.
+
+```sh
+export HUSHC_EVIDENCE="$(mktemp -d)"
+HUSHC_EVOLUTION=transaction bash tools/tests/hushc_live.sh
+```
+
+### Keep object identities across builds
+
+Describe stable IDs in Canvas.md, for example “The lamps have stable IDs red
+and blue, in that order.” Each collection can declare its own ordered list of
+unique names. Use 1–32 ASCII letters, digits or underscores, starting with a
+letter. The same name may appear in different collections. Rows without
+explicit IDs use their original local index. Moving an unnamed row cannot
+preserve its identity. Changing between positional and named rows in the same
+collection requires a fresh start.
+
+Replay two saved Qwen plans from the repository root without a model.
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+base=compiler/examples/migration
+compiler/target/debug/hushc build "$base/initial"
+compiler/target/debug/hushc build "$base/revised"
+"$base/initial/build/program" --snapshot 4 | "$base/revised/build/program" --resume 3
+```
+
+The [first brief](examples/migration/initial/Canvas.md) puts red at index 0.
+The [revision](examples/migration/revised/Canvas.md) moves red to index 2,
+inserts green and reverses the dots. At tick 7, west still reads red and has
+y = 16. East reads blue and has y = 26. Green starts at 10 and advances three
+ticks to 13. Use `--state 0` to inspect the new build's initial layout.
+
+Each update reads the previous tick. For `lamps[choice].x`, the compiler
+identifies choice as a reference to lamps. The transfer stores the selected
+lamp's ID and restores its new index. A field cannot select two different
+collections. A literal ID like `lamps[red].x` resolves at compile time unless
+red names a local field. Numeric literals and `i` always denote positions.
+By default a missing target for a surviving reference, a duplicate ID or an incompatible
+reference type rejects the transfer.
+
+Live reload, `--snapshot` and SQLite use the same identity format for named
+collections, explicit IDs, physics scenes and native batch sessions. Matching
+fields keep their values. Added fields and rows use the new initializers.
+Deleted rows disappear. Physics obstacles and rods come from the new plan.
+The loader validates a candidate before replacing state. Start a fresh scene
+when upgrading an old positional canvas checkpoint to this format.
+
+For a [native batch](#discover-a-native-session-for-a-collection), specify
+stable slot IDs in capacity order. Spawning fills the first empty slot.
+The runtime carries occupancy, axes, selected state and signal fields between
+builds. It checks the pinned package, constructor and field mapping before
+restoring. Native construction follows ID order to keep pair processing
+consistent after a reorder. The default lifetime creates and releases handles each tick.
+Opaque handles, hidden solver state and arbitrary application-lifetime C
+contexts are outside the transfer format.
+
+On Apple Silicon, run both English revision pairs through the Hush gateway
+with the repository's pinned Qwen model. The foreign test also reopens a
+SQLite checkpoint saved by the first executable.
+
+```sh
+export HUSHC_EVIDENCE="$(mktemp -d)"
+HUSHC_EVOLUTION=migration bash tools/tests/hushc_live.sh
+```
+
+### Evolve a schema
+
+End Canvas.md with a separate `## Migration` heading and describe the changes
+in English. The main brief describes only the destination. The compiler asks
+the model for bounded rules, stores them in the lock and records their
+dependencies in the graph. Review the `Migration` line in `hushc inspect PROJECT --ir`
+before importing valuable state.
+
+The [evolved Lamps brief](examples/migration/evolved/Canvas.md) replaces blue
+with green and renames x to level. Replay the saved Qwen plans offline.
+
+```sh
+base=compiler/examples/migration
+compiler/target/debug/hushc build "$base/initial"
+compiler/target/debug/hushc build "$base/evolved"
+"$base/initial/build/program" --snapshot 4 | "$base/evolved/build/program" --resume 3
+```
+
+At tick 4 red has x = 14. Multiplying by 2 and adding 5 gives level = 33.
+At tick 7 red reaches 36. West reads the previous level of 35. East now
+follows green and reads 12. A snapshot already containing level skips the
+conversion. If both names occur, neither occurs in the source collection,
+or the result overflows, import fails.
+
+- Each rename maps a retired field to a current field in one keyed canvas
+  collection. A plain rename uses scale 1 and offset 0. Use a new name for
+  a unit change. Numeric conversions are affine. References must keep the
+  same target collection and cannot be scaled. Native record layouts stay fixed.
+- Choose a deletion policy per keyed collection. Drop removes missing rows
+  and rejects dangling references. Reject forbids any removal, including an
+  unused native slot. Redirect sends incoming references to a specified
+  destination ID after checking that the removed object existed in the
+  snapshot. Direct symbolic reads still require a valid ID at compile time.
+  These policies govern restore, not live commands. Physics.md can protect
+  moving bodies with a reject policy. Obstacles and rods are rebuilt.
+- For a discovered batch session, append a migration section saying
+  “Keep the native context for the entire world across ticks. Reject deletion
+  of items.” The runtime opens one global session on first advance, creates
+  each occupied handle once and adds newly spawned handles as needed.
+  It closes the session on reset, successful world replacement, native error
+  or normal shutdown. A new world reconstructs its session from exported
+  state on the next step. No pointer or private solver data crosses a reload
+  or SQLite restore. Only choose this lifetime for libraries that support it.
+  Set `HUSHC_TRACE_CONTEXT=1` to log opens and closes.
+
+Run both schema and world lifetime briefs on Apple Silicon with
+`HUSHC_EVIDENCE="$(mktemp -d)" HUSHC_EVOLUTION=schema bash tools/tests/hushc_live.sh`
+after building the compiler.
+
+### Build a pendulum playground
+
+The [English brief](examples/pendulum/Physics.md) and saved Qwen plan build a
+double pendulum and a free disk that bounces off a fixed bumper. From the
+repository root, use the checkout compiler to replay the plan without a model.
+The first native build may download SDL2 and libpng.
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+compiler/target/debug/hushc build compiler/examples/pendulum
+compiler/examples/pendulum/build/program --window
+```
+
+Gold disks move, teal disks are fixed and pale lines are rigid rods. Press
+Space to pause. Type `push 30` and press Enter to add 30 pixels per second
+to the horizontal velocity of every movable disk. Try `reset` or
+`screenshot frame.png`.
+
+To compile from scratch, copy only Physics.md into an empty Hush project
+and send `/hushc build`. Use the updated compiler in Hush. Run the resulting
+`build/program --live` in a terminal. Move the ball to the top of the movable
+disk list and add a fixed post at (40,260). Build again and type `reload`
+in the running terminal. Reload is a terminal feature. Restart the SDL2
+window to run the new executable.
+
+Each disk and rod has a unique name of up to 32 letters, digits or underscores,
+starting with a letter. The compiler resolves endpoints by disk name and
+tracks their dependencies in the semantic graph. A rod cannot point at itself,
+connect two fixed disks or silently change partners. Give a replacement rod
+a new name. A failed build keeps the verified executable. A successful reload
+preserves the tick and each surviving movable disk's position and velocity by
+name. New disks use their initial values, deleted disks disappear and the new
+build supplies fixed geometry and rod lengths. To inspect this transfer, run
+
+```sh
+build/program --snapshot 45 'push 3' > motion.txt
+# Rebuild the project here.
+build/program --resume 15 < motion.txt
+```
+
+The result includes the tick, row IDs, endpoint names and numeric state.
+`--state 0` shows the initial scene. These commands use the same transfer
+format as live reload and the named canvas collections above.
+
+Physics.md lowers to named body, obstacle and constraint collections. The
+runtime uses equal-mass disks with one shared integer radius, downward gravity
+in pixels per second squared, wall and disk collisions with restitution 0.8,
+and twelve iterations of distance and velocity correction per 1/60-second
+tick. The solver is separate from the Physac adapter. It allows up to 128
+disks and 256 rods. Contacts are discrete, so fast disks can tunnel and
+incompatible constraints may remain unsatisfied.
+
+On an Apple Silicon Mac, exercise both English revisions through Hush with
+the repository's pinned Qwen server and a fresh temporary evidence folder.
+
+```sh
+export HUSHC_EVIDENCE="$(mktemp -d)"
+HUSHC_EVOLUTION=physics bash tools/tests/hushc_live.sh
+```
 
 ### How collections run
 
@@ -468,10 +759,10 @@ advancing another 30 ticks. Each prints the final tick, fields and rows as JSON.
 ./build/program --do 'load demo.sqlite' 'screenshot demo.png' 'step 30'
 ```
 
-A checkpoint stores the tick, all numeric values and the spatial ordering.
-The loader checks the format version, dimensions, field names, count and grid
-presence before replacing live state. Live reload can migrate fields across
-edits. Disk saves require a compatible layout. A database holds state only.
+For an ordinary positional single collection, a checkpoint stores the tick,
+numeric values and spatial ordering. Loading requires a compatible layout.
+[Identity-based checkpoints](#keep-object-identities-across-builds) can move
+rows and fields between builds. A database holds state only.
 The executable supplies the current update rules.
 
 ### How bindings work
@@ -803,8 +1094,8 @@ whose lifecycle matches the requested operations.
 For this mode name a trusted package directly in Canvas.md. hushc supports
 a global session with zero-argument start, update and shutdown calls, numeric
 configuration and constructors taking a two-component floating record followed
-by floating parameters. Each tick rebuilds the library session from occupied
+by floating parameters. By default each tick rebuilds the library session from occupied
 rows, advances it for 1–32 substeps, copies selected fields back and releases the session.
-Hidden solver state does not survive the tick. The collection starts empty and
+Use [world lifetime](#evolve-a-schema) to retain solver state across ticks. The collection starts empty and
 can hold up to 32 items plus an optional fixed instance. Use a smaller capacity
 when required by the library. Save files contain numeric state, never pointers.

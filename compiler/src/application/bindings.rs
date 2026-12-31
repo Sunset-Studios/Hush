@@ -96,7 +96,7 @@ impl Selection {
                 .context("unsupported native operation")?;
             if let Some(command) = &op.command {
                 ensure!(
-                    !plan.actions.contains_key(command),
+                    !plan.has_action(command),
                     "application action shadows native command {command}"
                 );
             }

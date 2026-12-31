@@ -81,6 +81,7 @@ const active = ({ fields, rows }) =>
     .filter((r) => r.occupied);
 assert.equal(lock.batch.columns.fixed_set.enabled, false);
 assert.equal(lock.batch.session.steps, 10);
+assert.deepEqual(lock.batch.session.configure, {});
 assert.equal(active(scene("step 1")).length, 0);
 const start = scene("drop 320");
 assert.equal(start.rows.length, 8);

@@ -1,0 +1,41 @@
+{
+  "fingerprint": "bba767d21142dd0200b543a4bcb7909e1125be7fc5b0cf16a5e7daf41b60d52c",
+  "plan": {
+    "width": 64,
+    "height": 64,
+    "background": "000000",
+    "collections": {
+      "anchors": {
+        "count": 2,
+        "init": {
+          "x": "10 + 10 * i"
+        },
+        "update": {
+          "x": "x + 1"
+        },
+        "actions": {},
+        "draw": []
+      },
+      "markers": {
+        "count": 2,
+        "init": {
+          "targetId": "1 - i",
+          "y": "0"
+        },
+        "update": {
+          "y": "anchors[targetId].x"
+        },
+        "actions": {},
+        "draw": [
+          {
+            "x": "anchors[targetId].x",
+            "y": "markers[i].y",
+            "w": "1",
+            "h": "1",
+            "color": "ff0000"
+          }
+        ]
+      }
+    }
+  }
+}

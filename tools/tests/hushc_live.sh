@@ -33,7 +33,14 @@ run_route() {
     if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
     if curl -fs http://127.0.0.1:18085/health >/dev/null; then
       export HUSH_CONTEXT_TOKENS=4096 HUSHC_BIN="$PWD/compiler/target/debug/hushc"
-      if [[ ${HUSHC_EVOLUTION:-} == sandbox ]]; then
+      if [[ ${HUSHC_EVOLUTION:-} == migration || ${HUSHC_EVOLUTION:-} == schema || ${HUSHC_EVOLUTION:-} == transaction || ${HUSHC_EVOLUTION:-} == history ]]; then
+        local extra=""
+        if [[ $HUSHC_EVOLUTION != migration ]]; then extra=--$HUSHC_EVOLUTION; fi
+        HUSHC_EVIDENCE="$HUSHC_EVIDENCE/collections" HUSHC_JSON_MODE=1 HUSHC_MODEL="$model" node tools/tests/hushc_live_migration.mjs $extra
+        HUSHC_EVIDENCE="$HUSHC_EVIDENCE/foreign" HUSHC_JSON_MODE=1 HUSHC_MODEL="$model" node tools/tests/hushc_live_migration.mjs $extra --foreign
+      elif [[ ${HUSHC_EVOLUTION:-} == physics ]]; then
+        HUSHC_JSON_MODE=1 HUSHC_MODEL="$model" node tools/tests/hushc_live_physics.mjs
+      elif [[ ${HUSHC_EVOLUTION:-} == sandbox ]]; then
         HUSHC_MODEL="$model" HUSHC_BRIEF="$RUNNER_TEMP/offline-examples/sandbox/Canvas.md" node tools/tests/hushc_live_sandbox.mjs
       elif [[ -n ${HUSHC_EVOLUTION:-} ]]; then
         node tools/tests/hushc_live_evolution.mjs

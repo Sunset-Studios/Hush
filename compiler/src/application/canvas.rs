@@ -1,7 +1,9 @@
 //! Lower validated callbacks to typed numeric functions. The Rust
 //! runtime receives only descriptors, never expressions or executable text.
 use super::*;
+use crate::ir::collection::{Index, ObjectRead};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 pub(super) type Assignments = BTreeMap<String, Expr>;
 const CONTEXT: [&str; 4] = ["i", "tick", "dt", "value"];
@@ -34,14 +36,33 @@ pub(super) struct Circle {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Plan {
     #[serde(skip)]
     pub(super) imports: std::collections::BTreeSet<String>,
     pub(super) width: usize,
     pub(super) height: usize,
-    pub(super) count: usize,
     pub(super) background: String,
+    #[serde(flatten)]
+    pub(super) layout: Layout,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Layout {
+    Single(Collection),
+    Named {
+        collections: BTreeMap<String, Collection>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        physics: Option<crate::ir::physics::Scene>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Collection {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) ids: Vec<String>,
+    pub(super) count: usize,
     pub(super) init: Assignments,
     pub(super) update: Assignments,
     pub(super) actions: BTreeMap<String, Assignments>,
@@ -62,7 +83,7 @@ pub(super) fn color(s: &str) -> Result<[u8; 3]> {
     Ok([r, g, b])
 }
 
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     s.len() <= 32
         && s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
@@ -72,10 +93,46 @@ fn identifier(s: &str) -> bool {
 pub(super) struct Kernels {
     imports: std::collections::BTreeSet<String>,
     fields: Vec<String>,
+    local: BTreeSet<String>,
+    pub(super) collections: BTreeMap<String, crate::ir::collection::Layout>,
+    count: usize,
+    reads: Vec<ObjectRead>,
     code: Vec<String>,
 }
 
 impl Kernels {
+    fn object_read(&mut self, name: &str, selector: &str, field: &str) -> Result<usize> {
+        let target = self
+            .collections
+            .get(name)
+            .with_context(|| format!("unknown collection {name}"))?;
+        let index = if selector == "i" {
+            Index::Current
+        } else if let Ok(n) = selector.parse::<usize>() {
+            Index::Constant(n)
+        } else if self.local.contains(selector) {
+            Index::Field(self.slot(selector)?)
+        } else {
+            Index::Constant(
+                *target
+                    .ids
+                    .get(selector)
+                    .with_context(|| format!("unknown local index or object ID {selector}"))?,
+            )
+        };
+        let read = target
+            .read(index, field, self.count)
+            .map_err(anyhow::Error::msg)?;
+        let slot = if let Some(slot) = self.reads.iter().position(|r| *r == read) {
+            slot
+        } else {
+            ensure!(self.reads.len() < 16, "too many object reads");
+            self.reads.push(read);
+            self.reads.len() - 1
+        };
+        Ok(1 + CONTEXT.len() + self.fields.len() + slot)
+    }
+
     fn compile(&mut self, expr: &Expr, initial: bool) -> Result<String> {
         let text = match expr {
             Expr::Uniform([lo, hi]) => {
@@ -92,8 +149,6 @@ impl Kernels {
             text.len() <= 200 && !text.contains("//") && !text.contains('`'),
             "invalid callback"
         );
-        // Accept a single scalar wrapped as a one-element list. Subscripts and
-        // nested lists are still rejected by the expression allowlist.
         let text = text.trim();
         let text = text
             .strip_prefix('[')
@@ -115,6 +170,17 @@ impl Kernels {
                 ),
                 _ => (),
             }
+            if tokens.peek().is_some_and(|t| t == "[") {
+                ensure!(!initial, "initializers may only read i");
+                let parts = tokens.by_ref().take(5).collect::<Vec<_>>();
+                ensure!(
+                    parts.len() == 5 && parts[2] == "]" && parts[3] == ".",
+                    "expected collection[index].field"
+                );
+                let slot = self.object_read(&token, &parts[1], &parts[4])?;
+                terms.push(format!("input[{slot}]"));
+                continue;
+            }
             if self.imports.contains(&token) && tokens.peek().is_some_and(|t| t == "(") {
                 terms.push(format!("hc_external_{token}"));
                 continue;
@@ -122,7 +188,7 @@ impl Kernels {
             let slot = CONTEXT.iter().position(|s| *s == token).or_else(|| {
                 self.fields
                     .iter()
-                    .position(|s| s == &token)
+                    .position(|s| s == &token && self.local.contains(s))
                     .map(|n| n + CONTEXT.len())
             });
             if let Some(n) = slot {
@@ -167,7 +233,7 @@ impl Kernels {
 
     fn assignments(&mut self, map: &Assignments, initial: bool) -> Result<String> {
         ensure!(
-            map.keys().all(|k| self.fields.contains(k)),
+            map.keys().all(|k| self.local.contains(k)),
             "assignment to undeclared field"
         );
         let mut ops = vec![];
@@ -181,34 +247,19 @@ impl Kernels {
     }
 }
 
-impl Plan {
-    fn lower(&self) -> Result<(Kernels, String)> {
-        ensure!(
-            (32..=4096).contains(&self.width)
-                && (32..=4096).contains(&self.height)
-                && (1..=250000).contains(&self.count),
-            "invalid dimensions or count"
-        );
-        ensure!(
-            (1..=16).contains(&self.init.len())
-                && self.actions.len() <= 16
-                && (1..=16).contains(&(self.draw.len() + self.circles.len())),
-            "expected 1–16 fields, up to 16 actions and 1–16 shapes"
-        );
-        for name in self.init.keys() {
-            ensure!(
-                identifier(name)
-                    && !CONTEXT.contains(&name.as_str())
-                    && !matches!(name.as_str(), "min" | "max" | "sqrt"),
-                "invalid field {name}"
-            );
-        }
-        let mut k = Kernels {
-            imports: self.imports.clone(),
-            fields: self.init.keys().cloned().collect(),
-            code: vec![],
-        };
-        let space = spatial::layout(self.space.as_ref(), &mut k)?;
+fn valid_field(name: &str) -> bool {
+    identifier(name) && !CONTEXT.contains(&name) && !matches!(name, "min" | "max" | "sqrt")
+}
+
+impl Collection {
+    fn lower(
+        &self,
+        k: &mut Kernels,
+        start: usize,
+        name: &str,
+        ids: &[String],
+        persist: bool,
+    ) -> Result<String> {
         let mut circles = vec![];
         for c in &self.circles {
             ensure!((0.5..=64.).contains(&c.radius), "invalid circle radius");
@@ -248,24 +299,330 @@ impl Plan {
                 color(&rect.color)?
             ));
         }
+
+        let mut targets = BTreeMap::new();
+        for read in &k.reads {
+            if let Index::Field(slot) = read.index {
+                let target = k
+                    .collections
+                    .iter()
+                    .find(|(_, layout)| layout.start == read.start)
+                    .context("missing reference target")?
+                    .0;
+                ensure!(
+                    targets
+                        .insert(slot, target.as_str())
+                        .is_none_or(|old| old == target),
+                    "ambiguous reference field {}",
+                    k.fields[slot]
+                );
+            }
+        }
+        let columns = self
+            .init
+            .keys()
+            .filter(|_| persist)
+            .map(|field| {
+                let slot = k.slot(field)?;
+                Ok((slot, targets.get(&slot).copied().unwrap_or("")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let keys = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let migration = crate::ir::collection::Migration {
+            name,
+            ids: &keys,
+            columns: &columns,
+        };
+        let refs = k
+            .reads
+            .iter()
+            .map(|r| {
+                let ObjectRead {
+                    start,
+                    count,
+                    index,
+                    field,
+                } = r;
+                let index = match index {
+                    Index::Constant(n) => format!("Constant({n})"),
+                    Index::Current => "Current".into(),
+                    Index::Field(n) => format!("Field({n})"),
+                };
+                format!(
+                    "ObjectRead{{start:{start},count:{count},index:Index::{index},field:{field}}}"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok(format!(
+            "Group{{migration:Migration{{name:{:?},ids:&{:?},columns:&{:?}}},start:{start},count:{},init:{init},update:{update},actions:&[{}],shapes:&[{}],circles:&[{}],reads:&[{refs}],indexed:{indexed}}}",
+            migration.name,
+            migration.ids,
+            migration.columns,
+            self.count,
+            actions.join(","),
+            shapes.join(","),
+            circles.join(",")
+        ))
+    }
+}
+
+impl Plan {
+    pub(super) fn decode(reply: &str) -> Result<Self> {
+        let mut value = structured::decode::<Value>(reply)?;
+        if value.get("collections").is_some() && value.get("ids").is_some() {
+            let ids = value.as_object_mut().unwrap().remove("ids").unwrap();
+            for (name, keys) in ids.as_object().context("expected IDs by collection name")? {
+                let group = value["collections"]
+                    .get_mut(name)
+                    .and_then(Value::as_object_mut)
+                    .with_context(|| format!("IDs for unknown collection {name}"))?;
+                ensure!(
+                    group.insert("ids".into(), keys.clone()).is_none(),
+                    "duplicate IDs for {name}"
+                );
+            }
+        }
+        Ok(serde_json::from_value(value)?)
+    }
+    pub(super) fn identities(&self) -> BTreeMap<String, Vec<String>> {
+        self.groups()
+            .into_iter()
+            .filter(|(_, c)| !c.ids.is_empty())
+            .map(|(name, c)| {
+                (
+                    if name.is_empty() {
+                        "items".into()
+                    } else {
+                        name.into()
+                    },
+                    c.ids.clone(),
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn complete_ids(
+        &mut self,
+        compiler: &Compiler,
+        brief: &str,
+        prior: &BTreeMap<String, Vec<String>>,
+    ) -> Result<()> {
+        use serde_json::json;
+        let asked = brief
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                word.eq_ignore_ascii_case("ids") || word.eq_ignore_ascii_case("identities")
+            });
+        let missing = self
+            .groups()
+            .into_iter()
+            .filter_map(|(name, c)| {
+                let name = if name.is_empty() { "items" } else { name };
+                (c.ids.is_empty() && (asked || prior.contains_key(name)))
+                    .then_some((name.to_string(), c.count))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut properties = BTreeMap::new();
+        for (name, &count) in &missing {
+            ensure!((1..=250000).contains(&count), "invalid collection size");
+            let ids = json!({
+                "type":"array",
+                "items":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,31}$"},
+                "minItems":count,"maxItems":count
+            });
+            let schema = if prior.contains_key(name) || missing.len() == 1 {
+                ids
+            } else {
+                json!({"anyOf":[ids,{"const":[]}]})
+            };
+            properties.insert(name, schema);
+        }
+        let schema = json!({
+            "type":"object","properties":properties,
+            "required":missing.keys().collect::<Vec<_>>(),"additionalProperties":false
+        });
+        compiler.event("Resolving missing collection IDs");
+        let question = format!(
+            "{brief}\nReturn IDs for these collection sizes: {}",
+            serde_json::to_string(&missing)?
+        );
+        let reply = compiler.request_schema(ROW_IDS, Value::String(question), Some(&schema))?;
+        let result = structured::decode::<BTreeMap<String, Vec<String>>>(&reply)?;
+        ensure!(
+            result.keys().eq(missing.keys()),
+            "return exactly the requested collection names"
+        );
+        for (name, ids) in result {
+            ensure!(
+                !ids.is_empty() || !prior.contains_key(&name),
+                "missing stable IDs for {name}"
+            );
+            let c = match &mut self.layout {
+                Layout::Single(c) => c,
+                Layout::Named { collections, .. } => {
+                    collections.get_mut(&name).context("unknown collection")?
+                }
+            };
+            c.ids = ids;
+        }
+        ensure!(
+            !asked || !self.identities().is_empty(),
+            "missing requested stable IDs"
+        );
+        Ok(())
+    }
+
+    pub(super) fn groups(&self) -> Vec<(&str, &Collection)> {
+        match &self.layout {
+            Layout::Single(c) => vec![("", c)],
+            Layout::Named { collections, .. } => {
+                collections.iter().map(|(n, c)| (n.as_str(), c)).collect()
+            }
+        }
+    }
+    pub(super) fn has_action(&self, name: &str) -> bool {
+        self.groups()
+            .iter()
+            .any(|(_, c)| c.actions.contains_key(name))
+    }
+    fn lower(&self) -> Result<(Kernels, String)> {
+        let groups = self.groups();
+        let named = matches!(self.layout, Layout::Named { .. });
+        ensure!(
+            (32..=4096).contains(&self.width)
+                && (32..=4096).contains(&self.height)
+                && (1..=16).contains(&groups.len()),
+            "invalid dimensions or collection count"
+        );
+        let mut ranges = BTreeMap::new();
+        let mut total = 0;
+        let mut fields = BTreeSet::new();
+        let mut commands = BTreeSet::new();
+        let mut shapes = 0;
+        let mut signature = String::new();
+        for &(name, c) in &groups {
+            ensure!(
+                (1..=250000).contains(&c.count) && total + c.count <= 250000,
+                "invalid collection size"
+            );
+            if named {
+                ensure!(
+                    identifier(name) && c.space.is_none(),
+                    "invalid collection name or spatial query in {name}"
+                );
+                signature += &format!("{name}={},", c.count);
+            }
+            ensure!(
+                !c.init.is_empty() && c.init.keys().all(|n| valid_field(n)),
+                "invalid fields in {name}"
+            );
+            ranges.insert(name, (total, c));
+            total += c.count;
+            fields.extend(c.init.keys().cloned());
+            commands.extend(c.actions.keys().cloned());
+            shapes += c.draw.len() + c.circles.len();
+        }
+        ensure!(
+            fields.len() <= 16 && commands.len() <= 16 && (1..=16).contains(&shapes),
+            "expected up to 16 fields and commands and 1–16 shapes"
+        );
+        let mut k = Kernels {
+            imports: self.imports.clone(),
+            fields: fields.into_iter().collect(),
+            ..Default::default()
+        };
+        let space = spatial::layout(groups[0].1.space.as_ref(), &mut k)?;
+        let mut descriptors = vec![];
+        if named {
+            for (&name, &(start, c)) in &ranges {
+                k.collections.insert(
+                    name.into(),
+                    crate::ir::collection::Layout {
+                        start,
+                        ids: c
+                            .ids
+                            .iter()
+                            .enumerate()
+                            .map(|(i, id)| (id.clone(), i))
+                            .collect(),
+                        count: c.count,
+                        fields: c
+                            .init
+                            .keys()
+                            .map(|n| Ok((n.clone(), k.slot(n)?)))
+                            .collect::<Result<_>>()?,
+                    },
+                );
+            }
+        }
+        let mut max_reads = 0;
+        for (name, c) in groups {
+            k.local = c.init.keys().cloned().collect();
+            k.count = c.count;
+            k.reads.clear();
+            for circle in &c.circles {
+                ensure!(
+                    k.local.contains(&circle.x) && k.local.contains(&circle.y),
+                    "invalid circle axes"
+                );
+            }
+            let mut ids = c.ids.clone();
+            let mut persist = true;
+            if let Layout::Named {
+                physics: Some(scene),
+                ..
+            } = &self.layout
+            {
+                persist = name == "bodies";
+                if persist {
+                    ids = scene.bodies.iter().map(|b| b.id.clone()).collect();
+                }
+            }
+            crate::ir::collection::check_ids(&ids, c.count).map_err(anyhow::Error::msg)?;
+            descriptors.push(c.lower(
+                &mut k,
+                ranges[name].0,
+                if named { name } else { "items" },
+                &ids,
+                persist,
+            )?);
+            max_reads = max_reads.max(k.reads.len());
+        }
+        let physics = match &self.layout {
+            Layout::Named {
+                collections,
+                physics: Some(scene),
+            } => {
+                ensure!(
+                    (self.width, self.height) == (scene.width, scene.height),
+                    "physics canvas mismatch"
+                );
+                signature.push_str(&hash(scene)?);
+                scene.emit(collections, &k)?
+            }
+            _ => String::new(),
+        };
         let data = format!(
             "
+            {physics}
             {space}
-            const INDEXED_MAP:bool={indexed};
-            const CIRCLES:&[(usize,usize,usize,[u8;3])]=&[{}];
+            const GROUPS:&[Group]=&[{}];
+            const INDEXED_MAP:bool=GROUPS[0].indexed;
+            const COMMANDS:&[&str]=&{:?};
+            const MAX_READS:usize={max_reads};
+            const SIGNATURE:&str={signature:?};
             const F:usize={};
             const FIELDS:[&str;F]={:?};
-            const BACKGROUND:[u8;3]={:?};
-            const INIT:[Op;F]={init};
-            const UPDATE:[Op;F]={update};
-            const ACTIONS:&[(&str,[Op;F])]=&[{}];
-            const SHAPES:&[([Op;4],[u8;3])]=&[{}];",
-            circles.join(","),
+            const BACKGROUND:[u8;3]={:?};",
+            descriptors.join(","),
+            commands.into_iter().collect::<Vec<_>>(),
             k.fields.len(),
             k.fields,
-            color(&self.background)?,
-            actions.join(","),
-            shapes.join(",")
+            color(&self.background)?
         );
         Ok((k, data))
     }
@@ -304,7 +661,35 @@ impl Plan {
         } else {
             k.code.len() + 2
         };
-        Ok(template(include_str!("canvas.rs.in"))
+        let mut runtime = template(include_str!("canvas.rs.in"));
+        if matches!(
+            self.layout,
+            Layout::Named {
+                physics: Some(_),
+                ..
+            }
+        ) {
+            runtime = runtime
+                .replace(
+                    "/* initialize physics */",
+                    "initialize_physics(&mut w.rows);",
+                )
+                .replace(
+                    "/* solve physics */",
+                    "if action.is_none() { solve(&mut self.next)?; }",
+                )
+                .replace("/* draw rods */", "draw_rods(&self.rows,&mut self.pixels);")
+                .replace(
+                    "/* physics state */",
+                    "if DOMAIN==\"physics\" { physics_state(&w);return Ok(()); }",
+                )
+                .replace(
+                    "/* legacy physics */",
+                    "if words[0]==\"physics1\" {return physics_restore(w,words,&mut input);}",
+                );
+        }
+        Ok(runtime
+            .replace("/* migration */", include_str!("migration.rs.in"))
             .replace("/* counters */", &counters.to_string())
             .replace("/* grid */", include_str!("spatial.rs.in"))
             .replace("/* descriptors */", &data)
@@ -312,7 +697,16 @@ impl Plan {
                 "/* canvas */",
                 &format!("({}, {})", self.width, self.height),
             )
-            .replace("/* population */", &self.count.to_string()))
+            .replace("/* object reads */", include_str!("../ir/collection.rs"))
+            .replace(
+                "/* population */",
+                &self
+                    .groups()
+                    .iter()
+                    .map(|(_, c)| c.count)
+                    .sum::<usize>()
+                    .to_string(),
+            ))
     }
 }
 
@@ -326,7 +720,8 @@ mod tests {
         let mut kernels = Kernels {
             imports: Default::default(),
             fields: vec!["level".into()],
-            code: vec![],
+            local: BTreeSet::from(["level".into()]),
+            ..Default::default()
         };
         for expr in [
             "[0, 0, 0, 0]",
@@ -351,6 +746,35 @@ mod tests {
             assert_eq!(kernels.compile(&expr, false).unwrap(), "Op::Call(1)");
         }
         assert_eq!(kernels.code.len(), 1);
+    }
+
+    #[test]
+    fn checks_object_reads_in_the_source_and_target_scopes() {
+        let mut plan = json!({"width":64,"height":64,"background":"000000","collections":{
+            "targets":{"count":1,"init":{"x":1},"update":{},"actions":{},"draw":[]},
+            "items":{"count":2,"init":{"id":0},"update":{},"actions":{},
+                "draw":[{"x":"targets[id].x","y":0,"w":1,"h":1,"color":"abcdef"}]}
+        }});
+        let checked = |v: Value| serde_json::from_value::<Plan>(v).unwrap().source();
+        assert!(checked(plan.clone()).is_ok());
+        for expr in [
+            "targets[i].x",
+            "targets[1].x",
+            "targets[-1].x",
+            "targets[id].id",
+            "other[id].x",
+            "targets[x].x",
+            "x",
+            "targets[id+1].x",
+            "targets[id]",
+            "targets[id].x.ptr",
+        ] {
+            plan["collections"]["items"]["update"] = json!({"id":expr});
+            assert!(checked(plan.clone()).is_err(), "{expr}");
+        }
+        plan["collections"]["items"]["update"] = json!({});
+        plan["collections"]["items"]["init"] = json!({"id":"targets[0].x"});
+        assert!(checked(plan).is_err());
     }
 
     #[test]

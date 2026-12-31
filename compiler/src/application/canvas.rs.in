@@ -1,4 +1,26 @@
 
+    /* object reads */
+    const DOMAIN: &str=/* migration domain */;
+    /* migration */
+    struct Group {
+        migration: Migration<'static>,
+        start: usize,
+        count: usize,
+        init: [Op; F],
+        update: [Op; F],
+        actions: &'static [(&'static str, [Op; F])],
+        shapes: &'static [([Op; 4], [u8; 3])],
+        circles: &'static [(usize, usize, usize, [u8; 3])],
+        reads: &'static [ObjectRead],
+        indexed: bool,
+    }
+
+    impl Group {
+        fn range(&self, n: usize) -> std::ops::Range<usize> {
+            if SIGNATURE.is_empty() { 0..n } else { self.start..self.start + self.count }
+        }
+    }
+
     /* descriptors */
     /* batch */
     /* grid */
@@ -12,34 +34,64 @@
 
     type Row = [f64; F];
 
+    struct NativeContext(bool);
+    impl Drop for NativeContext {
+        fn drop(&mut self) {
+            if self.0 { close_batch(); }
+        }
+    }
+
     struct World {
+        native: NativeContext,
         grid: Option<Grid>,
         rows: Vec<Row>,
+        next: Vec<Row>,
         pixels: Vec<u8>,
         tick: u64,
     }
 
     impl World {
+        fn validate_references(rows: &[Row]) -> Result<(), String> {
+            for group in GROUPS.iter().filter(|g| !g.reads.is_empty()) {
+                for (i, row) in rows[group.range(rows.len())].iter().enumerate() {
+                    for read in group.reads {
+                        read.resolve(row, i)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
         fn create() -> Result<Self, String> {
             Self::with_size(N)
         }
         fn with_size(n: usize) -> Result<Self, String> {
+            if !SIGNATURE.is_empty() && n != N {
+                return Err("expected complete named collections".into());
+            }
             let mut w = Self {
+                native: NativeContext(false),
+                next: if SIGNATURE.is_empty() { Vec::new() } else { vec![[0.; F]; n] },
                 grid: (!QUERIES.is_empty()).then(|| Grid::new(n)),
                 rows: vec![[0.; F]; n],
                 pixels: vec![0; SIZE.0 * SIZE.1 * 3],
                 tick: 0,
             };
             let mut seed = 1977u32;
-            for (i, row) in w.rows.iter_mut().enumerate() {
-                *row = Self::callback(&INIT, row, i, 0, 0.)?;
-                for (j, op) in INIT.iter().enumerate() {
-                    if let Op::Uniform(lo, hi) = *op {
-                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                        row[j] = lo + (hi - lo) * (seed as f64 / 4294967296.);
+            for group in GROUPS {
+                let rows = &mut w.rows[group.range(n)];
+                for (i, row) in rows.iter_mut().enumerate() {
+                    *row = Self::callback(&group.init, row, i, 0, 0., &[], &[])?;
+                    for (j, op) in group.init.iter().enumerate() {
+                        if let Op::Uniform(lo, hi) = *op {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            row[j] = lo + (hi - lo) * (seed as f64 / 4294967296.);
+                        }
                     }
                 }
             }
+            /* initialize physics */
+            Self::validate_references(&w.rows)?;
             Ok(w)
         }
 
@@ -47,7 +99,7 @@
             format!(
                 "fields={} actions={}",
                 FIELDS.join(","),
-                ACTIONS.iter().map(|a| a.0).collect::<Vec<_>>().join(",")
+                COMMANDS.join(",")
             )
         }
 
@@ -58,10 +110,15 @@
             i: usize,
             tick: u64,
             value: f64,
+            reads: &[ObjectRead],
+            rows: &[Row],
         ) -> Result<[f64; K], String> {
-            let mut input = [0.; 5 + F];
+            let mut input = [0.; 5 + F + MAX_READS];
             input[1..5].copy_from_slice(&[i as f64, tick as f64, DT, value]);
-            input[5..].copy_from_slice(row);
+            input[5..5 + F].copy_from_slice(row);
+            for (slot, read) in reads.iter().enumerate() {
+                input[5 + F + slot] = rows[read.resolve(row, i)?][read.field];
+            }
             let mut output = [0.; K];
             for (j, op) in ops.iter().enumerate() {
                 output[j] = match *op {
@@ -91,8 +148,32 @@
         fn apply(&mut self, ops: &[Op; F], value: f64) -> Result<(), String> {
             for (i, row) in self.rows.iter_mut().enumerate() {
                 let id = self.grid.as_ref().map_or(i, |g| g.ids[i]);
-                *row = Self::callback(ops, row, id, self.tick, value)?;
+                *row = Self::callback(ops, row, id, self.tick, value, &[], &[])?;
             }
+            Ok(())
+        }
+
+        fn transition(&mut self, action: Option<&str>, value: f64) -> Result<(), String> {
+            for group in GROUPS {
+                let ops = match action {
+                    None => Some(&group.update),
+                    Some(name) => group.actions.iter().find(|a| a.0 == name).map(|a| &a.1),
+                };
+                let range = group.range(N);
+                let Some(ops) = ops else {
+                    self.next[range.clone()].copy_from_slice(&self.rows[range]);
+                    continue;
+                };
+                for (i, id) in range.enumerate() {
+                    let row = Self::callback(ops, &self.rows[id], i, self.tick, value, group.reads, &self.rows)?;
+                    for read in group.reads {
+                        read.resolve(&row, i)?;
+                    }
+                    self.next[id] = row;
+                }
+            }
+            /* solve physics */
+            std::mem::swap(&mut self.rows, &mut self.next);
             Ok(())
         }
 
@@ -100,7 +181,7 @@
             self.advance(usize::MAX)
         }
         fn map_row(row: &mut Row, i: usize, tick: u64) -> Result<(), String> {
-            *row = Self::callback(&UPDATE, row, i, tick, 0.)?;
+            *row = Self::callback(&GROUPS[0].update, row, i, tick, 0., &[], &[])?;
             for (k, limit) in [SIZE.0, SIZE.1].into_iter().enumerate() {
                 let j = AXES[k];
                 let v = VECTOR[k];
@@ -124,8 +205,10 @@
             Ok(())
         }
         fn advance(&mut self, mask: usize) -> Result<(), String> {
-            if POOL.is_some(){
-                batch(&mut self.rows)?;
+            if !SIGNATURE.is_empty() {
+                self.transition(None, 0.)?;
+            } else if POOL.is_some(){
+                batch(&mut self.rows, &mut self.native.0)?;
             } else if let Some(grid) = &mut self.grid {
                 grid.apply(&mut self.rows, self.tick, mask)?;
             } else {
@@ -140,7 +223,7 @@
         fn action(&mut self, line: &str) -> Result<(), String> {
             let mut words = line.split_whitespace();
             let name = words.next().unwrap_or("");
-            let Some((_, ops)) = ACTIONS.iter().find(|a| a.0 == name) else {
+            if !COMMANDS.contains(&name) {
                 return Err(format!("unknown command {name}"));
             };
             let value = words
@@ -150,9 +233,13 @@
                 .ok()
                 .filter(|v| v.is_finite() && words.next().is_none())
                 .ok_or("expected one finite argument")?;
+            if !SIGNATURE.is_empty() {
+                return self.transition(Some(name), value);
+            }
+            let ops = &GROUPS[0].actions.iter().find(|a| a.0 == name).unwrap().1;
             if let Some((slot,_,_))=POOL{
                 let (i,row)=self.rows.iter_mut().enumerate().find(|(_,r)|r[slot]==0.).ok_or("collection full")?;
-                *row=Self::callback(ops,row,i,self.tick,value)?;
+                *row=Self::callback(ops,row,i,self.tick,value,&[],&[])?;
                 return Ok(());
             }
             self.apply(ops, value)
@@ -172,56 +259,59 @@
                     for pixel in self.pixels[base..base+3*w].chunks_exact_mut(3){pixel.copy_from_slice(&[82,100,124]);}
                 }
             }
+            /* draw rods */
             let mut budget = 64_000_000usize;
             // A single fixed-color circle layer is order independent.
-            let grid = if SHAPES.is_empty() && CIRCLES.len() == 1 {
+            let grid = if GROUPS[0].shapes.is_empty() && GROUPS[0].circles.len() == 1 {
                 None
             } else {
                 self.grid.as_ref()
             };
             let rows = Self::ordered(&self.rows, grid);
-            for (i, row) in rows.iter().enumerate() {
-                if POOL.is_some_and(|(slot,_,_)|row[slot]==0.){continue;}
-                for &(a, b, r, color) in CIRCLES {
-                    let color=match POOL{Some((_,signal,on)) if row[signal]!=0.=>on,_=>color};
-                    let x = row[a] as i32;
-                    let y = row[b] as i32;
-                    let r = r as i32;
-                    budget = budget
-                        .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
-                        .ok_or("frame exceeds pixel budget")?;
-                    for dy in -r..=r {
-                        for dx in -r..=r {
-                            if dx * dx + dy * dy > r * r {
-                                continue;
-                            }
-                            let px = x.saturating_add(dx) as usize;
-                            let py = y.saturating_add(dy) as usize;
-                            if px < SIZE.0 && py < SIZE.1 {
-                                let offset = 3 * (py * SIZE.0 + px);
-                                self.pixels[offset..offset + 3].copy_from_slice(&color);
+            for group in GROUPS {
+                for (i, row) in rows[group.range(rows.len())].iter().enumerate() {
+                    if POOL.is_some_and(|(slot,_,_)|row[slot]==0.){continue;}
+                    for &(a, b, r, color) in group.circles {
+                        let color=match POOL{Some((_,signal,on)) if row[signal]!=0.=>on,_=>color};
+                        let x = row[a] as i32;
+                        let y = row[b] as i32;
+                        let r = r as i32;
+                        budget = budget
+                            .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
+                            .ok_or("frame exceeds pixel budget")?;
+                        for dy in -r..=r {
+                            for dx in -r..=r {
+                                if dx * dx + dy * dy > r * r {
+                                    continue;
+                                }
+                                let px = x.saturating_add(dx) as usize;
+                                let py = y.saturating_add(dy) as usize;
+                                if px < SIZE.0 && py < SIZE.1 {
+                                    let offset = 3 * (py * SIZE.0 + px);
+                                    self.pixels[offset..offset + 3].copy_from_slice(&color);
+                                }
                             }
                         }
                     }
-                }
-                for (ops, color) in SHAPES {
-                    let [x, y, w, h] = Self::callback(ops, row, i, self.tick, 0.)?;
-                    let left = (x as usize).min(SIZE.0);
-                    let right = ((x + w) as usize).min(SIZE.0);
-                    let top = (y as usize).min(SIZE.1);
-                    let bottom = ((y + h) as usize).min(SIZE.1);
-                    if left >= right || top >= bottom {
-                        continue;
-                    }
-                    budget = budget
-                        .checked_sub((right - left) * (bottom - top))
-                        .ok_or("frame exceeds pixel budget")?;
-                    for j in top..bottom {
-                        let start = j * SIZE.0;
-                        for pixel in
-                            self.pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3)
-                        {
-                            pixel.copy_from_slice(color);
+                    for (ops, color) in group.shapes {
+                        let [x, y, w, h] = Self::callback(ops, row, i, self.tick, 0., group.reads, &rows)?;
+                        let left = (x as usize).min(SIZE.0);
+                        let right = ((x + w) as usize).min(SIZE.0);
+                        let top = (y as usize).min(SIZE.1);
+                        let bottom = ((y + h) as usize).min(SIZE.1);
+                        if left >= right || top >= bottom {
+                            continue;
+                        }
+                        budget = budget
+                            .checked_sub((right - left) * (bottom - top))
+                            .ok_or("frame exceeds pixel budget")?;
+                        for j in top..bottom {
+                            let start = j * SIZE.0;
+                            for pixel in
+                                self.pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3)
+                            {
+                                pixel.copy_from_slice(color);
+                            }
                         }
                     }
                 }
@@ -269,8 +359,14 @@
     }
 
     fn snapshot(w: &World) -> Result<(), String> {
-        let mut out = io::BufWriter::new(io::stdout().lock());
-        writeln!(out, "canvas1 {} {N} {}", w.tick, FIELDS.join(" ")).map_err(|e| e.to_string())?;
+        checkpoint(w, io::BufWriter::new(io::stdout().lock()))
+    }
+
+    fn checkpoint(w: &World, mut out: impl Write) -> Result<(), String> {
+        if keyed() {
+            return export_rows(w,out).map_err(|e|e.to_string());
+        }
+        writeln!(out, "canvas1{SIGNATURE} {} {N} {}", w.tick, FIELDS.join(" ")).map_err(|e| e.to_string())?;
         for v in World::ordered(&w.rows, w.grid.as_ref()).iter().flatten() {
             out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
         }
@@ -278,16 +374,25 @@
     }
 
     fn restore(w: &mut World) -> Result<(), String> {
+        restore_from(w, io::stdin().lock())
+    }
+
+    fn restore_from(w: &mut World, mut input: impl BufRead) -> Result<(), String> {
         use std::io::Read;
-        let mut input = io::stdin().lock();
         let mut header = String::new();
         input
             .by_ref()
-            .take(600)
+            .take(1536)
             .read_line(&mut header)
             .map_err(|e| e.to_string())?;
+        if keyed() {
+            let words=header.split_whitespace().map(String::from).collect::<Vec<_>>();
+            if words.is_empty()||!header.ends_with('\n'){return Err("invalid snapshot".into());}
+            /* legacy physics */
+            return import_rows(w,&mut input,&words);
+        }
         let mut words = header.split_whitespace();
-        if words.next() != Some("canvas1") || !header.ends_with('\n') {
+        if words.next() != Some(format!("canvas1{SIGNATURE}").as_str()) || !header.ends_with('\n') {
             return Err("invalid canvas snapshot".into());
         }
         w.tick = words
@@ -321,6 +426,7 @@
                 }
             }
         }
+        World::validate_references(&w.rows)?;
         eprintln!("Resumed {} records at tick {}", n.min(N), w.tick);
         Ok(())
     }
@@ -328,9 +434,13 @@
     fn verify_callbacks() -> Result<(), String> {
         let mut w = World::create()?;
         w.draw()?;
-        for (_, ops) in ACTIONS {
+        if !SIGNATURE.is_empty() {
+            w.step()?;
+            w.draw()?;
+        }
+        for name in COMMANDS {
             let mut sample = World::create()?;
-            sample.apply(ops, 1.)?;
+            sample.action(&format!("{name} 1"))?;
             sample.step()?;
             sample.draw()?;
         }
@@ -338,10 +448,12 @@
     }
 
     fn extra(args: &[String]) -> Result<(), String> {
+
         if let [flag, values, rest @ ..] = args
             && flag == "--probe"
             && rest.len() <= 1
         {
+            if DOMAIN=="physics" {return Err("use --resume with named bodies for a physics scene".into());}
             let nums = super::parse_array(values, true)?;
             if nums.is_empty() || nums.len() % F != 0 || nums.len() / F > 250000 {
                 return Err("expected complete records".into());
@@ -359,14 +471,23 @@
             return Ok(());
         }
         if let [flag, n, actions @ ..] = args
-            && flag == "--state"
+            && (flag == "--state" || keyed() && matches!(flag.as_str(),"--snapshot"|"--resume"))
         {
             let mut w = World::create()?;
+            if flag=="--resume" {restore(&mut w)?;}
             for action in actions {
                 w.action(action)?;
             }
-            for _ in 0..frames(n)? {
+            let ticks=if keyed() && n=="0" {0}else{frames(n)?};
+            for _ in 0..ticks {
                 w.step()?;
+            }
+            if flag=="--snapshot" {return snapshot(&w);}
+            /* physics state */
+            if keyed() {
+                let ids=GROUPS.iter().flat_map(|g|(0..g.count).map(move |i|format!("{}.{}",g.migration.name,g.key(i)))).collect::<Vec<_>>();
+                println!("{{\"tick\":{},\"ids\":{:?},\"fields\":{:?},\"rows\":{:?}}}",w.tick,ids,FIELDS,World::ordered(&w.rows,w.grid.as_ref()));
+                return Ok(());
             }
             println!(
                 "{{\"fields\":{:?},\"rows\":{:?}}}",
