@@ -29,7 +29,8 @@ hushc packages the selected libraries in the executable.
 A [transactional terminal reload](compiler/REFERENCE.md#reload-a-running-application) keeps the original process available if a new build cannot restore and advance the current state.
 In Hush agent chat, use `/hushc history` to [restore a verified build](compiler/REFERENCE.md#manage-builds-from-hush) by ID. Start a managed application with `/hushc live` and apply a rebuild with `/hushc reload`.
 Run the [pendulum playground](compiler/REFERENCE.md#build-a-pendulum-playground) to see moving bodies, fixed obstacles and named constraints survive a live rebuild.
-Try the [rigid-body sandbox brief](compiler/examples/sandbox/Canvas.md) to exercise discovery of a shared native session.
+Describe [shared application state](compiler/REFERENCE.md#remember-values-across-commands) in English to keep counters, settings and flags across commands, frames and reloads.
+Try the [rigid-body sandbox brief](compiler/examples/sandbox/Canvas.md) to explore persistent native objects and English event handlers compiled to native loops, branches and calls.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
 and a native C toolchain on macOS or Linux.

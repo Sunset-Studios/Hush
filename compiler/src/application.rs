@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub const EXCHANGE: &str = include_str!("../prompts/exchange.md");
 pub const PROMPT: &str = include_str!("../prompts/application.md");
 
+pub(crate) mod behavior;
 mod bindings;
 mod canvas;
 mod discovery;
@@ -71,9 +72,8 @@ impl Plan {
         let batch = match &self.batch {
             Some(batch) => batch.runtime()?,
             None => String::from(
-                "const POOL:Option<(usize,usize,[u8;3])>=None;
-                 const PANEL:Option<[usize;4]>=None;
-                 fn close_batch() {} fn batch(_: &mut [Row], _: &mut bool)->Result<(),String>{Ok(())}",
+                "const COLLECTION:Option<(usize,usize)>=None;
+                 #[derive(Default)] struct Native; impl Native {fn remove(&self,_:usize){} fn step(&mut self,_: &mut [Row])->Result<(),String>{Ok(())}}",
             ),
         };
         let domain = if let Some(b) = &self.batch {
@@ -97,6 +97,26 @@ impl Plan {
             )
             .replace("/* batch */", &batch)
             .replace(
+                "/* state */",
+                &self
+                    .behavior
+                    .as_ref()
+                    .map(behavior::Lock::layout)
+                    .transpose()?
+                    .unwrap_or_default()
+                    .runtime(),
+            )
+            .replace(
+                "/* events */",
+                &format!(
+                    "{:?}",
+                    self.behavior
+                        .as_ref()
+                        .map(behavior::Lock::events)
+                        .unwrap_or_default()
+                ),
+            )
+            .replace(
                 "/* window */",
                 &bindings::emit(
                     self.bindings.as_ref(),
@@ -109,6 +129,8 @@ impl Plan {
 
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) behavior: Option<behavior::Lock>,
     fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) evolution: Option<Evolution>,
@@ -151,8 +173,6 @@ impl Compiler {
         library: Option<&str>,
         foreign: Option<&str>,
     ) -> Result<PathBuf> {
-        let brief = brief.trim();
-        ensure!(!brief.is_empty(), "describe the application in {name}");
         let physics = name == "Physics.md";
         let canvas = name == "Canvas.md" || physics;
         let normalized;
@@ -180,6 +200,20 @@ impl Compiler {
         } else {
             (brief, None)
         };
+        let (brief, behavior) = brief
+            .split_once("\n## Behavior\n")
+            .map_or((brief, None), |(a, b)| (a, Some(b.trim())));
+        let (brief, state) = brief
+            .split_once("\n## State\n")
+            .map_or((brief, None), |(a, b)| (a, Some(b.trim())));
+        if let Some(state) = state {
+            ensure!(
+                !state.is_empty() && behavior.is_some(),
+                "describe State before Behavior and supply handlers"
+            );
+        }
+        let brief = brief.trim();
+        ensure!(!brief.is_empty(), "describe the application in {name}");
         let prompt = if physics {
             PHYSICS
         } else if canvas {
@@ -187,7 +221,7 @@ impl Compiler {
         } else {
             PROMPT
         };
-        let saved = if self.fresh {
+        let mut saved = if self.fresh {
             None
         } else {
             read_json::<Value>(&self.lock_path(root))?
@@ -195,7 +229,8 @@ impl Compiler {
                 .map(serde_json::from_value::<Plan>)
                 .transpose()?
         };
-        let batch = if canvas && !physics && foreign.is_none() {
+        let previous_behavior = saved.as_mut().and_then(|s| s.behavior.take());
+        let mut batch = if canvas && !physics && foreign.is_none() {
             self.batch(brief, saved.as_ref().and_then(|s| s.batch.as_ref()))?
         } else {
             None
@@ -264,6 +299,7 @@ impl Compiler {
                 evolution: None,
                 fingerprint,
                 plan: b.canvas()?,
+                behavior: None,
                 batch: None,
                 bindings: cached.and_then(|c| c.bindings),
                 discovery: None,
@@ -278,6 +314,7 @@ impl Compiler {
             let mut reply = self.request(prompt, Value::String(brief.into()))?;
             Plan {
                 evolution: None,
+                behavior: None,
                 batch: None,
                 bindings: None,
                 discovery: None,
@@ -372,6 +409,23 @@ impl Compiler {
         } else {
             None
         };
+        snapshot.foreign = locks;
+        snapshot.plan.imports = imports;
+        if let Some(text) = behavior {
+            ensure!(!text.is_empty(), "describe the behavior");
+            snapshot.behavior = Some(self.behavior(
+                text,
+                state,
+                &snapshot,
+                batch.as_ref().map(|b| b.pin.as_str()),
+                previous_behavior,
+            )?);
+        }
+        if let (Some(b), Some(flow)) = (&mut batch, &mut snapshot.behavior)
+            && flow.removes()
+        {
+            b.bind_release(self, &mut flow.release)?;
+        }
         snapshot.batch = batch;
         snapshot.evolution = match (migration, rules) {
             (Some(_), Some(e)) => Some(e),
@@ -382,9 +436,13 @@ impl Compiler {
             }
             (None, _) => None,
         };
-        snapshot.foreign = locks;
-        snapshot.plan.imports = imports;
-        let source = snapshot.plan.source()?;
+        let mut source = snapshot.plan.source()?;
+        if let Some(flow) = &snapshot.behavior {
+            flow.lower(&snapshot.plan, &mut source)?;
+        }
+        if let Some(batch) = &snapshot.batch {
+            batch.graphics(&mut source)?;
+        }
         source.validate(&source.definitions)?;
         let bytes = serde_json::to_vec_pretty(&snapshot)?;
         self.inputs

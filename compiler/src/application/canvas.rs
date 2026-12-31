@@ -158,58 +158,77 @@ impl Kernels {
             ensure!(n.is_finite(), "nonfinite literal");
             return Ok(format!("Op::Literal({n:?})"));
         }
-        let mut terms = vec![];
-        let mut depth = 0usize;
-        let mut tokens = pointers::lex(text)?.into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            match token.as_str() {
-                "(" => depth += 1,
-                ")" => depth = depth.saturating_sub(1),
-                "," if depth == 0 => anyhow::bail!(
-                    "expected one scalar formula per item, got a list: {text}. Use the variable i for the zero-based index"
-                ),
-                _ => (),
-            }
-            if tokens.peek().is_some_and(|t| t == "[") {
-                ensure!(!initial, "initializers may only read i");
-                let parts = tokens.by_ref().take(5).collect::<Vec<_>>();
-                ensure!(
-                    parts.len() == 5 && parts[2] == "]" && parts[3] == ".",
-                    "expected collection[index].field"
-                );
-                let slot = self.object_read(&token, &parts[1], &parts[4])?;
-                terms.push(format!("input[{slot}]"));
-                continue;
-            }
-            if self.imports.contains(&token) && tokens.peek().is_some_and(|t| t == "(") {
-                terms.push(format!("hc_external_{token}"));
-                continue;
-            }
-            let slot = CONTEXT.iter().position(|s| *s == token).or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|s| s == &token && self.local.contains(s))
-                    .map(|n| n + CONTEXT.len())
-            });
-            if let Some(n) = slot {
-                ensure!(!initial || n == 0, "initializers may only read i");
-                terms.push(format!("input[{}]", n + 1));
-            } else if let Ok(n) = token.parse::<f64>() {
-                ensure!(n.is_finite(), "nonfinite literal");
-                terms.push(format!("{n:?}"));
-            } else {
-                ensure!(
-                    matches!(
-                        token.as_str(),
-                        "+" | "-" | "*" | "/" | "(" | ")" | "," | "min" | "max" | "sqrt"
+        let code = if text.contains('[') {
+            let mut terms = vec![];
+            let mut depth = 0usize;
+            let mut tokens = pointers::lex(text)?.into_iter().peekable();
+            while let Some(token) = tokens.next() {
+                match token.as_str() {
+                    "(" => depth += 1,
+                    ")" => depth = depth.saturating_sub(1),
+                    "," if depth == 0 => anyhow::bail!(
+                        "expected one scalar formula per item, got a list: {text}. Use the variable i for the zero-based index"
                     ),
-                    "unknown callback token {token}"
-                );
-                terms.push(token);
+                    _ => (),
+                }
+                if tokens.peek().is_some_and(|t| t == "[") {
+                    ensure!(!initial, "initializers may only read i");
+                    let parts = tokens.by_ref().take(5).collect::<Vec<_>>();
+                    ensure!(
+                        parts.len() == 5 && parts[2] == "]" && parts[3] == ".",
+                        "expected collection[index].field"
+                    );
+                    let slot = self.object_read(&token, &parts[1], &parts[4])?;
+                    terms.push(format!("input[{slot}]"));
+                    continue;
+                }
+                if self.imports.contains(&token) && tokens.peek().is_some_and(|t| t == "(") {
+                    terms.push(format!("hc_external_{token}"));
+                    continue;
+                }
+                let slot = CONTEXT.iter().position(|s| *s == token).or_else(|| {
+                    self.fields
+                        .iter()
+                        .position(|s| s == &token && self.local.contains(s))
+                        .map(|n| n + CONTEXT.len())
+                });
+                if let Some(n) = slot {
+                    ensure!(!initial || n == 0, "initializers may only read i");
+                    terms.push(format!("input[{}]", n + 1));
+                } else if let Ok(n) = token.parse::<f64>() {
+                    ensure!(n.is_finite(), "nonfinite literal");
+                    terms.push(format!("{n:?}"));
+                } else {
+                    ensure!(
+                        matches!(
+                            token.as_str(),
+                            "+" | "-" | "*" | "/" | "(" | ")" | "," | "min" | "max" | "sqrt"
+                        ),
+                        "unknown callback token {token}"
+                    );
+                    terms.push(token);
+                }
             }
-        }
-        ensure!(!terms.is_empty(), "empty callback");
-        let code = terms.join(" ");
+            ensure!(!terms.is_empty(), "empty callback");
+            terms.join(" ")
+        } else {
+            use crate::ir::application::{Scalar, expression};
+            expression(text, true, &self.imports, |name| {
+                let slot = CONTEXT
+                    .iter()
+                    .position(|s| *s == name)
+                    .or_else(|| {
+                        self.fields
+                            .iter()
+                            .position(|s| s == name && self.local.contains(s))
+                            .map(|n| n + CONTEXT.len())
+                    })
+                    .with_context(|| format!("unknown callback operand {name}"))?;
+                ensure!(!initial || slot == 0, "initializers may only read i");
+                Ok(Scalar::input(slot + 1))
+            })?
+            .to_string()
+        };
         Ok(format!("Op::Call({})", self.intern(code)?))
     }
 
@@ -612,6 +631,7 @@ impl Plan {
             {space}
             const GROUPS:&[Group]=&[{}];
             const INDEXED_MAP:bool=GROUPS[0].indexed;
+            const ACTIONS:&[(&str,[Op;F])]=GROUPS[0].actions;
             const COMMANDS:&[&str]=&{:?};
             const MAX_READS:usize={max_reads};
             const SIGNATURE:&str={signature:?};
@@ -655,12 +675,7 @@ impl Plan {
     }
 
     pub fn runtime(&self) -> Result<String> {
-        let (k, data) = self.lower()?;
-        let counters = if k.imports.is_empty() {
-            2
-        } else {
-            k.code.len() + 2
-        };
+        let (_, data) = self.lower()?;
         let mut runtime = template(include_str!("canvas.rs.in"));
         if matches!(
             self.layout,
@@ -690,7 +705,7 @@ impl Plan {
         }
         Ok(runtime
             .replace("/* migration */", include_str!("migration.rs.in"))
-            .replace("/* counters */", &counters.to_string())
+            .replace("/* counters */", "74")
             .replace("/* grid */", include_str!("spatial.rs.in"))
             .replace("/* descriptors */", &data)
             .replace(

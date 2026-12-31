@@ -1,4 +1,4 @@
-//! A batch owns C handles for one tick or one world. Persistent
+//! A world owns a single library session until teardown or replacement. Its
 //! numeric columns can be saved, restored and replayed without C pointers.
 use super::*;
 use crate::ir::Prototype;
@@ -6,6 +6,7 @@ use abi::Api;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
+pub(crate) const RELEASE: &str = include_str!("../../../prompts/release.md");
 pub(crate) const SESSION: &str = include_str!("../../../prompts/session.md");
 pub(crate) const ARGUMENTS: &str = include_str!("../../../prompts/arguments.md");
 pub(crate) const RECORDS: &str = include_str!("../../../prompts/records.md");
@@ -65,6 +66,10 @@ pub(crate) struct Lock {
     sdk: PathBuf,
     #[serde(skip)]
     source: String,
+    #[serde(skip)]
+    header: String,
+    #[serde(skip)]
+    can_remove: bool,
 }
 
 fn paths(api: &Api, record: &str) -> Result<BTreeMap<String, String>> {
@@ -273,12 +278,12 @@ impl Pool {
     }
 }
 
-fn object(properties: Value) -> Value {
+pub(in crate::application) fn object(properties: Value) -> Value {
     let keys = properties.as_object().unwrap().keys().collect::<Vec<_>>();
     json!({"type":"object","properties":properties,"required":keys,"additionalProperties":false})
 }
 
-fn list(items: Value, min: usize, max: usize) -> Value {
+pub(in crate::application) fn list(items: Value, min: usize, max: usize) -> Value {
     json!({"type":"array","items":items,"minItems":min,"maxItems":max})
 }
 
@@ -389,7 +394,7 @@ fn pool_schema(fixed: bool) -> Value {
 }
 
 impl Compiler {
-    fn select_batch<T: DeserializeOwned>(
+    pub(in crate::application) fn select_batch<T: DeserializeOwned>(
         &self,
         system: &str,
         question: String,
@@ -624,6 +629,8 @@ impl Compiler {
             declarations,
             sdk,
             source: String::new(),
+            header: header.to_owned(),
+            can_remove: false,
         };
         lock.source = lock.emit(&api, header)?;
         Ok(Some(lock))
@@ -645,6 +652,75 @@ impl Lock {
                 &self.columns.signal
             ))?
         ))
+    }
+    pub(in crate::application) fn bind_release(
+        &mut self,
+        compiler: &Compiler,
+        saved: &mut Option<String>,
+    ) -> Result<()> {
+        let path = self.sdk.join("include").join(&self.header);
+        let api = Api::load(&path)?;
+        let handle = &self.declarations[&self.session.create].result;
+        let candidates = api
+            .functions
+            .iter()
+            .filter(|(_, f)| f.result == "void" && f.args.len() == 1 && &f.args[0].0 == handle)
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>();
+        ensure!(
+            !candidates.is_empty(),
+            "no single-object release declaration"
+        );
+        if saved.is_none() {
+            ensure!(compiler.bridge, "use a model to select a destructor");
+            #[derive(Deserialize)]
+            struct Choice {
+                release: Option<String>,
+            }
+            let docs = fs::read_to_string(path)?;
+            let options = docs
+                .lines()
+                .filter(|line| {
+                    candidates.iter().any(|n| line.contains(&format!(" {n}(")))
+                        && line.contains(");")
+                })
+                .take(32)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let choice: Choice = compiler.select_batch(
+                RELEASE,
+                format!(
+                    "{} returns {handle}. Candidates: {candidates:?}\n{options}",
+                    self.session.create
+                ),
+                object(json!({"release":{"anyOf":[{"enum":candidates},{"type":"null"}]}})),
+                |_: &Choice| Ok(()),
+            )?;
+            *saved = choice.release;
+        }
+        let name = saved
+            .as_deref()
+            .context("library has no documented individual release")?;
+        ensure!(
+            candidates.contains(&name),
+            "invalid destructor for {handle}"
+        );
+        self.declarations
+            .insert(name.to_owned(), api.functions[name].clone());
+        self.can_remove = true;
+        self.source += &format!(
+            r#"
+void hc_remove(size_t slot) {{
+    if(live && slot<{} && handles[slot]) {{
+        {name}(handles[slot]);
+        handles[slot]=NULL;
+        if(trace) fprintf(stderr,"native release %zu\n",slot);
+    }}
+}}
+"#,
+            self.pool.capacity
+        );
+        Ok(())
     }
     fn names(&self) -> Vec<String> {
         self.columns
@@ -710,39 +786,79 @@ impl Lock {
     }
 
     pub(crate) fn runtime(&self) -> Result<String> {
+        let remove = if self.can_remove {
+            "unsafe extern \"C\" { fn hc_remove(slot:usize); } if self.0 {unsafe {hc_remove(slot)}}"
+        } else {
+            "let _=slot;"
+        };
         Ok(format!(
             r#"
             unsafe extern "C" {{
-                fn hc_batch(data:*mut f64,count:usize,opening:i32)->i32;
+                fn hc_batch(data:*mut f64,count:usize,first:i32)->i32;
                 fn hc_close();
             }}
-            fn trace_context(event:&str) {{
-                if std::env::var_os("HUSHC_TRACE_CONTEXT").is_some() {{ eprintln!("native context {{event}}"); }}
+            #[derive(Default)]
+            struct Native(bool);
+            impl Drop for Native {{
+                fn drop(&mut self) {{
+                    if self.0 {{ unsafe {{hc_close()}} }}
+                }}
             }}
-            fn close_batch() {{
-                unsafe{{hc_close();}}
-                trace_context("closed");
+            impl Native {{
+                fn remove(&self,slot:usize){{{remove}}}
+                fn step(&mut self,rows:&mut [Row])->Result<(),String>{{
+                    // C borrows the numeric rows only for this call. Only the owner
+                    // of a successfully opened global session may close it.
+                    let status=unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len(),i32::from(!self.0))}};
+                    self.0=status==0 && LONG_LIVED;
+                    if status==0 && !LONG_LIVED {{unsafe{{hc_close()}}}}
+                    match status {{
+                        0=>Ok(()),
+                        2=>Err("native session already owned".into()),
+                        _=>Err("native session failed".into())
+                    }}
+                }}
             }}
-            fn batch(rows:&mut [Row],active:&mut bool)->Result<(),String>{{
-                let opening=!*active;
-                let status=unsafe{{hc_batch(rows.as_mut_ptr().cast(),rows.len(),opening as i32)}};
-                if status==2 {{ return Err("foreign context ownership conflict".into()); }}
-                if opening {{ trace_context("opened"); }}
-                *active=LONG_LIVED && status==0;
-                if !*active {{ close_batch(); }}
-                if status!=0 {{return Err("native batch failed".into());}}
-                Ok(())
-            }}
-            const POOL:Option<(usize,usize,[u8;3])>=Some(({}, {}, {:?}));
-            const PANEL:Option<[usize;4]>={:?};
+            const COLLECTION:Option<(usize,usize)>=Some(({}, {}));
         "#,
             self.index("occupied"),
             self.index(&self.columns.signal),
-            canvas::color(&self.pool.highlight)?,
-            self.pool
-                .panel
-                .map(|[x, y, w, h]| [x - w / 2, y - h / 2, w, h])
         ))
+    }
+
+    // Produce generic drawing commands from selected fields. Traversal,
+    // visibility and color selection execute in the native module.
+    pub(in crate::application) fn graphics(&self, source: &mut pointers::Source) -> Result<()> {
+        let p = &self.pool;
+        let rgb = |s: &str| -> Result<u32> {
+            let [r, g, b] = canvas::color(s)?;
+            Ok(u32::from_be_bytes([0, r, g, b]))
+        };
+        let mut code = String::from("double scene_draw(){");
+        if let Some([x, y, w, h]) = p.panel {
+            code += &format!(
+                "hc_word(1);hc_word({});hc_word({});hc_word({w});hc_word({h});hc_word(5399676);",
+                x - w / 2,
+                y - h / 2
+            );
+        }
+        let stride = self.names().len() + 1;
+        let [x, y] = self.columns.axes.each_ref().map(|n| self.index(n));
+        code += &format!(
+            "for(int j=1;j<length;j+={stride}){{ if(input[j+{}]){{hc_word(2);hc_word(input[j+{x}]);hc_word(input[j+{y}]);hc_word({});hc_word(0);if(input[j+{}]){{hc_word({});}}else{{hc_word({});}} }} }}return 0.0;}}",
+            self.index("occupied"),
+            p.radius as usize,
+            self.index(&self.columns.signal),
+            rgb(&p.highlight)?,
+            rgb(&p.color)?
+        );
+        source.definitions.insert("scene_draw".into(), code);
+        let run = source.definitions.get_mut("run").unwrap();
+        run.insert_str(
+            run.find('{').unwrap() + 1,
+            "if(input[0]==-100){return scene_draw();}",
+        );
+        Ok(())
     }
 
     fn emit(&self, api: &Api, header: &str) -> Result<String> {
@@ -753,21 +869,32 @@ impl Lock {
         let stride = self.names().len() + 1;
         let capacity = self.pool.capacity;
         let mut code = format!(
-            "#include <math.h>\n#include <stddef.h>\n#include <float.h>\n#include \"{header}\"\n
+            r#"#include <math.h>
+#include <stddef.h>
+#include <float.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "{header}"
 static {ty} handles[{capacity}];
-static int active;
-void hc_close(void){{
-    if(!active) return;
+static int live, trace;
+void hc_close(void) {{
+    if (!live) return;
     {}();
-    for(size_t i=0;i<{capacity};i++) handles[i]=NULL;
-    active=0;
+    for (size_t i=0;i<{capacity};i++) handles[i]=NULL;
+    live=0;
+    if(getenv("HUSHC_TRACE_CONTEXT")) fprintf(stderr,"native context closed\n");
+    if(trace) fprintf(stderr,"native close\n");
 }}
-int hc_batch(double *data,size_t n,int opening){{
-    if(opening==active) return 2;
-    int status=1;
-    if(opening){{
-        active=1;
-        {}();\n",
+int hc_batch(double *data,size_t n,int first) {{
+    if(first && live) return 2;
+    if(n>{capacity}) goto done;
+    if(first) {{
+        trace=getenv("HUSHC_TRACE_NATIVE")!=NULL;
+        {}();
+        live=1;
+        if(getenv("HUSHC_TRACE_CONTEXT")) fprintf(stderr,"native context opened\n");
+        if(trace) fprintf(stderr,"native open\n");
+"#,
             s.end, s.begin
         );
         for (name, v) in &s.configure {
@@ -786,7 +913,7 @@ int hc_batch(double *data,size_t n,int opening){{
                 code += &format!("fixed->{field}={};\n", literal(value)?);
             }
         }
-        code += &format!("}}\nif(n>{capacity}) goto done;\n");
+        code += "}\n";
         let (pair, _) = constructor(api, create)?;
         let rest = args(&c.args)?;
         let comma = if rest.is_empty() { "" } else { "," };
@@ -800,7 +927,7 @@ int hc_batch(double *data,size_t n,int opening){{
             .collect::<Vec<_>>()
             .join(",");
         code += &format!(
-            "static const size_t order[]={{ {order} }};for(size_t k=0;k<{capacity};k++){{size_t i=order[k];if(i>=n)continue;double *r=data+i*{stride};if(!r[{}] || handles[i])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h;\n",
+            "static const size_t order[]={{ {order} }};for(size_t k=0;k<{capacity};k++){{size_t i=order[k];if(i>=n)continue;double *r=data+i*{stride};if(!r[{}] || handles[i])continue;\nfor(int j=0;j<{stride};j++) if(!isfinite(r[j])||fabs(r[j])>FLT_MAX)goto done;\n{ty} h={}(({pair}){{r[{}],r[{}]}}{comma}{rest});if(!h) goto done;handles[i]=h; if(trace) fprintf(stderr,\"native create %zu\\n\",i);\n",
             self.index("occupied"),
             s.create,
             self.index(&c.axes[0]),
@@ -819,7 +946,7 @@ int hc_batch(double *data,size_t n,int opening){{
                 self.index(field)
             );
         }
-        Ok(code + "}\nstatus=0;done:return status;}\n")
+        Ok(code + "}\nreturn 0;done:hc_close();return 1;}\n")
     }
     pub(crate) fn link(
         &self,

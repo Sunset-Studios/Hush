@@ -1,6 +1,6 @@
 /* evolution */
 fn keyed() -> bool {
-    !SIGNATURE.is_empty() || POOL.is_some() || !GROUPS[0].migration.ids.is_empty()
+    !SIGNATURE.is_empty() || COLLECTION.is_some() || !GROUPS[0].migration.ids.is_empty()
 }
 
 impl Group {
@@ -17,6 +17,10 @@ fn export_rows(w: &World, mut out: impl Write) -> io::Result<()> {
     let rows = World::ordered(&w.rows, w.grid.as_ref());
     let groups = GROUPS.iter().filter(|g| !g.migration.columns.is_empty());
     writeln!(out, "hush2 {DOMAIN} {} {}", w.tick, groups.clone().count())?;
+    if S>0 {
+        writeln!(out,"state{}",state_schema())?;
+        writeln!(out,"{}",w.state.iter().map(|v|format!("{v:?}")).collect::<Vec<_>>().join(" "))?;
+    }
     for g in groups {
         write!(out, "{} {}", g.migration.name, g.count)?;
         for &(slot, target) in g.migration.columns {
@@ -67,6 +71,11 @@ fn import_rows(w: &mut World, input: &mut impl BufRead, header: &[String]) -> Re
         .ok()
         .filter(|n| (1..=16).contains(n))
         .ok_or("invalid group count")?;
+    if S>0 {
+        if record(input)?.join(" ")!=format!("state{}",state_schema()){return Err("incompatible state layout".into());}
+        let values=record(input)?.iter().map(|v|v.parse::<f64>().map_err(|_|"invalid state")).collect::<Result<Vec<_>,_>>()?;
+        w.state=checked_state(&values)?;
+    }
     let mut lookup = BTreeMap::new();
     for g in GROUPS {
         let ids = (0..g.count)
@@ -213,7 +222,7 @@ fn import_rows(w: &mut World, input: &mut impl BufRead, header: &[String]) -> Re
         return Err("invalid physics snapshot".into());
     }
     World::validate_references(&rows)?;
-    if let Some((occupied, _, _)) = POOL {
+    if let Some((occupied, _)) = COLLECTION {
         if seen.len() != 1
             || !seen.contains("items")
             || rows.iter().any(|r| {

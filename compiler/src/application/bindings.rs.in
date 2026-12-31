@@ -100,7 +100,7 @@
     fn run_commands(commands: &[String]) -> Result<(), String> {
         let mut w = World::create()?;
         for command in commands {
-            if let Some(n) = command.strip_prefix("step ") {
+            if command=="reset" { w=World::create()?; } else if let Some(n) = command.strip_prefix("step ") {
                 for _ in 0..frames(n)? {
                     w.step()?;
                 }
@@ -109,21 +109,21 @@
             }
         }
         println!(
-            "{{\"tick\":{},\"fields\":{:?},\"rows\":{:?}}}",
+            "{{\"tick\":{},\"fields\":{:?},\"rows\":{:?}{}}}",
             w.tick,
             FIELDS,
-            World::ordered(&w.rows, w.grid.as_ref())
+            World::ordered(&w.rows, w.grid.as_ref()),w.state_json()
         );
         Ok(())
     }
     impl World {
         fn state_header() -> String {
             format!(
-                "hushc-state-1{SIGNATURE} {} {} {N} {} {}\n",
+                "hushc-state-1 {} {} {N} {} {}{}\n",
                 SIZE.0,
                 SIZE.1,
                 !QUERIES.is_empty(),
-                FIELDS.join(" ")
+                FIELDS.join(" "),state_schema()
             )
         }
         fn save(&self, path: &str) -> Result<(), String> {
@@ -135,8 +135,9 @@
                 return Ok(());
             }
             let mut data = Self::state_header().into_bytes();
-            data.reserve(8 + N * (8 * F + 4));
+            data.reserve(8 + S*8 + N * (8 * F + 4));
             data.extend(self.tick.to_le_bytes());
+            for v in self.state {data.extend(v.to_le_bytes());}
             for (i, row) in self.rows.iter().enumerate() {
                 let id = self.grid.as_ref().map_or(i, |g| g.ids[i]);
                 data.extend((id as u32).to_le_bytes());
@@ -164,7 +165,7 @@
                 return Ok(());
             }
             let header = Self::state_header();
-            let mut data = vec![0; header.len() + 8 + N * (8 * F + 4)];
+            let mut data = vec![0; header.len() + 8 + S*8 + S*8 + N * (8 * F + 4)];
             self.transfer(c"load", path, &mut data)?;
             let mut bytes = data
                 .strip_prefix(header.as_bytes())
@@ -178,6 +179,9 @@
             if tick > i64::MAX as u64 {
                 return Err("invalid saved tick".into());
             }
+            let mut state=INITIAL;
+            for v in &mut state {*v=f64::from_le_bytes(read(&mut bytes)?);}
+            let state=checked_state(&state)?;
             let mut seen = vec![false; N];
             let mut ids = Vec::with_capacity(N);
             let mut rows = vec![[0.; F]; N];
@@ -200,8 +204,10 @@
             if let Some(grid) = &mut self.grid {
                 grid.ids = ids;
             }
+            self.native=Native::default();
             self.rows = rows;
             self.tick = tick;
+            self.state=state;
             Ok(())
         }
     }

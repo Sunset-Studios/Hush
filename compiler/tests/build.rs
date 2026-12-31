@@ -854,6 +854,193 @@ fn native_bindings_replay_and_reject_invalid_checkpoints() {
     assert_eq!(run(&["--do", "load"]).stdout, save.stdout);
 }
 
+fn compile_events(root: &Path, replies: &[&str]) -> Output {
+    use std::{io::Write, process::Stdio};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hushc"))
+        .arg("build")
+        .arg(root)
+        .arg("--bridge")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for text in replies {
+        writeln!(
+            cmd.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::to_string(text).unwrap()
+        )
+        .unwrap();
+    }
+    cmd.wait_with_output().unwrap()
+}
+
+#[test]
+fn event_program_reuses_the_canvas_and_rejects_invalid_cached_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let brief = fs::read_to_string("examples/meters/Canvas.md").unwrap();
+    fs::write(
+        root.join("Canvas.md"),
+        format!("{brief}\n## Behavior\nEvery second tick boost instead of updating."),
+    )
+    .unwrap();
+    let cache = root.join(".hush");
+    fs::create_dir(&cache).unwrap();
+    let lock = cache.join("hushc.lock");
+    fs::copy("examples/meters/hushc.lock", &lock).unwrap();
+    let compile = |replies: &[&str]| compile_events(root, replies);
+    // Synthetic bridge fixture for an unrelated canvas, independent of the live model challenge.
+    let out = compile(&[r#"{"rules":[
+          {"event":"frame","every":2,"when":"tick < 4","actions":[{"call":"@raise","repeat":2,"value":"i + 1"},{"call":"skip","value":0}]},
+          {"event":"raise","every":1,"when":"input >= 2","actions":[{"call":"boost","value":"input"}]}
+        ]}"#]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(compile(&[]).status.success());
+    let state = || {
+        let out = Command::new(root.join("build/program"))
+            .args(["--state", "3"])
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["rows"][0][0].as_f64().unwrap()
+    };
+    assert_eq!(state(), 22.);
+    let ir = fs::read_to_string(cache.join("run.ir")).unwrap();
+    assert!(ir.contains("Call(\"Lfn_app_raise\")"));
+    let out = Command::new(root.join("build/program"))
+        .args(["--state", "5"])
+        .output()
+        .unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows["rows"][0][0], 24.0);
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+    for (path, value) in [
+        ("/every", serde_json::json!(0)),
+        ("/actions/0/repeat", serde_json::json!(257)),
+        ("/actions/0/value", serde_json::json!("input[9]")),
+        ("/when", serde_json::json!("1); hc_word(2); if(1")),
+        ("/event", serde_json::json!("reset")),
+        ("/actions/0/call", serde_json::json!("frame")),
+        ("/when", serde_json::json!("full")),
+    ] {
+        let mut bad = original.clone();
+        *bad["behavior"]["program"]["rules"][0]
+            .pointer_mut(path)
+            .unwrap() = value;
+        fs::write(&lock, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(!compile(&[]).status.success());
+    }
+    fs::write(root.join("Canvas.md"), brief).unwrap();
+    assert!(compile(&[]).status.success());
+    assert_eq!(state(), 13.);
+}
+
+#[test]
+fn typed_state_survives_nested_calls_and_reload() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let brief = fs::read_to_string("examples/meters/Canvas.md").unwrap();
+    fs::write(
+        root.join("Canvas.md"),
+        format!("{brief}\n## State\nRemember a total, count and flag.\n## Behavior\nThe command \"start\" boosts after two increments."),
+    )
+    .unwrap();
+    let cache = root.join(".hush");
+    fs::create_dir(&cache).unwrap();
+    let lock = cache.join("hushc.lock");
+    fs::copy("examples/meters/hushc.lock", &lock).unwrap();
+    let compile = |replies: &[&str]| compile_events(root, replies);
+    let out = compile(&[
+        r#"{"records":[
+        {"name":"stats","fields":[{"name":"n","kind":"int","initial":0},{"name":"total","kind":"real","initial":0.5}]},
+        {"name":"mode","fields":[{"name":"ready","kind":"bool","initial":0}]}]}"#,
+        r#"{"rules":[{"event":"frame","every":1,"when":"1","actions":[{"call":"boost","value":0}]}]}"#,
+        r#"{"rules":[
+        {"event":"inc","every":1,"when":"1","actions":[{"call":"set.stats.n","value":"stats.n + 1"},{"call":"set.stats.total","value":"total + input"}]},
+        {"event":"start","every":1,"when":"1","actions":[{"call":"@inc","repeat":2,"value":"input + i"},{"call":"set.mode.ready","value":"stats.n >= 2"}]},
+        {"event":"frame","every":1,"when":"mode.ready && stats.total > 5 && first.height == 10 && last.height == 45","actions":[{"call":"boost","value":0},{"call":"set.mode.ready","value":"false"}]},
+        {"event":"wipe","every":1,"when":"1","actions":[{"call":"clear_all","value":0}]}
+    ]}"#,
+    ]);
+    assert!(
+        out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(compile(&[]).status.success());
+    let binary = root.join("build/program");
+    let run = |args: &[&str]| {
+        let o = Command::new(&binary).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()
+    };
+    let v = run(&["--state", "2", "start 2"]);
+    assert_eq!(v["rows"][0][0], 22.);
+    assert_eq!(
+        v["state"],
+        serde_json::json!({"stats.n":2.,"stats.total":5.5,"mode.ready":0.})
+    );
+    assert_eq!(
+        run(&["--state", "1", "start 2", "wipe"])["state"]["stats.n"],
+        0.
+    );
+    let session = |bytes: &[u8]| {
+        let mut child = Command::new(&binary)
+            .arg("--session")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let snap = session(b"start\nstart 2\nreload\n");
+    assert!(snap.status.success());
+    let mut data = [b"restore\n".as_slice(), &snap.stdout, b"reload\n"].concat();
+    let out = session(&data);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, snap.stdout);
+    let offset = data[8..].iter().position(|&c| c == b'\n').unwrap() + 9;
+    assert_eq!(&data[offset..offset + 8], &2f64.to_le_bytes());
+    data[offset..offset + 8].copy_from_slice(&0.5f64.to_le_bytes());
+    assert!(!session(&data).status.success());
+    let graph = fs::read_to_string(cache.join("graph.json")).unwrap();
+    for name in [
+        "type/AppState",
+        "type/Record_stats",
+        "fn/dispatch_events",
+        "fn/app_inc",
+    ] {
+        assert!(graph.contains(name));
+    }
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+    for (path, value) in [
+        ("/rules/0/actions/0/value", serde_json::json!("input")),
+        ("/rules/0/actions/0/value", serde_json::json!("other.x")),
+        ("/records/1/fields/0/initial", serde_json::json!(2)),
+        ("/records/1/name", serde_json::json!("stats")),
+        ("/rules/1/actions/1/value", serde_json::json!("stats.n + 1")),
+        ("/rules/2/when", serde_json::json!("first.missing > 0")),
+        (
+            "/rules/0/actions/1/call",
+            serde_json::json!("set.last.height"),
+        ),
+    ] {
+        let mut bad = original.clone();
+        *bad["behavior"]["program"].pointer_mut(path).unwrap() = value;
+        fs::write(&lock, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(!compile(&[]).status.success());
+    }
+}
+
 #[cfg(all(
     any(target_os = "macos", target_os = "linux"),
     any(target_arch = "aarch64", target_arch = "x86_64")

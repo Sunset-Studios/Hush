@@ -60,6 +60,7 @@ mod live {
         {
             let mut probe = World::create()?;
             probe.tick = w.tick;
+            probe.state = w.state;
             probe.rows.clone_from(&w.rows);
             probe.step()?;
             probe.draw()?;

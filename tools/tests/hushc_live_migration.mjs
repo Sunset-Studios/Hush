@@ -81,10 +81,11 @@ The dots collection contains two dots with stable IDs east, west in that order. 
 In lamps rename x to level. Multiply the old value by 2 and then add 5. When lamps are deleted, redirect references to green. Use tick lifetime.`;
   if (foreign)
     return (
-      readFileSync("compiler/examples/sandbox/Canvas.md", "utf8").replace(
-        "up to eight disks",
-        revised ? "up to four disks" : "up to three disks"
-      ) +
+      readFileSync("compiler/examples/sandbox/Canvas.md", "utf8")
+        .split("## Behavior")[0]
+        .trimEnd()
+        .concat("\n")
+        .replace("up to eight disks", revised ? "up to four disks" : "up to three disks") +
       (revised
         ? "Use these four stable slot IDs in order: mint, blue, red, gold."
         : "Use these three stable slot IDs in order: red, blue, gold.") +

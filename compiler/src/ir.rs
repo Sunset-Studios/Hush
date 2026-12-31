@@ -2,6 +2,7 @@
 //! Each function has integer and f64 temporaries. Slots 0..7 carry argument
 //! words, 0..2 carry results. Runtime state lives across internal calls.
 //! Frames, spills, argument placement and native symbols belong to the target.
+pub(crate) mod application;
 pub mod collection;
 pub mod evolution;
 pub mod foreign;

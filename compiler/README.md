@@ -22,6 +22,8 @@ uses these features to trace rays through a 3D scene and save the rendered image
 
 For an interactive app, describe what changes each tick, what to draw and
 which commands to accept in [Canvas.md](examples/meters/Canvas.md).
+Use [State and Behavior](REFERENCE.md#remember-values-across-commands) to share
+values between commands and frame updates.
 [Try Meters](REFERENCE.md#build-a-canvas-app) without a model using `hushc run compiler/examples/meters`.
 
 For a spatial simulation, [run Fireflies](REFERENCE.md#run-a-2d-simulation).
@@ -58,7 +60,7 @@ The saved Lamps example reorders both collections and adds a new row while the o
 
 For a [pendulum playground](REFERENCE.md#build-a-pendulum-playground), name disks and rigid rods in [Physics.md](examples/pendulum/Physics.md). Live reload keeps moving disks by name when their order changes.
 
-Try the [sandbox brief](examples/sandbox/Canvas.md) to [discover a library session](REFERENCE.md#discover-a-native-session-for-a-collection) from one description.
+Try the [sandbox brief](examples/sandbox/Canvas.md) to [discover a native library](REFERENCE.md#discover-a-native-session-for-a-collection) and keep objects alive across frames. In the optional [Behavior section](REFERENCE.md#describe-event-handlers), describe conditions, loops and commands in English. Try `row` in the window to create four objects at computed positions.
 
 ## How changes work
 

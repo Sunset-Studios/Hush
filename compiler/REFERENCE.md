@@ -473,7 +473,7 @@ stable slot IDs in capacity order. Spawning fills the first empty slot.
 The runtime carries occupancy, axes, selected state and signal fields between
 builds. It checks the pinned package, constructor and field mapping before
 restoring. Native construction follows ID order to keep pair processing
-consistent after a reorder. The default lifetime creates and releases handles each tick.
+consistent after a reorder. The default lifetime keeps handles for the world. Request tick lifetime to release them after each step.
 Opaque handles, hidden solver state and arbitrary application-lifetime C
 contexts are outside the transfer format.
 
@@ -1086,7 +1086,7 @@ cd compiler/examples/sandbox
 ./build/program --window
 ```
 
-Type `drop 320` and press Enter. Wait for contact, then drop a second disk.
+Type `twin` and press Enter to add two disks. Try `undo` to remove the last one, then `drop 320` to add another.
 Use `save scene.sqlite`, `reset` and `load scene.sqlite`. Press Space to pause.
 The build requires a running model provider. Only use reviewed libraries
 whose lifecycle matches the requested operations.
@@ -1094,8 +1094,93 @@ whose lifecycle matches the requested operations.
 For this mode name a trusted package directly in Canvas.md. hushc supports
 a global session with zero-argument start, update and shutdown calls, numeric
 configuration and constructors taking a two-component floating record followed
-by floating parameters. By default each tick rebuilds the library session from occupied
-rows, advances it for 1–32 substeps, copies selected fields back and releases the session.
-Use [world lifetime](#evolve-a-schema) to retain solver state across ticks. The collection starts empty and
-can hold up to 32 items plus an optional fixed instance. Use a smaller capacity
-when required by the library. Save files contain numeric state, never pointers.
+by floating parameters. The first update opens one global session. Each
+occupied slot acquires a handle on its first update. The session keeps those
+handles and library-internal state across frames. Removing an item uses a
+separately discovered destructor. A reset, successful load, clear, native
+failure or shutdown closes the session and releases its remaining objects.
+The library must own its objects until individual release or shutdown.
+Use `HUSHC_TRACE_NATIVE=1` to trace those transitions on stderr.
+
+The collection holds up to 32 items plus an optional fixed instance. Respect
+the library's capacity. Checkpoints and live reload preserve the tick and
+selected numeric fields. Native addresses and internal solver state stay in
+the process, so a restored simulation can diverge after complex contacts.
+
+### Describe event handlers
+
+Add an optional section after the main description in `Canvas.md` or
+`Application.md`, before inline features. For example, a canvas with a
+`boost` action can say
+
+```md
+## Behavior
+Every 60 frames, boost the bars.
+The command "double" boosts the bars twice.
+```
+
+Each event becomes a function in the semantic graph. The compiler lowers
+conditions, arithmetic, loops and calls through the same register IR used for
+numeric kernels. Use `hushc inspect PROJECT --ir` or `--assembly` to inspect
+the result. Look for `app_frame`, the named command functions and, for a
+discovered collection, `scene_draw`.
+
+An event may call another command, pass a computed number, repeat an action
+with a zero-based index, clear the world or skip a frame update. Timers run
+before the normal update, starting at their first period. Conditions can read
+the tick, input, capacity, current count and the number of highlighted objects
+at event entry. Counts reflect insertions and removals earlier in the handler.
+The runtime checks the full list of requested operations before changing a
+native collection. It also supplies the library session, drawing primitives,
+window and file services.
+
+The compiler accepts up to 16 guarded blocks with 16 calls each and up to
+256 operations per event after expanding loops and nested calls. Recursion
+is rejected. A change to this section can reuse the base plan. The lock
+records the event program and the semantic graph tracks `behavior/events`.
+
+### Remember values across commands
+
+Add a `## State` section before `## Behavior` in either app format. Describe
+what needs to survive from one event to the next and give each value a
+starting point. For example, append this to the Meters brief.
+
+```md
+## State
+Keep a counter of taps, starting at zero.
+
+## Behavior
+The command "tap" adds one to the counter. Within that same command,
+if the new count equals three, boost the bars and reset the counter to zero.
+```
+
+Build with a model, then try `build/program --state 1 tap tap tap` in the
+project directory. Look for a first bar height of 21 and a counter of zero.
+Try four taps before the same frame. The first bar should still be 21,
+with one tap counted toward the next boost. This catches a reset that runs
+once per frame instead of during the command. Use `--state` or `--do` to
+inspect the values under `state` in the JSON output.
+
+The model can define up to eight named records with eight fields each.
+Fields can hold real numbers, integers from −(2⁵³−1) to 2⁵³−1 or Boolean
+flags (stored as zero or one). Identify fixed settings as constants. The
+compiler rejects writes to constants and asks the model to repair missing
+updates to mutable fields. When one action reads a field that another
+action writes, hushc can ask the model to check their order against your
+brief. This review stays within a single block or consecutive unconditional
+blocks of the same event and period. It only accepts a permutation of the
+original actions with distinct names. Keep examples of expected results to
+check the chosen order.
+
+A handler can change fields, call other
+handlers that share the same records, and call numeric operations discovered
+from `Foreign.md`. The same expression checker handles canvas formulas,
+conditions and assignments. A handler can also inspect the first and last
+active rows as they were at event entry. Check for a nonempty collection
+before reading either row.
+
+Reset and clear restore the initial values. SQLite saves and live reload
+preserve state when record names, field names, order and types match.
+Native references are rebuilt for each event. In the semantic graph, look
+for `type/AppState`, `type/Record_…` and the `fn/app_…` handlers. Collection
+storage, library lifetimes and drawing still use host services.

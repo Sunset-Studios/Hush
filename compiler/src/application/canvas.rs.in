@@ -34,15 +34,29 @@
 
     type Row = [f64; F];
 
-    struct NativeContext(bool);
-    impl Drop for NativeContext {
-        fn drop(&mut self) {
-            if self.0 { close_batch(); }
+    const EVENTS:&[&str]=&/* events */;
+
+    /* state */
+    fn checked_state(values:&[f64]) -> Result<[f64;S],String> {
+        let state:[f64;S]=values.try_into().map_err(|_|"invalid state length")?;
+        for (i,&v) in state.iter().enumerate() {
+            if !v.is_finite() || !match KINDS[i] {
+                "Real"=>true,
+                "Int"=>v.fract()==0. && v.abs()<9007199254740992.,
+                "Bool"=>v==0. || v==1.,
+                _=>false,
+            } {return Err(format!("invalid state value for {}",KEYS[i]));}
         }
+        Ok(state)
+    }
+
+    fn state_schema()->String{
+        KEYS.iter().zip(KINDS).map(|(k,t)|format!(" {k}:{t}")).collect()
     }
 
     struct World {
-        native: NativeContext,
+        state:[f64;S],
+        native: Native,
         grid: Option<Grid>,
         rows: Vec<Row>,
         next: Vec<Row>,
@@ -62,6 +76,11 @@
             Ok(())
         }
 
+        fn state_json(&self)->String{
+            if S==0 {return String::new()}
+            let pairs=KEYS.iter().zip(self.state).map(|(k,v)|format!("{k:?}:{v:?}")).collect::<Vec<_>>();
+            format!(",\"state\":{{{}}}",pairs.join(","))
+        }
         fn create() -> Result<Self, String> {
             Self::with_size(N)
         }
@@ -70,12 +89,13 @@
                 return Err("expected complete named collections".into());
             }
             let mut w = Self {
-                native: NativeContext(false),
+                native: Native::default(),
                 next: if SIGNATURE.is_empty() { Vec::new() } else { vec![[0.; F]; n] },
                 grid: (!QUERIES.is_empty()).then(|| Grid::new(n)),
                 rows: vec![[0.; F]; n],
                 pixels: vec![0; SIZE.0 * SIZE.1 * 3],
                 tick: 0,
+                state: INITIAL,
             };
             let mut seed = 1977u32;
             for group in GROUPS {
@@ -99,7 +119,9 @@
             format!(
                 "fields={} actions={}",
                 FIELDS.join(","),
-                COMMANDS.join(",")
+                COMMANDS.iter().copied()
+                    .chain(EVENTS.iter().copied().filter(|name|*name!="frame"))
+                    .collect::<Vec<_>>().join(",")
             )
         }
 
@@ -178,6 +200,10 @@
         }
 
         fn step(&mut self) -> Result<(), String> {
+            if self.dispatch("frame",0.)? {
+                self.tick += 1;
+                return Ok(());
+            }
             self.advance(usize::MAX)
         }
         fn map_row(row: &mut Row, i: usize, tick: u64) -> Result<(), String> {
@@ -207,8 +233,8 @@
         fn advance(&mut self, mask: usize) -> Result<(), String> {
             if !SIGNATURE.is_empty() {
                 self.transition(None, 0.)?;
-            } else if POOL.is_some(){
-                batch(&mut self.rows, &mut self.native.0)?;
+            } else if COLLECTION.is_some(){
+                self.native.step(&mut self.rows)?;
             } else if let Some(grid) = &mut self.grid {
                 grid.apply(&mut self.rows, self.tick, mask)?;
             } else {
@@ -223,9 +249,6 @@
         fn action(&mut self, line: &str) -> Result<(), String> {
             let mut words = line.split_whitespace();
             let name = words.next().unwrap_or("");
-            if !COMMANDS.contains(&name) {
-                return Err(format!("unknown command {name}"));
-            };
             let value = words
                 .next()
                 .unwrap_or("0")
@@ -233,13 +256,117 @@
                 .ok()
                 .filter(|v| v.is_finite() && words.next().is_none())
                 .ok_or("expected one finite argument")?;
-            if !SIGNATURE.is_empty() {
-                return self.transition(Some(name), value);
+            if name != "frame" && EVENTS.contains(&name) {
+                self.dispatch(name, value)?;
+                return Ok(());
             }
-            let ops = &GROUPS[0].actions.iter().find(|a| a.0 == name).unwrap().1;
-            if let Some((slot,_,_))=POOL{
-                let (i,row)=self.rows.iter_mut().enumerate().find(|(_,r)|r[slot]==0.).ok_or("collection full")?;
-                *row=Self::callback(ops,row,i,self.tick,value,&[],&[])?;
+            self.builtin(name, value)
+        }
+
+        // Only capabilities cross this boundary. The compiled program owns
+        // branching, arithmetic, iteration and function calls.
+        fn dispatch(&mut self, event: &str, input: f64) -> Result<bool, String> {
+            let Some(index) = EVENTS.iter().position(|&e| e == event) else {
+                return Ok(false);
+            };
+            let mut ends=self.rows.first().zip(self.rows.last());
+            let mut count = self.rows.len();
+            let mut signals = 0;
+            if let Some((slot, flag)) = COLLECTION {
+                count = 0;
+                ends=None;
+                for row in &self.rows {
+                    if row[slot] != 0. {
+                        ends=Some((ends.map_or(row, |(first,_)|first),row));
+                        count += 1;
+                        signals += usize::from(row[flag] != 0.);
+                    }
+                }
+            }
+            let mut args=[0.;7+S+2*F];
+            args[..7].copy_from_slice(&[
+                -((index + 1) as f64),
+                (self.tick + 1) as f64,
+                count as f64,
+                self.rows.len() as f64,
+                input,
+                signals as f64,
+                u8::from(COLLECTION.is_some()) as f64,
+            ]);
+            args[7..7+S].copy_from_slice(&self.state);
+            // Omit both borrowed records for empty collections. Native checked
+            // indexing then faults on unguarded dereferences.
+            let len=if let Some((first,last))=ends {
+                args[7+S..7+S+F].copy_from_slice(first);
+                args[7+S+F..].copy_from_slice(last);
+                args.len()
+            } else {7+S};
+            let mut out = [0.; 512+S];
+            let (_, size) = execute_with_arena(&args[..len], &mut out,&mut [0;ARENA])?;
+            let len=size.checked_sub(S).ok_or("missing state")?;
+            let state=checked_state(&out[len..size])?;
+            if len % 2 != 0 {
+                return Err("invalid action stream".into());
+            }
+            let effects = out[..len].chunks_exact(2);
+            // Preflight the complete stream before mutating native objects.
+            for pair in effects.clone() {
+                let (op, v) = (pair[0] as i32, pair[1]);
+                if !v.is_finite() {
+                    return Err("invalid action argument".into());
+                }
+                match op {
+                    -3 => (),
+                    -2 if COLLECTION.is_some() && count > 0 && v == (count - 1) as f64 => count -= 1,
+                    -2 => return Err("invalid object reference".into()),
+                    -1 => count = 0,
+                    n if ACTIONS.get(n as usize).is_some() => {
+                        if COLLECTION.is_some() {
+                            count += 1;
+                            if count > self.rows.len() {
+                                return Err("collection full".into());
+                            }
+                        }
+                    }
+                    _ => return Err("invalid action".into()),
+                }
+            }
+            let mut skip = false;
+            for pair in effects {
+                match pair[0] as i32 {
+                    -3 => skip = true,
+                    -2 => {
+                        let i = self.rows.iter().rposition(|row|row[COLLECTION.unwrap().0]!=0.).ok_or("missing last object")?;
+                        self.native.remove(i);
+                        self.rows[i] = [0.; F];
+                    }
+                    -1 => {
+                        let tick = self.tick;
+                        *self = Self::create()?;
+                        self.tick = tick;
+                    }
+                    n => self.builtin(ACTIONS[n as usize].0, pair[1])?,
+                }
+            }
+            self.state=state;
+            Ok(skip)
+        }
+        fn builtin(&mut self, name: &str, value: f64) -> Result<(), String> {
+            if !SIGNATURE.is_empty(){
+                if !COMMANDS.contains(&name){return Err(format!("unknown command {name}"));}
+                return self.transition(Some(name),value);
+            }
+            let Some((_, ops)) = ACTIONS.iter().find(|a| a.0 == name) else {
+                return Err(format!("unknown command {name}"));
+            };
+            if let Some((slot, _)) = COLLECTION {
+                let (i, row) = self
+                    .rows
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, r)| r[slot] == 0.)
+                    .ok_or("collection full")?;
+                *row = Self::callback(ops, row, i, self.tick, value,&[],&[])?;
                 return Ok(());
             }
             self.apply(ops, value)
@@ -253,14 +380,43 @@
                     p.copy_from_slice(&BACKGROUND);
                 }
             }
-            if let Some([x,y,w,h])=PANEL{
-                for line in y..y+h{
-                    let base=3*(line*SIZE.0+x);
-                    for pixel in self.pixels[base..base+3*w].chunks_exact_mut(3){pixel.copy_from_slice(&[82,100,124]);}
-                }
-            }
-            /* draw rods */
             let mut budget = 64_000_000usize;
+            if COLLECTION.is_some() {
+                let mut args = [0.; 1 + 32 * 16];
+                let n = self.rows.len() * F;
+                if n >= args.len() {
+                    return Err("oversize display snapshot".into());
+                }
+                args[0] = -100.;
+                args[1..=n].copy_from_slice(self.rows.as_flattened());
+                let mut out = [0.; 6 * 33];
+                let (_, size) = execute(&args[..=n], &mut out)?;
+                if size % 6 != 0 {
+                    return Err("invalid drawing stream".into());
+                }
+                for cmd in out[..size].chunks_exact(6) {
+                    let [_, r, g, b] = (cmd[5] as u32).to_be_bytes();
+                    let (x, y) = (cmd[1], cmd[2]);
+                    match cmd[0] as i32 {
+                        1 => Self::rect(
+                            &mut self.pixels,
+                            [x, y, cmd[3], cmd[4]],
+                            [r, g, b],
+                            &mut budget,
+                        )?,
+                        2 => Self::disk(
+                            &mut self.pixels,
+                            x as i32,
+                            y as i32,
+                            cmd[3] as i32,
+                            [r, g, b],
+                            &mut budget,
+                        )?,
+                        _ => return Err("invalid draw operation".into()),
+                    }
+                }
+                return Ok(());
+            }
             // A single fixed-color circle layer is order independent.
             let grid = if GROUPS[0].shapes.is_empty() && GROUPS[0].circles.len() == 1 {
                 None
@@ -270,50 +426,66 @@
             let rows = Self::ordered(&self.rows, grid);
             for group in GROUPS {
                 for (i, row) in rows[group.range(rows.len())].iter().enumerate() {
-                    if POOL.is_some_and(|(slot,_,_)|row[slot]==0.){continue;}
-                    for &(a, b, r, color) in group.circles {
-                        let color=match POOL{Some((_,signal,on)) if row[signal]!=0.=>on,_=>color};
-                        let x = row[a] as i32;
-                        let y = row[b] as i32;
-                        let r = r as i32;
-                        budget = budget
-                            .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
-                            .ok_or("frame exceeds pixel budget")?;
-                        for dy in -r..=r {
-                            for dx in -r..=r {
-                                if dx * dx + dy * dy > r * r {
-                                    continue;
-                                }
-                                let px = x.saturating_add(dx) as usize;
-                                let py = y.saturating_add(dy) as usize;
-                                if px < SIZE.0 && py < SIZE.1 {
-                                    let offset = 3 * (py * SIZE.0 + px);
-                                    self.pixels[offset..offset + 3].copy_from_slice(&color);
-                                }
-                            }
-                        }
+                    for &(a,b,r,color) in group.circles {
+                        Self::disk(&mut self.pixels,row[a] as i32,row[b] as i32,r as i32,color,&mut budget)?;
                     }
-                    for (ops, color) in group.shapes {
-                        let [x, y, w, h] = Self::callback(ops, row, i, self.tick, 0., group.reads, &rows)?;
-                        let left = (x as usize).min(SIZE.0);
-                        let right = ((x + w) as usize).min(SIZE.0);
-                        let top = (y as usize).min(SIZE.1);
-                        let bottom = ((y + h) as usize).min(SIZE.1);
-                        if left >= right || top >= bottom {
-                            continue;
-                        }
-                        budget = budget
-                            .checked_sub((right - left) * (bottom - top))
-                            .ok_or("frame exceeds pixel budget")?;
-                        for j in top..bottom {
-                            let start = j * SIZE.0;
-                            for pixel in
-                                self.pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3)
-                            {
-                                pixel.copy_from_slice(color);
-                            }
-                        }
+                    for (ops,color) in group.shapes{
+                        let geometry=Self::callback(ops,row,i,self.tick,0.,group.reads,&rows)?;
+                        Self::rect(&mut self.pixels,geometry,*color,&mut budget)?;
                     }
+                }
+            }
+            Ok(())
+        }
+        fn disk(
+            pixels: &mut [u8],
+            x: i32,
+            y: i32,
+            r: i32,
+            color: [u8; 3],
+            budget: &mut usize,
+        ) -> Result<(), String> {
+            if !(0..=64).contains(&r) {
+                return Err("invalid radius".into());
+            }
+            *budget = budget
+                .checked_sub(((2 * r + 1) * (2 * r + 1)) as usize)
+                .ok_or("frame exceeds pixel budget")?;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy > r * r {
+                        continue;
+                    }
+                    let px = x.saturating_add(dx) as usize;
+                    let py = y.saturating_add(dy) as usize;
+                    if px < SIZE.0 && py < SIZE.1 {
+                        let offset = 3 * (py * SIZE.0 + px);
+                        pixels[offset..offset + 3].copy_from_slice(&color);
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn rect(
+            pixels: &mut [u8],
+            [x, y, w, h]: [f64; 4],
+            color: [u8; 3],
+            budget: &mut usize,
+        ) -> Result<(), String> {
+            let left = (x as usize).min(SIZE.0);
+            let right = ((x + w) as usize).min(SIZE.0);
+            let top = (y as usize).min(SIZE.1);
+            let bottom = ((y + h) as usize).min(SIZE.1);
+            if left >= right || top >= bottom {
+                return Ok(());
+            }
+            *budget = budget
+                .checked_sub((right - left) * (bottom - top))
+                .ok_or("frame exceeds pixel budget")?;
+            for j in top..bottom {
+                let start = j * SIZE.0;
+                for pixel in pixels[3 * (start + left)..3 * (start + right)].chunks_exact_mut(3) {
+                    pixel.copy_from_slice(&color);
                 }
             }
             Ok(())
@@ -366,7 +538,8 @@
         if keyed() {
             return export_rows(w,out).map_err(|e|e.to_string());
         }
-        writeln!(out, "canvas1{SIGNATURE} {} {N} {}", w.tick, FIELDS.join(" ")).map_err(|e| e.to_string())?;
+        writeln!(out, "canvas1 {} {N} {}{}", w.tick, FIELDS.join(" "),state_schema()).map_err(|e| e.to_string())?;
+        for v in w.state {out.write_all(&v.to_le_bytes()).map_err(|e|e.to_string())?;}
         for v in World::ordered(&w.rows, w.grid.as_ref()).iter().flatten() {
             out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
         }
@@ -391,8 +564,10 @@
             /* legacy physics */
             return import_rows(w,&mut input,&words);
         }
+        let header=header.strip_suffix('\n').and_then(|h|h.strip_suffix(&state_schema())).ok_or("incompatible state layout")?;
+        if header.contains(':'){return Err("incompatible state layout".into());}
         let mut words = header.split_whitespace();
-        if words.next() != Some(format!("canvas1{SIGNATURE}").as_str()) || !header.ends_with('\n') {
+        if words.next() != Some("canvas1") {
             return Err("invalid canvas snapshot".into());
         }
         w.tick = words
@@ -411,6 +586,13 @@
         if !(1..=16).contains(&slots.len()) {
             return Err("invalid fields".into());
         }
+        let mut state=INITIAL;
+        for v in &mut state {
+            let mut bytes=[0;8];
+            input.read_exact(&mut bytes).map_err(|e|e.to_string())?;
+            *v=f64::from_le_bytes(bytes);
+        }
+        w.state=checked_state(&state)?;
         for i in 0..n {
             for slot in &slots {
                 let mut bytes = [0; 8];
@@ -486,13 +668,13 @@
             /* physics state */
             if keyed() {
                 let ids=GROUPS.iter().flat_map(|g|(0..g.count).map(move |i|format!("{}.{}",g.migration.name,g.key(i)))).collect::<Vec<_>>();
-                println!("{{\"tick\":{},\"ids\":{:?},\"fields\":{:?},\"rows\":{:?}}}",w.tick,ids,FIELDS,World::ordered(&w.rows,w.grid.as_ref()));
+                println!("{{\"tick\":{},\"ids\":{:?},\"fields\":{:?},\"rows\":{:?}{}}}",w.tick,ids,FIELDS,World::ordered(&w.rows,w.grid.as_ref()),w.state_json());
                 return Ok(());
             }
             println!(
-                "{{\"fields\":{:?},\"rows\":{:?}}}",
+                "{{\"fields\":{:?},\"rows\":{:?}{}}}",
                 FIELDS,
-                World::ordered(&w.rows, w.grid.as_ref())
+                World::ordered(&w.rows, w.grid.as_ref()),w.state_json()
             );
             return Ok(());
         }

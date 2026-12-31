@@ -97,7 +97,7 @@ impl Evolution {
         }
         Ok(format!(
             "const RENAMES:&[(&str,&str,&str,f64,f64)]=&{renames:?};\nconst DELETIONS:&[(&str,bool,&str)]=&{deletions:?};\nconst LONG_LIVED:bool={};",
-            self.lifetime == Lifetime::World
+            self.lifetime == Lifetime::World || app.evolution.is_none()
         ))
     }
 }
