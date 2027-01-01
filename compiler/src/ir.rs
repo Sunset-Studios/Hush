@@ -4,8 +4,11 @@
 //! Frames, spills, argument placement and native symbols belong to the target.
 pub(crate) mod application;
 pub mod collection;
+pub mod compute;
 pub mod evolution;
 pub mod foreign;
+pub mod gpu;
+pub mod graphics;
 pub mod physics;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Width {

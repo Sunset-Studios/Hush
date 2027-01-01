@@ -2,6 +2,7 @@
 //! runtime receives only descriptors, never expressions or executable text.
 use super::*;
 use crate::ir::collection::{Index, ObjectRead};
+use crate::ir::graphics::{Draw, Field, Format, InstanceBuffer, Operand, Pass, Target};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -37,6 +38,10 @@ pub(super) struct Circle {
 
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) dispatch: Option<crate::ir::compute::Dispatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) particles: Option<crate::ir::compute::ParticlePipeline>,
     #[serde(skip)]
     pub(super) imports: std::collections::BTreeSet<String>,
     pub(super) width: usize,
@@ -98,6 +103,7 @@ pub(super) struct Kernels {
     count: usize,
     reads: Vec<ObjectRead>,
     code: Vec<String>,
+    draws: Vec<Draw>,
 }
 
 impl Kernels {
@@ -133,14 +139,14 @@ impl Kernels {
         Ok(1 + CONTEXT.len() + self.fields.len() + slot)
     }
 
-    fn compile(&mut self, expr: &Expr, initial: bool) -> Result<String> {
+    fn compile(&mut self, expr: &Expr, initial: bool) -> Result<Operand> {
         let text = match expr {
             Expr::Uniform([lo, hi]) => {
                 ensure!(
                     initial && lo <= hi && (hi - lo).is_finite(),
                     "invalid uniform initializer"
                 );
-                return Ok(format!("Op::Uniform({lo:?},{hi:?})"));
+                return Ok(Operand::Uniform(*lo, *hi));
             }
             Expr::Text(s) => s.clone(),
             Expr::Number(n) => n.to_string(),
@@ -156,7 +162,7 @@ impl Kernels {
             .unwrap_or(text);
         if let Ok(n) = text.parse::<f64>() {
             ensure!(n.is_finite(), "nonfinite literal");
-            return Ok(format!("Op::Literal({n:?})"));
+            return Ok(Operand::Literal(n));
         }
         let code = if text.contains('[') {
             let mut terms = vec![];
@@ -229,7 +235,7 @@ impl Kernels {
             })?
             .to_string()
         };
-        Ok(format!("Op::Call({})", self.intern(code)?))
+        Ok(Operand::Call(self.intern(code)?))
     }
 
     pub(super) fn slot(&self, name: &str) -> Result<usize> {
@@ -258,7 +264,7 @@ impl Kernels {
         let mut ops = vec![];
         for field in self.fields.clone() {
             ops.push(match map.get(&field) {
-                Some(expr) => self.compile(expr, initial)?,
+                Some(expr) => self.compile(expr, initial)?.emit(),
                 None => "Op::Keep".into(),
             });
         }
@@ -280,15 +286,17 @@ impl Collection {
         persist: bool,
     ) -> Result<String> {
         let mut circles = vec![];
+        let mut disks = vec![];
         for c in &self.circles {
             ensure!((0.5..=64.).contains(&c.radius), "invalid circle radius");
-            circles.push(format!(
-                "({},{},{},{:?})",
+            let (x, y, r, rgb) = (
                 k.slot(&c.x)?,
                 k.slot(&c.y)?,
-                c.radius as usize,
-                color(&c.color)?
-            ));
+                c.radius as u32,
+                color(&c.color)?,
+            );
+            disks.push(([Field(x), Field(y)], r, rgb));
+            circles.push(format!("({x},{y},{r},{rgb:?})"));
         }
         let init = k.assignments(&self.init, true)?;
         let update = k.assignments(&self.update, false)?;
@@ -307,17 +315,27 @@ impl Collection {
             actions.push(format!("({name:?},{})", k.assignments(assign, false)?));
         }
         let mut shapes = vec![];
+        let mut rects = vec![];
         for rect in &self.draw {
-            let geometry = [&rect.x, &rect.y, &rect.w, &rect.h]
-                .into_iter()
-                .map(|e| k.compile(e, false))
-                .collect::<Result<Vec<_>>>()?;
+            let geometry = [
+                k.compile(&rect.x, false)?,
+                k.compile(&rect.y, false)?,
+                k.compile(&rect.w, false)?,
+                k.compile(&rect.h, false)?,
+            ];
+            let rgb = color(&rect.color)?;
+            rects.push((geometry, rgb));
             shapes.push(format!(
-                "([{}],{:?})",
-                geometry.join(","),
-                color(&rect.color)?
+                "([{}],{rgb:?})",
+                geometry.map(|arg| arg.emit()).join(",")
             ));
         }
+        k.draws.push(Draw::Rows {
+            start,
+            count: self.count,
+            disks,
+            rects,
+        });
 
         let mut targets = BTreeMap::new();
         for read in &k.reads {
@@ -386,7 +404,207 @@ impl Collection {
     }
 }
 
+use crate::ir::compute::{Op, Scalar};
+
+#[derive(Deserialize)]
+struct Step(String, Op, Value, #[serde(default)] Option<Value>);
+
+fn lower_steps<'a>(
+    steps: &'a [Step],
+    names: &mut Vec<&'a str>,
+) -> Result<Vec<(Op, Scalar, Scalar)>> {
+    ensure!(steps.len() <= 26, "too many GPU instructions");
+    let reg = |names: &[&str], key: &str| {
+        names
+            .iter()
+            .position(|n| *n == key)
+            .map(|i| i as u32)
+            .with_context(|| format!("unknown GPU register {key}"))
+    };
+    let mut instructions = vec![];
+    for Step(name, op, a, b) in steps {
+        let unary = matches!(op, Op::Sin | Op::Cos | Op::Fract | Op::Sqrt);
+        ensure!(
+            !unary || b.as_ref().is_none_or(|v| v.as_f64() == Some(0.)),
+            "unexpected argument for unary operation"
+        );
+        ensure!(
+            identifier(name) && !names.contains(&name.as_str()),
+            "duplicate or invalid GPU register {name}"
+        );
+        let operand = |v: &Value| -> Result<Scalar> {
+            Ok(if let Some(x) = v.as_f64() {
+                Scalar::Constant(x as f32)
+            } else {
+                Scalar::Reg(reg(&names, v.as_str().context("expected scalar")?)?)
+            })
+        };
+        instructions.push((
+            *op,
+            operand(a)?,
+            if unary {
+                Scalar::Constant(0.)
+            } else {
+                operand(b.as_ref().context("missing second argument")?)?
+            },
+        ));
+        names.push(name);
+    }
+
+    Ok(instructions)
+}
+
 impl Plan {
+    pub(super) fn particles(reply: &str) -> Result<Self> {
+        use crate::ir::compute::*;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Kernel {
+            on: String,
+            from: Option<String>,
+            steps: Vec<Step>,
+            force: [Value; 2],
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Spec {
+            width: usize,
+            height: usize,
+            count: Option<u32>,
+            graph: Option<crate::ir::gpu::Graph>,
+            #[serde(default)]
+            collections: Vec<Species>,
+            #[serde(default)]
+            kernels: Vec<Kernel>,
+            seed: u32,
+            speed: f32,
+            radius: u32,
+            cell: u32,
+            restitution: f32,
+            background: String,
+            left: String,
+            right: String,
+        }
+        let s = structured::decode::<Spec>(reply)?;
+        ensure!(
+            s.collections.len() <= 8 && s.kernels.len() <= 16,
+            "too many collections or kernels"
+        );
+        let count = if s.collections.is_empty() {
+            s.count.context("missing count")?
+        } else {
+            let total = s
+                .collections
+                .iter()
+                .try_fold(0u32, |n, c| n.checked_add(c.count))
+                .context("population overflow")?;
+            ensure!(
+                s.count.is_none_or(|v| v == total),
+                "inconsistent population"
+            );
+            total
+        };
+        let mut kernels = vec![];
+        for k in &s.kernels {
+            let mut names = force_inputs(k.from.is_some()).to_vec();
+            let instructions = lower_steps(&k.steps, &mut names)?;
+            let scalar = |v: &Value| -> Result<Scalar> {
+                if let Some(n) = v.as_f64() {
+                    return Ok(Scalar::Constant(n as f32));
+                }
+                let key = v.as_str().context("invalid force output")?;
+                Ok(Scalar::Reg(
+                    names
+                        .iter()
+                        .position(|n| *n == key)
+                        .with_context(|| format!("unknown force output {key}"))?
+                        as u32,
+                ))
+            };
+            kernels.push(ForceKernel {
+                on: k.on.clone(),
+                from: k.from.clone(),
+                instructions,
+                force: [scalar(&k.force[0])?, scalar(&k.force[1])?],
+            });
+        }
+        let pipeline = ParticlePipeline {
+            graph: s.graph,
+            collections: s.collections,
+            kernels,
+            buffers: PingPong {
+                position_velocity: Float4Buffer { elements: count },
+                seed: s.seed,
+                speed_per_second: s.speed,
+            },
+            partition: UniformGrid {
+                cell_pixels: s.cell,
+            },
+            collisions: DiskCollisions {
+                radius: s.radius,
+                restitution: s.restitution,
+            },
+            velocity_colors: [color(&s.left)?, color(&s.right)?],
+        };
+        pipeline.validate(s.width, s.height)?;
+        let mut plan = Self::clock(s.width, s.height, s.background)?;
+        plan.particles = Some(pipeline);
+        Ok(plan)
+    }
+    fn clock(width: usize, height: usize, background: String) -> Result<Self> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "width":width,"height":height,"background":background,
+            "count":1,"init":{"seconds":0},"update":{"seconds":"seconds+dt"},
+            "actions":{},"draw":[]
+        }))?)
+    }
+    pub(super) fn compute(reply: &str) -> Result<Self> {
+        use crate::ir::compute::*;
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Spec {
+            width: usize,
+            height: usize,
+            background: String,
+            count: u32,
+            steps: Vec<Step>,
+            position: [String; 2],
+            tint: String,
+            colors: [String; 2],
+            size: u32,
+            blend: Blend,
+        }
+        let s = structured::decode::<Spec>(reply)?;
+        let mut names = vec!["index", "time", "u", "v", "w", "z"];
+        let instructions = lower_steps(&s.steps, &mut names)?;
+        let reg = |names: &[&str], key: &str| {
+            names
+                .iter()
+                .position(|n| *n == key)
+                .map(|i| i as u32)
+                .with_context(|| format!("unknown GPU register {key}"))
+        };
+        let points = Points {
+            xy: [reg(&names, &s.position[0])?, reg(&names, &s.position[1])?],
+            tint: reg(&names, &s.tint)?,
+            colors: [color(&s.colors[0])?, color(&s.colors[1])?],
+            size: s.size,
+            blend: s.blend,
+        };
+        let dispatch = Dispatch {
+            output: Float4Buffer { elements: s.count },
+            workgroup: 128,
+            instructions,
+            points,
+        };
+        dispatch.words(color(&s.background)?)?;
+        // Only the clock is persistent. Instance attributes are functions of ID and time.
+        let mut plan = Self::clock(s.width, s.height, s.background)?;
+        plan.dispatch = Some(dispatch);
+        Ok(plan)
+    }
+
     pub(super) fn decode(reply: &str) -> Result<Self> {
         let mut value = structured::decode::<Value>(reply)?;
         if value.get("collections").is_some() && value.get("ids").is_some() {
@@ -510,6 +728,28 @@ impl Plan {
     }
     fn lower(&self) -> Result<(Kernels, String)> {
         let groups = self.groups();
+        if let Some(dispatch) = &self.dispatch {
+            dispatch.words(color(&self.background)?)?;
+        }
+        if let Some(p) = &self.particles {
+            ensure!(self.dispatch.is_none(), "multiple compute pipelines");
+            p.validate(self.width, self.height)?;
+        }
+        if self.dispatch.is_some() || self.particles.is_some() {
+            let (_, clock) = *groups.first().context("missing compute clock")?;
+            ensure!(
+                matches!(self.layout, Layout::Single(_))
+                    && clock.count == 1
+                    && clock.init.len() == 1
+                    && clock.init.contains_key("seconds")
+                    && clock.ids.is_empty()
+                    && clock.space.is_none()
+                    && clock.draw.is_empty()
+                    && clock.circles.is_empty()
+                    && clock.actions.is_empty(),
+                "expected a scalar compute clock"
+            );
+        }
         let named = matches!(self.layout, Layout::Named { .. });
         ensure!(
             (32..=4096).contains(&self.width)
@@ -521,7 +761,7 @@ impl Plan {
         let mut total = 0;
         let mut fields = BTreeSet::new();
         let mut commands = BTreeSet::new();
-        let mut shapes = 0;
+        let mut shapes = usize::from(self.dispatch.is_some() || self.particles.is_some());
         let mut signature = String::new();
         for &(name, c) in &groups {
             ensure!(
@@ -647,6 +887,40 @@ impl Plan {
         Ok((k, data))
     }
 
+    pub(super) fn graphics(&self) -> Result<Option<Pass>> {
+        let groups = self.groups();
+        let rows: usize = groups.iter().map(|(_, c)| c.count).sum();
+        let commands: usize = groups
+            .iter()
+            .map(|(_, c)| c.count * (c.draw.len() + c.circles.len()))
+            .sum();
+        // Keep larger canvases on the streaming CPU path without truncation.
+        if rows > 32 || commands > 33 {
+            return Ok(None);
+        }
+        let (k, _) = self.lower()?;
+        let pass = Pass {
+            target: Target {
+                width: self.width,
+                height: self.height,
+                format: Format::Bgra8Unorm,
+            },
+            instances: InstanceBuffer {
+                rows,
+                stride_f64: k.fields.len(),
+            },
+            clear: color(&self.background)?,
+            draws: self
+                .dispatch
+                .clone()
+                .map(|d| vec![Draw::Dispatch(d)])
+                .or_else(|| self.particles.clone().map(|p| vec![Draw::Particles(p)]))
+                .unwrap_or(k.draws),
+        };
+        pass.validate()?;
+        Ok(Some(pass))
+    }
+
     pub(super) fn source(&self) -> Result<pointers::Source> {
         let (kernels, _) = self.lower()?;
         let mut definitions = Documents::new();
@@ -703,6 +977,161 @@ impl Plan {
                     "if words[0]==\"physics1\" {return physics_restore(w,words,&mut input);}",
                 );
         }
+        if let Some(p) = &self.particles {
+            // Keep heap identities independent of pass scheduling and shader changes.
+            let mut heaps = Vec::new();
+            let mut pools = Vec::new();
+            let mut links = Vec::new();
+            if let Some(graph) = &p.graph {
+                for (slot, pass) in graph.passes.iter().enumerate() {
+                    use crate::ir::gpu::Pass as Gpu;
+                    match pass {
+                        Gpu::Records {
+                            name,
+                            fields,
+                            capacity,
+                            initial_capacity,
+                            ..
+                        } => pools.push((
+                            name,
+                            slot,
+                            fields,
+                            capacity.unwrap_or(p.buffers.position_velocity.elements),
+                            initial_capacity.unwrap_or(0),
+                        )),
+                        Gpu::Links {
+                            name,
+                            records,
+                            degree,
+                            initial_degree,
+                            ..
+                        } => links.push((name, slot, records, *degree, initial_degree.is_some())),
+                        _ => {}
+                    }
+                    if let crate::ir::gpu::Pass::Heap { name, capacity, .. } = pass {
+                        heaps.push((
+                            name,
+                            (
+                                slot,
+                                capacity.unwrap_or(p.buffers.position_velocity.elements),
+                            ),
+                        ));
+                    }
+                }
+            }
+            heaps.sort();
+            pools.sort_by_key(|p| p.0);
+            links.sort_by_key(|p| p.0);
+            let maintenance = p.graph.as_ref().and_then(|g| g.maintenance.as_ref());
+            let interval = maintenance.map_or(0, |m| m.interval);
+            let compact = maintenance.is_some_and(|m| m.compact);
+            let mut roots = vec![];
+            let mut ref_params = String::new();
+            let mut pool_params = String::new();
+            let mut link_params = String::new();
+            for (owner, (name, slot, fields, cap, initial)) in pools.iter().enumerate() {
+                let flat = fields.flatten()?;
+                let root = maintenance.and_then(|m| {
+                    m.roots.iter().find_map(|r| {
+                        if r == *name {
+                            return Some(0);
+                        }
+                        let field = r.strip_prefix(name.as_str())?.strip_prefix('.')?;
+                        flat.fields.keys().position(|k| k == field).map(|j| j + 1)
+                    })
+                });
+                roots.push(root);
+                let types = flat.fields.values().map(|t| t.code()).collect::<Vec<_>>();
+                for (j, key) in flat.fields.keys().enumerate() {
+                    if let Some(target) = flat.refs.get(key) {
+                        let peer = pools
+                            .iter()
+                            .position(|p| p.0 == target)
+                            .context("unknown reference pool")?;
+                        ref_params += &format!("({owner},{},{peer}),", j + 1);
+                    }
+                }
+                pool_params += &format!("({slot},{cap},&{types:?},{initial}),");
+            }
+            for (_, slot, records, degree, dynamic) in &links {
+                let owner = pools
+                    .iter()
+                    .position(|p| p.0 == *records)
+                    .context("unknown link pool")?;
+                link_params += &format!("({slot},{degree},{owner},{dynamic}),");
+            }
+            let schema = p.checkpoint_schema()?;
+            let slots = heaps.iter().map(|(_, slot)| *slot).collect::<Vec<_>>();
+            let metadata = serde_json::to_string(&p.collections)?;
+            let params = format!(
+                "const GC_INTERVAL:u64={interval};const GC_COMPACT:bool={compact};const ROOTS:&[Option<usize>]=&{roots:?};const POOLS:&[(u32,usize,&[u8],usize)]=&[{pool_params}];const REFS:&[(usize,usize,usize)]=&[{ref_params}];const LINKS:&[(u32,usize,usize,bool)]=&[{link_params}];const HEAPS:&[(u32,usize)]=&{slots:?};const SPECIES:&str={metadata:?};const MIXED:bool={};const DISKS:usize={};const RADIUS:f32={}.0;const CELL:u32={};const SEED:u32={};const SPEED:f32={:?}/60.;const RESTITUTION:f32={:?};const PALETTE:[[u8;3];2]={:?};",
+                !p.collections.is_empty(),
+                p.buffers.position_velocity.elements,
+                p.collisions.radius,
+                p.partition.cell_pixels,
+                p.buffers.seed,
+                p.buffers.speed_per_second,
+                p.collisions.restitution,
+                p.velocity_colors
+            );
+            runtime = runtime
+                .replace(
+                    "/* compute program */",
+                    &(params
+                        + "mod heap_runtime {"
+                        + include_str!("heap_runtime.rs")
+                        + "}\n"
+                        + include_str!("particles.rs.in")),
+                )
+                .replace("/* incremental */", "false &&")
+                .replace("population={N}", "population={DISKS}")
+                .replace(
+                    "/* device bytes */",
+                    "let size=size.max(16384+VERTEX_BYTES);",
+                )
+                .replace("/* request vertices */", "if !paused && presented==Some(w.tick) {unsafe {hc_particles_request(w.gas.device);}}")
+                .replace("/* device state */", "gas:Gas,")
+                .replace("/* create device */", "gas:Gas::create()?,")
+                .replace("/* device step */", "self.gas.advance(self.tick)?;")
+                .replace("/* device schema */", &format!("return {schema:?}.into();"))
+                .replace("/* save device */", "w.gas.save(&mut out)?;")
+                .replace("/* restore device */", "w.gas.restore(&mut input)?;")
+                .replace("/* copy device state */", "probe.gas.copy_state(&w.gas)?;")
+                .replace("/* verify device */", "Gas::check_pair()?;")
+                .replace(
+                    "/* physics state */",
+                    "w.gas.inspect(w.tick);return Ok(());",
+                )
+                .replace("/* device snapshot */", "true ||")
+                .replace("/* device zero */", "true ||")
+                .replace(
+                    "/* compute draw */",
+                    "self.gas.draw(&mut self.pixels);return Ok(());",
+                )
+                .replace(
+                    "/* compute surface */",
+                    r#"
+                    let kind=if w.gas.publish(rgba) {"vertices"} else {"particles"};
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                    println!("{kind} {width} {height} {} {paused} {DISKS}",w.tick);
+                    return Ok(());
+                "#,
+                );
+        }
+        if let Some(dispatch) = &self.dispatch {
+            let words = dispatch.words(color(&self.background)?)?;
+            runtime = runtime
+                .replace("/* incremental */", "false &&")
+                .replace(
+                    "/* compute program */",
+                    &format!("const PROGRAM:&[u32]=&{words:?};"),
+                )
+                .replace(
+                    "/* compute surface */",
+                    include_str!("compute_surface.rs.in"),
+                )
+                .replace("/* compute draw */", include_str!("compute_draw.rs.in"));
+        }
         Ok(runtime
             .replace("/* migration */", include_str!("migration.rs.in"))
             .replace("/* counters */", "74")
@@ -731,6 +1160,90 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn force_kernels_check_scope_mass_and_ssa() {
+        let spec = json!({"width":128,"height":64,"seed":7,"speed":5,"radius":1,
+            "cell":4,"restitution":0.5,"background":"000000","left":"ffffff","right":"bbbbbb",
+            "collections":[{"name":"a","count":8,"mass":2},{"name":"b","count":6,"mass":3,"end_mass":4}],
+            "kernels":[{"on":"b","from":"a","steps":[["g","mul","other_mass","dx"],["t","sub","g","vx"]],"force":["t","dy"]},
+            {"on":"*","steps":[["wave","sin","time"]],"force":["wave",0]}]});
+        let p = Plan::particles(&spec.to_string())
+            .unwrap()
+            .particles
+            .unwrap();
+        assert_eq!(p.buffers.position_velocity.elements, 14);
+        let src = p.force_source().unwrap();
+        assert!(
+            src.contains("inertia(j) * (b.x-a.x)")
+                && src.contains("float r1=r0 - (a.z*60.f)")
+                && src.contains("sin(time)")
+        );
+        let mut broken = p.clone();
+        broken.kernels[0].instructions[0].1 = Scalar::Reg(13);
+        assert!(broken.validate(128, 64).is_err());
+        for (path, v) in [
+            ("/collections/0/mass", json!(0)),
+            ("/collections/1/end_mass", json!(-1)),
+            ("/collections/1/name", json!("a")),
+            ("/kernels/0/on", json!("ghost")),
+            ("/kernels/0/from", json!("bad")),
+            ("/kernels/0/steps/0/2", json!("t")),
+            ("/kernels/1/force/0", json!("dx")),
+            ("/kernels/0/steps/0/0", json!("x")),
+            ("/kernels/1/force/0", json!("x; return 0;")),
+        ] {
+            let mut bad = spec.clone();
+            *bad.pointer_mut(path).unwrap() = v;
+            assert!(Plan::particles(&bad.to_string()).is_err(), "{path}");
+        }
+    }
+    #[test]
+    fn stateful_compute_validates_resources() {
+        let input = json!({"width":1280,"height":720,"count":100000,"seed":1,"speed":36,"radius":1,
+            "cell":3,"restitution":1,"background":"000000","left":"00ffff","right":"ffff00"});
+        let plan = Plan::particles(&input.to_string()).unwrap();
+        let pass = plan.graphics().unwrap().unwrap();
+        assert!(matches!(&pass.draws[..], [Draw::Particles(_)]));
+        for (key, value) in [
+            ("cell", json!(1)),
+            ("cell", json!(100)),
+            ("radius", json!(0)),
+            ("speed", json!(61)),
+            ("restitution", json!(1.1)),
+            ("count", json!(250001)),
+            ("width", json!(32)),
+        ] {
+            let mut bad = input.clone();
+            bad[key] = value;
+            assert!(Plan::particles(&bad.to_string()).is_err(), "{key}");
+        }
+    }
+    #[test]
+    fn compute_validates_program_and_vertex_bindings() {
+        use crate::ir::compute::Scalar;
+        let input = serde_json::json!({"width":128,"height":64,"background":"000000","count":250000,
+        "steps":[["a","mul","index",0.1],["b","sin","a"]],"position":["a","b"],
+        "tint":"u","colors":["ff0000","0000ff"],"size":2,"blend":"Replace"});
+        let mut plan = Plan::compute(&input.to_string()).unwrap();
+        let pass = plan.graphics().unwrap().unwrap();
+        assert!(pass.validate().is_ok());
+        let d = plan.dispatch.as_mut().unwrap();
+        assert_eq!(d.words([0; 3]).unwrap().len(), 18);
+        d.instructions[0].1 = Scalar::Reg(6);
+        assert!(d.words([0; 3]).is_err());
+        for (key, bad) in [
+            ("count", json!(250001)),
+            ("size", json!(0)),
+            ("position", json!(["a", "missing"])),
+            ("steps", json!([["u", "sin", 0]])),
+            ("steps", json!([["a", "mul", "index"]])),
+            ("steps", json!([["a", "sin", "time", 1]])),
+        ] {
+            let mut value = input.clone();
+            value[key] = bad;
+            assert!(Plan::compute(&value.to_string()).is_err());
+        }
+    }
+    #[test]
     fn checked_callbacks_have_no_memory_or_source_access() {
         let mut kernels = Kernels {
             imports: Default::default(),
@@ -758,7 +1271,7 @@ mod tests {
         assert!(kernels.compile(&Expr::Text("level".into()), true).is_err());
         let expr = Expr::Text("min(level + value, 2*i)".into());
         for _ in 0..2 {
-            assert_eq!(kernels.compile(&expr, false).unwrap(), "Op::Call(1)");
+            assert_eq!(kernels.compile(&expr, false).unwrap().emit(), "Op::Call(1)");
         }
         assert_eq!(kernels.code.len(), 1);
     }

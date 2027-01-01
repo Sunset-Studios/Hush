@@ -6,21 +6,24 @@
   "type": "module",
   "main": "desktop/main.js",
   "scripts": {
-    "postinstall": "node tools/prepare_pty.js",
+    "postinstall": "node tools/prepare_pty.js && node tools/build_metal.js",
+    "build:metal": "node tools/build_metal.js",
     "cook": "node tools/texture_importer.js --apply && node tools/fragment_preprocessor.js && node tools/shader_preprocessor.js && node tools/meshlet_preprocessor.js && node tools/sbvh_preprocessor.js && node tools/msdf_font_generator.js",
     "import:textures": "node tools/texture_importer.js",
     "predev": "npm run cook",
     "dev": "node tools/dev_server.js",
     "prebuild": "npm run cook",
     "build": "vite build",
-    "predevtop": "npm run cook",
+    "predevtop": "npm run build:metal && npm run cook",
     "devtop": "node tools/desktop_dev.js",
-    "prebuildtop": "npm run cook",
+    "prebuildtop": "npm run build:metal && npm run cook",
     "buildtop": "vite build && electron-builder --dir",
-    "premake": "npm run cook",
+    "premake": "npm run build:metal && npm run cook",
     "make": "vite build && electron-builder",
     "format:wgsl": "node tools/format_wgsl.js",
     "smoke": "node tools/smoke.js",
+    "workbench": "npm run devtop -- --workbench",
+    "test:workbench": "electron tools/tests/hushc_workbench.mjs",
     "test:tray": "node --test tools/tests/tray_bounds.test.js",
     "test:smoke": "node --test tools/tests/allocator.test.js tools/tests/smoke.test.js tools/tests/runtime_diagnostics.test.js tools/tests/smoke_catalog.test.js tools/tests/smoke_lifecycle.test.js tools/tests/renderer_bindings.test.js",
     "test:smoke:electron": "node --test tools/tests/smoke_electron.test.js",
@@ -107,8 +110,21 @@
       "desktop/gateway*.js",
       "desktop/gateway*.py",
       "desktop/gateway_preload.cjs",
+      "desktop/gateway_gpu.cjs",
+      "desktop/gateway_gpu.html",
+      "compiler/portable/*.mjs",
+      "compiler/portable/*.wgsl",
       "desktop/gateway_preview.cjs",
       "desktop/gateway_preview.html",
+      "desktop/gateway_window.css",
+      "desktop/gateway_workbench.cjs",
+      "desktop/gateway_workbench.html",
+      "desktop/gateway_workbench.css",
+      "desktop/icons/robot.svg",
+      "compiler/templates/Project.md",
+      "compiler/templates/hushc.lock",
+      "compiler/examples/pendulum/Physics.md",
+      "compiler/examples/pendulum/hushc.lock",
       "desktop/requirements.txt",
       "desktop/protocol.js",
       "desktop/smoke.js",
@@ -122,11 +138,32 @@
     ],
     "extraResources": [
       {
+        "from": "compiler",
+        "to": "compiler",
+        "filter": [
+          "Cargo.toml",
+          "Cargo.lock",
+          "src/**/*",
+          "prompts/**/*",
+          "portable/Cargo.*",
+          "portable/build.rs",
+          "portable/src/**/*",
+          "libraries/**/*",
+          "templates/**/*"
+        ]
+      },
+      {
         "from": "dist",
         "to": "dist"
       }
     ],
     "mac": {
+      "extraResources": [
+        {
+          "from": "out/metal_preview.node",
+          "to": "metal_preview.node"
+        }
+      ],
       "target": [
         "dmg",
         "zip"

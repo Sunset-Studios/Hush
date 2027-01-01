@@ -53,6 +53,8 @@ impl Scene {
 
     pub(super) fn expand(self) -> Result<canvas::Plan> {
         Ok(canvas::Plan {
+            particles: None,
+            dispatch: None,
             width: self.width,
             height: self.height,
             background: "101a2a".into(),

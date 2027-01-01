@@ -1,0 +1,469 @@
+#[repr(C)]
+struct GasConfig {
+    count: u32,
+    cols: u32,
+    rows: u32,
+    cell: u32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    restitution: f32,
+    time: f32,
+    probe: u32,
+}
+unsafe extern "C" {
+    fn hc_particles_create(c: GasConfig) -> *mut std::ffi::c_void;
+    fn hc_particles_heap(s:*mut std::ffi::c_void,slot:u32)->*mut [f32;4];
+    fn hc_particles_data(s: *mut std::ffi::c_void) -> *mut [f32; 4];
+    fn hc_heap_capacity(s:*mut std::ffi::c_void,slot:u32)->u32;
+    fn hc_heap_resize(s:*mut std::ffi::c_void,slot:u32,cap:u32,preserve:bool)->bool;
+    fn hc_link_width(s:*mut std::ffi::c_void,slot:u32)->u32;
+    fn hc_link_resize(s:*mut std::ffi::c_void,slot:u32,width:u32)->bool;
+    fn hc_particles_step(
+        s: *mut std::ffi::c_void,
+        pairs: *mut u32,
+        ms: *mut f32,
+        time: f32,
+        interactions: *mut u32,
+        tree: *mut u32,
+    ) -> bool;
+    fn hc_particles_request(s:*mut std::ffi::c_void);
+    fn hc_particles_publish(s:*mut std::ffi::c_void,pages:*mut u8,length:usize)->bool;
+    fn hc_particles_destroy(s: *mut std::ffi::c_void);
+}
+const VERTEX_BYTES: usize = (16 * DISKS).div_ceil(16384)*16384;
+struct Gas {
+    probe: bool,
+    len: usize,
+    device: *mut std::ffi::c_void,
+    pairs: u32,
+    ms: f32,
+    parity: u32,
+    interactions: u32,
+    tree: [u32; 15],
+}
+impl Drop for Gas {
+    fn drop(&mut self) {
+        unsafe { hc_particles_destroy(self.device) }
+    }
+}
+impl Gas {
+    fn create() -> Result<Self, String> {
+        let (w, h) = (SIZE.0 as u32, SIZE.1 as u32);
+        let c = GasConfig {
+            count: DISKS as u32,
+            cols: w.div_ceil(CELL),
+            rows: h.div_ceil(CELL),
+            cell: CELL,
+            width: w as f32,
+            height: h as f32,
+            radius: RADIUS,
+            restitution: RESTITUTION,
+            time: 0.,
+            probe: 0,
+        };
+        let device = unsafe { hc_particles_create(c) };
+        if device.is_null() {
+            return Err("Metal particle simulation unavailable".into());
+        }
+        let mut gas = Self {
+            probe:false,
+            len: DISKS,
+            device,
+            pairs: 0,
+            ms: 0.,
+            parity: 0,
+            interactions: 0,
+            tree: [0; 15],
+        };
+        let rows_max = SIZE.1 / (2 * RADIUS as usize);
+        let cols = ((DISKS as f32 * w as f32 / h as f32).sqrt().ceil() as usize)
+            .clamp(DISKS.div_ceil(rows_max), SIZE.0 / (2 * RADIUS as usize));
+        let rows = DISKS.div_ceil(cols);
+        let mut seed = SEED;
+        for (i, disk) in gas.state_mut().iter_mut().enumerate() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let angle = (seed as f32) * std::f32::consts::TAU / 4294967296.;
+            *disk = [
+                ((i % cols) as f32 + 0.5) * w as f32 / cols as f32,
+                ((i / cols) as f32 + 0.5) * h as f32 / rows as f32,
+                SPEED * angle.cos(),
+                SPEED * angle.sin(),
+            ];
+        }
+        if MIXED {
+            for i in (1..DISKS).rev() {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                gas.state_mut().swap(i, seed as usize % (i + 1));
+            }
+        }
+        Ok(gas)
+    }
+    // The synchronous step has exclusive access through &mut self. The
+    // active Metal allocation is stable until the next successful swap.
+    fn state(&self) -> &[[f32; 4]] {
+        unsafe { std::slice::from_raw_parts(hc_particles_data(self.device), self.len) }
+    }
+    fn state_mut(&mut self) -> &mut [[f32; 4]] {
+        unsafe { std::slice::from_raw_parts_mut(hc_particles_data(self.device), self.len) }
+    }
+    fn advance(&mut self, tick: u64) -> Result<(), String> {
+        if !unsafe {
+            hc_particles_step(
+                self.device,
+                &mut self.pairs,
+                &mut self.ms,
+                tick as f32 / 60.,
+                &mut self.interactions,
+                self.tree.as_mut_ptr(),
+            )
+        } {
+            return Err("Metal update failed, invalid GPU address, conflicting write, invalid edge, arithmetic overflow or heap/spatial limit exceeded".into());
+        }
+        self.tree[13..].fill(0);
+        if !self.probe && GC_INTERVAL!=0 && tick%GC_INTERVAL.max(1)==GC_INTERVAL.saturating_sub(1){
+            self.collect();
+        }
+        self.parity ^= 1;
+        Ok(())
+    }
+    fn inspect(&self, tick: u64) {
+        println!(
+            "{{\"tick\":{tick},\"fields\":[\"x\",\"y\",\"vx\",\"vy\"],\"rows\":{:?},\"accepted_nodes\":{},\"direct_pairs\":{},\"sparse_nodes\":{},\"allocated_records\":{},\"indirect_groups\":{},\"queue_visits\":{},\"queue_rounds\":{},\"live_records\":{},\"live_edges\":{},\"solver_rounds\":{},\"capped_solves\":{},\"graph_growths\":{},\"heap_expansions\":{},\"collected_records\":{},\"compacted_records\":{},\"impulses\":{}{}{} }}",
+            self.state(),
+            self.tree[0],
+            self.tree[1],
+            self.tree[2],
+            self.tree[3],
+            self.tree[4],
+            self.tree[5],
+            self.tree[6],
+            self.tree[7],
+            self.tree[8],
+            self.tree[9],
+            self.tree[10],
+            self.tree[11],self.tree[12],self.tree[13],self.tree[14],
+            self.pairs,
+            if MIXED { ",\"collections\":" } else { "" },
+            if MIXED { SPECIES } else { "" }
+        );
+    }
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.state().as_ptr().cast(), self.len * 16) }
+    }
+    // The compiler supplies validated heap slots. Buffers are shared with
+    // Metal and accessed here only after the command buffer has completed.
+    fn heap(&self,(slot,cap):(u32,usize))->(&[[f32;4]],&[u32]){
+        unsafe{
+            let p=hc_particles_heap(self.device,slot);
+            (std::slice::from_raw_parts(p,cap+1),
+             std::slice::from_raw_parts(p.add(cap+1).cast(),self.len))
+        }
+    }
+    fn heap_mut(&mut self,(slot,cap):(u32,usize))->(&mut [[f32;4]],&mut [u32]){
+        unsafe{
+            let p=hc_particles_heap(self.device,slot);
+            (std::slice::from_raw_parts_mut(p,cap+1),
+             std::slice::from_raw_parts_mut(p.add(cap+1).cast(),self.len))
+        }
+    }
+    // The generated descriptors are validated during graph lowering. Expose
+    // only the records and handles. Allocation scratch is rebuilt on device.
+    fn words(&self,slot:u32,n:usize)->&[u32]{
+        unsafe{std::slice::from_raw_parts(hc_particles_heap(self.device,slot).cast(),n)}
+    }
+    fn words_mut(&mut self,slot:u32,n:usize)->&mut [u32]{
+        unsafe{std::slice::from_raw_parts_mut(hc_particles_heap(self.device,slot).cast(),n)}
+    }
+    fn capacity(&self,slot:u32)->usize{unsafe{hc_heap_capacity(self.device,slot) as usize}}
+    fn resize_pool(&mut self,slot:u32,cap:usize)->Result<(),String>{
+        if !unsafe{hc_heap_resize(self.device,slot,cap as u32,false)}{return Err("GPU heap resize failed".into());}
+        Ok(())
+    }
+    fn collect(&mut self){
+        // Each lowered slot is a distinct shared buffer. The synchronous GPU
+        // submission has finished and no views escape this exclusive borrow.
+        let mut pools=Vec::new();
+        for (i,&(slot,_,types,_)) in POOLS.iter().enumerate(){
+            let stride=types.len()+1;
+            let end=(self.capacity(slot)+1)*stride;
+            let (rows,handles)=unsafe{std::slice::from_raw_parts_mut(hc_particles_heap(self.device,slot).cast::<u32>(),end+DISKS)}.split_at_mut(end);
+            pools.push(heap_runtime::Pool{rows,handles,stride,root:ROOTS[i]});
+        }
+        let mut links=Vec::new();
+        for &(slot,_,pool,_) in LINKS{
+            let degree=self.width(slot);
+            let pairs=unsafe{std::slice::from_raw_parts_mut(hc_particles_heap(self.device,slot).cast::<u32>(),2*degree*DISKS)};
+            links.push(heap_runtime::Edges{pool,degree,pairs});
+        }
+        let [dead,edges,packed]=heap_runtime::collect(&mut pools,&mut links,REFS,GC_COMPACT);
+        self.tree[7]-=dead;
+        self.tree[8]-=edges;
+        self.tree[13]=dead;
+        self.tree[14]=packed;
+    }
+    fn width(&self,slot:u32)->usize {unsafe{hc_link_width(self.device,slot) as usize}}
+    fn resize(&mut self,slot:u32,width:usize)->Result<(),String>{
+        if !unsafe{hc_link_resize(self.device,slot,width as u32)}{
+            return Err("invalid graph width or allocation failure".into());
+        }
+        Ok(())
+    }
+    fn copy_state(&mut self, other:&Self)->Result<(),String>{
+        for &(slot,_,types,_) in POOLS{
+            let cap=other.capacity(slot);
+            self.resize_pool(slot,cap)?;
+            let n=(1+cap)*(1+types.len())+DISKS;
+            self.words_mut(slot,n).copy_from_slice(other.words(slot,n));
+        }
+        for &(slot,_,_,_) in LINKS{
+            let degree=other.width(slot);
+            self.resize(slot,degree)?;
+            let n=2*degree*DISKS;
+            self.words_mut(slot,n).copy_from_slice(other.words(slot,n));
+        }
+        self.state_mut().copy_from_slice(other.state());
+        for &key in HEAPS {
+            let (values,handles)=self.heap_mut(key);
+            let (source,ids)=other.heap(key);
+            values.copy_from_slice(source);
+            handles.copy_from_slice(ids);
+        }
+        Ok(())
+    }
+    fn save(&self, out: &mut impl Write) -> Result<(), String> {
+        // Stable owner order keeps snapshots independent of allocator order.
+        for &key in HEAPS {
+            let (values,handles)=self.heap(key);
+            let mut bytes=Vec::with_capacity(self.len*16);
+            for &h in handles {
+                for v in values[h as usize]{ bytes.extend_from_slice(&v.to_le_bytes()); }
+            }
+            out.write_all(&bytes).map_err(|e|e.to_string())?;
+        }
+        for &(slot,_,types,initial) in POOLS{
+            let cap=self.capacity(slot);
+            let stride=1+types.len();
+            let end=(cap+1)*stride;
+            if initial!=0{
+                let active=cap as u32;
+                out.write_all(&active.to_le_bytes()).map_err(|e|e.to_string())?;
+            }
+            let (rows,handles)=self.words(slot,end+DISKS).split_at(end);
+            let mut bytes=Vec::with_capacity(DISKS*stride*4);
+            for &h in handles{
+                let p=h as usize*stride;
+                // Native particle targets are little-endian arm64. Append
+                // the whole initialized record instead of each word.
+                let record=&rows[p..p+stride];
+                bytes.extend_from_slice(unsafe{std::slice::from_raw_parts(record.as_ptr().cast(),stride*4)});
+            }
+            out.write_all(&bytes).map_err(|e|e.to_string())?;
+        }
+        for &(slot,_,_,dynamic) in LINKS{
+            let degree=self.width(slot);
+            if dynamic{out.write_all(&(degree as u32).to_le_bytes()).map_err(|e|e.to_string())?;}
+            let words=self.words(slot,2*degree*DISKS);
+            let bytes=unsafe{std::slice::from_raw_parts(words.as_ptr().cast(),words.len()*4)};
+            out.write_all(bytes).map_err(|e|e.to_string())?;
+        }
+        out.write_all(self.bytes()).map_err(|e| e.to_string())
+    }
+    fn restore(&mut self, input: &mut impl BufRead) -> Result<(), String> {
+        for &key in HEAPS {
+            let mut bytes=vec![0;self.len*16];
+            input.read_exact(&mut bytes).map_err(|e|e.to_string())?;
+            let (values,handles)=self.heap_mut(key);
+            let mut used=0;
+            for (h,row) in handles.iter_mut().zip(bytes.chunks_exact(16)){
+                let record=std::array::from_fn(|k|f32::from_le_bytes(row[4*k..4*k+4].try_into().unwrap()));
+                let [x,y,age,live]=record;
+                if record==[0.;4]{*h=0;continue;}
+                if !(x.is_finite() && y.is_finite() && live==1. &&
+                     (1.0..=16777216.).contains(&age) && age.fract()==0.){
+                    return Err("invalid persistent heap checkpoint".into());
+                }
+                used+=1;
+                *values.get_mut(used).ok_or("persistent heap capacity exceeded")?=record;
+                *h=used as u32;
+            }
+        }
+        for &(slot,cap,types,initial) in POOLS{
+            let stride=1+types.len();
+            let active=if initial==0{cap}else{
+                let mut b=[0;4];
+                input.read_exact(&mut b).map_err(|e|e.to_string())?;
+                let size=u32::from_le_bytes(b) as usize;
+                if !(initial..=cap).contains(&size){return Err("invalid GPU heap capacity".into());}
+                size
+            };
+            self.resize_pool(slot,active)?;
+            let end=(active+1)*stride;
+            let mut bytes=vec![0;DISKS*stride*4];
+            input.read_exact(&mut bytes).map_err(|e|e.to_string())?;
+            let (rows,handles)=self.words_mut(slot,end+DISKS).split_at_mut(end);
+            rows.fill(0);
+            let mut used=0;
+            for (h,src) in handles.iter_mut().zip(bytes.chunks_exact(4*stride)){
+                if src.iter().all(|&v|v==0){*h=0;continue;}
+                used+=1;
+                if used>active{return Err("record capacity exceeded".into());}
+                *h=used as u32;
+                let row=&mut rows[used*stride..(used+1)*stride];
+                for (v,b) in row.iter_mut().zip(src.chunks_exact(4)){*v=u32::from_le_bytes(b.try_into().unwrap());}
+                if !(1..=16777216).contains(&row[0]) || types.iter().zip(&row[1..]).any(|(&t,&v)|
+                    (t==1 && !f32::from_bits(v).is_finite()) || (t==4 && v>1)){
+                    return Err("invalid typed record".into());
+                }
+            }
+        }
+        // Validate references after every pool has been remapped, since the
+        // canonical checkpoint order can differ from producer order.
+        for &(source,field,target) in REFS {
+            let (slot,_,types,_)=POOLS[source];
+            let cap=self.capacity(slot);
+            let (bank,_,other,_)=POOLS[target];
+            let size=self.capacity(bank);
+            let offset=(size+1)*(other.len()+1);
+            let ids=&self.words(bank,offset+DISKS)[offset..];
+            for row in self.words(slot,(cap+1)*(types.len()+1)).chunks_exact(types.len()+1){
+                let id=row[field] as usize;
+                if id>DISKS || (id!=0 && ids[id-1]==0){return Err("dangling record reference".into());}
+            }
+        }
+        for &(slot,maximum,pool,dynamic) in LINKS{
+            let degree=if dynamic{
+                let mut b=[0;4];
+                input.read_exact(&mut b).map_err(|e|e.to_string())?;
+                let width=u32::from_le_bytes(b) as usize;
+                self.resize(slot,width)?;
+                width
+            }else{maximum};
+            let len=DISKS*degree*2;
+            let dst=self.words_mut(slot,len);
+            let bytes=unsafe{std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(),len*4)};
+            input.read_exact(bytes).map_err(|e|e.to_string())?;
+            let (bank,_,types,_)=POOLS[pool];
+            let cap=self.capacity(bank);
+            let end=(cap+1)*(types.len()+1);
+            let handles=&self.words(bank,end+DISKS)[end..];
+            for (j,pair) in self.words(slot,len).chunks_exact(2).enumerate(){
+                let id=pair[0] as usize;
+                if (id==0 && pair[1]!=0) || id>DISKS || !f32::from_bits(pair[1]).is_finite() ||
+                   (id!=0 && (handles[j/degree]==0 || handles[id-1]==0)){
+                    return Err("invalid persistent link".into());
+                }
+            }
+        }
+        for row in self.state_mut() {
+            for v in row.iter_mut() {
+                let mut b = [0; 4];
+                input.read_exact(&mut b).map_err(|e| e.to_string())?;
+                *v = f32::from_le_bytes(b);
+            }
+            let [x, y, vx, vy] = *row;
+            if !(RADIUS..=SIZE.0 as f32 - RADIUS).contains(&x)
+                || !(RADIUS..=SIZE.1 as f32 - RADIUS).contains(&y)
+                || !(vx.abs() <= 4096. && vy.abs() <= 4096.)
+            {
+                return Err("invalid particle checkpoint".into());
+            }
+        }
+        Ok(())
+    }
+    fn publish(&self, dst: &mut [u8]) -> bool {
+        let rgb = |[r, g, b]: [u8; 3]| u32::from_be_bytes([0, r, g, b]);
+        let header = [
+            DISKS as u32,
+            2 * RADIUS as u32,
+            0,
+            rgb(PALETTE[0]),
+            rgb(PALETTE[1]),
+            self.pairs,
+            self.ms.to_bits(),
+            self.parity,
+            0,
+            rgb(BACKGROUND),
+            128,
+            self.interactions,
+        ];
+        for (chunk, v) in dst.chunks_exact_mut(4).zip(header) {
+            chunk.copy_from_slice(&v.to_le_bytes());
+        }
+        if std::env::var("HUSHC_VERTEX_BUFFER").as_deref()==Ok("shared-v1") {
+            let pages=&mut dst[16384..16384+VERTEX_BYTES];
+            if unsafe { hc_particles_publish(self.device,pages.as_mut_ptr(),pages.len()) } {
+                return true;
+            }
+        }
+        dst[48..48 + 16 * DISKS].copy_from_slice(self.bytes());
+        false
+    }
+    fn draw(&self, pixels: &mut [u8]) {
+        let diameter = 2 * RADIUS as usize;
+        for &[x, y, vx, _] in self.state() {
+            let left = (x - RADIUS).floor() as usize;
+            let top = (y - RADIUS).floor() as usize;
+            let color = PALETTE[(vx >= 0.) as usize];
+            for y in top..(top + diameter).min(SIZE.1) {
+                for x in left..(left + diameter).min(SIZE.0) {
+                    let k = (y * SIZE.0 + x) * 3;
+                    pixels[k..k + 3].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+}
+
+impl Gas {
+    // Independent two-body check across a grid boundary with unequal
+    // tangential speeds. The next generation must also survive a second swap.
+    fn check_pair() -> Result<(), String> {
+        let c = GasConfig {
+            count: 2,
+            cols: 8,
+            rows: 8,
+            cell: 4,
+            width: 32.,
+            height: 32.,
+            radius: 1.,
+            restitution: 1.,
+            time: 0.,
+            probe: 1,
+        };
+        let device = unsafe { hc_particles_create(c) };
+        if device.is_null() {
+            return Err("Metal unavailable for collision check".into());
+        }
+        let mut probe = Self {
+            probe:true,
+            len: 2,
+            device,
+            pairs: 0,
+            ms: 0.,
+            parity: 0,
+            interactions: 0,
+            tree: [0; 15],
+        };
+        let start = unsafe { hc_particles_data(device) };
+        probe
+            .state_mut()
+            .copy_from_slice(&[[15., 16., 0.5, 0.25], [17., 16., -0.5, 0.]]);
+        probe.advance(0)?;
+        let next = unsafe { hc_particles_data(device) };
+        if probe.pairs != 1
+            || next == start
+            || probe.state() != [[14., 16.25, -1., 0.25], [17., 16., 0., 0.]]
+        {
+            return Err("incorrect cross-cell impulse".into());
+        }
+        probe.advance(0)?;
+        if probe.pairs != 0
+            || unsafe { hc_particles_data(device) } != start
+            || probe.state()[0] != [13., 16.5, -1., 0.25]
+        {
+            return Err("incorrect ping-pong update".into());
+        }
+        Ok(())
+    }
+}

@@ -1,16 +1,37 @@
 import { BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
+import { create_metal_presenter } from "./gateway_metal.js";
 import { compiler_command, run_compiler } from "./gateway_compiler.js";
 
 const panels = new Map();
 const callers = new Map();
 
-ipcMain.handle("hush:preview", async (event, text) => {
+ipcMain.handle("hush:preview", async (event, text, display) => {
   const owner = callers.get(event.sender);
   if (!owner || !event.senderFrame || event.senderFrame !== event.sender.mainFrame)
     throw new Error("Invalid preview caller");
-  const { gateway, project } = owner;
+  if (owner.closing) return null;
+  const { gateway, project, panel } = owner;
+  if (text === "close") return panel.close();
+  if (text === "minimize") return panel.minimize();
+  if (text === "maximize") {
+    if (panel.isMaximized()) return panel.unmaximize();
+    return panel.maximize();
+  }
   if (typeof text !== "string" || text.length > 128) throw new Error("Invalid command");
+  if (text === "fallback") {
+    owner.present = null;
+    text = "frame";
+  }
+  const session = gateway.compiler_sessions.get(project);
+  if (text.startsWith("event ")) {
+    const event = /^event (down|move|up|keydown|keyup) (\d{1,4}) (\d{1,4}) (\d{1,3})$/.exec(text);
+    if (!event || +event[2] >= 4096 || +event[3] >= 4096 || +event[4] >= 256)
+      throw new Error("Invalid preview event");
+    if (!session || session.closing) return; // A final pointer event raced with Stop.
+    await session.request(["event", ...event.slice(1)], gateway.controller.signal);
+    return;
+  }
   const command =
     text === "frame" ? ["frame"] : compiler_command([{ role: "user", content: "/hushc " + text }]);
   if (
@@ -27,17 +48,65 @@ ipcMain.handle("hush:preview", async (event, text) => {
     ].includes(command?.[0])
   )
     throw new Error("Unsupported preview command");
-  if (text === "frame" && !gateway.compiler_sessions.has(project)) return null;
+  if (text === "frame" && !session) return null;
   if (command[0] === "rollback" && !gateway.compiler_sessions.has(project))
     throw new Error("Resume the session before rolling back.");
-  const result = await run_compiler(
-    command,
-    project,
-    null,
-    null,
-    gateway.controller.signal,
-    gateway.compiler_sessions
-  );
+  // Lease a per-panel buffer until Metal has finished reading it.
+  const staging = text === "frame" ? owner.staging : null;
+  if (staging) owner.staging = null;
+  let result =
+    text === "frame"
+      ? await session.request(
+          [owner.present ? "graphics" : "surface"],
+          gateway.controller.signal,
+          staging,
+          owner.present
+            ? async (data, fd) => {
+                if (!owner.present || owner.closing) return { fallback: true };
+                try {
+                  owner.transfer = owner.present(event.senderFrame, data, fd, display);
+                  const stats = await owner.transfer;
+                  const { draws, ...meta } = data;
+                  owner.staging = draws;
+                  return { ...meta, ...stats, metal: true, sharedVertices: true };
+                } catch (error) {
+                  console.warn("Switching to CPU preview", error);
+                  owner.present = null;
+                  return { fallback: true };
+                }
+              }
+            : null
+        )
+      : await run_compiler(
+          command,
+          project,
+          null,
+          null,
+          gateway.controller.signal,
+          gateway.compiler_sessions,
+          gateway.compiler_daemon
+        );
+  if (owner.closing) return null;
+  // A fallback request can disable Metal while this frame waits for the
+  // worker. Discard the stale commands and ask for pixels on the same session.
+  if (result?.fallback || (result?.draws && !owner.present))
+    result = await session.request(["surface"], gateway.controller.signal);
+  if (owner.closing) return null;
+  if (result?.draws) {
+    try {
+      owner.transfer = owner.present(event.senderFrame, result, -1, display);
+      const stats = await owner.transfer;
+      const { draws, ...meta } = result;
+      if (result.particles) owner.staging = draws;
+      return { ...meta, ...stats, metal: true };
+    } catch (error) {
+      if (owner.closing) return null;
+      console.warn("Switching to CPU preview", error);
+      owner.present = null;
+      result = await session.request(["surface"], gateway.controller.signal);
+    }
+  }
+  if (!result || result.rgba || result.metal) return result;
   const content = result.choices[0].message.content;
   if (text !== "frame") return content;
   const [id, kind, w, h, tick, paused, hex] = content.split(" ");
@@ -56,7 +125,9 @@ ipcMain.handle("hush:preview", async (event, text) => {
 export async function open_preview(gateway, project) {
   const existing = panels.get(project);
   if (existing) {
+    if (existing.isMinimized()) existing.restore();
     existing.show();
+    existing.focus();
     return;
   }
   const panel = new BrowserWindow({
@@ -66,8 +137,8 @@ export async function open_preview(gateway, project) {
     minWidth: 610,
     minHeight: 480,
     show: false,
-    backgroundColor: "#101219",
-    autoHideMenuBar: true,
+    backgroundColor: "#10171f",
+    frame: false,
     webPreferences: {
       preload: path.join(import.meta.dirname, "gateway_preview.cjs"),
       sandbox: true,
@@ -75,12 +146,35 @@ export async function open_preview(gateway, project) {
       nodeIntegration: false,
     },
   });
+  if (process.platform !== "darwin") panel.removeMenu();
   const contents = panel.webContents;
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event) => event.preventDefault());
   panels.set(project, panel);
-  callers.set(contents, { gateway, project });
-  const close = () => panel.destroy();
+  const owner = { gateway, project, panel };
+  callers.set(contents, owner);
+  contents.ipc.once("hush:metal-ready", (event) => {
+    if (event.senderFrame === contents.mainFrame) owner.present = create_metal_presenter();
+  });
+  // Stop issuing frames before releasing Chromium's last VideoFrame.
+  panel.on("close", (event) => {
+    if (!owner.transfer) return;
+    event.preventDefault();
+    if (owner.closing) return;
+    owner.closing = true;
+    const drain = async () => {
+      await owner.transfer.catch(() => {});
+      if (!contents.isDestroyed())
+        await contents.executeJavaScript('document.querySelector("canvas").width = 0; void 0');
+      await owner.present?.drain();
+    };
+    Promise.race([drain(), new Promise((resolve) => setTimeout(resolve, 500))])
+      .catch(() => {})
+      .finally(() => {
+        if (!panel.isDestroyed()) panel.destroy();
+      });
+  });
+  const close = () => panel.close();
   gateway.controller.signal.addEventListener("abort", close, { once: true });
   panel.once("closed", () => {
     gateway.controller.signal.removeEventListener("abort", close);
@@ -88,7 +182,9 @@ export async function open_preview(gateway, project) {
     callers.delete(contents);
   });
   try {
-    await panel.loadFile(path.join(import.meta.dirname, "gateway_preview.html"));
+    await panel.loadFile(path.join(import.meta.dirname, "gateway_preview.html"), {
+      query: { project: path.basename(project) },
+    });
     panel.show();
   } catch (error) {
     if (!panel.isDestroyed()) panel.destroy();

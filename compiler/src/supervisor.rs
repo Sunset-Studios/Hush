@@ -110,6 +110,24 @@ impl Worker {
         Ok(candidate)
     }
 
+    pub(crate) fn surface(&mut self, graphics: bool) -> io::Result<String> {
+        self.send(if graphics {
+            "__hush_graphics"
+        } else {
+            "__hush_surface"
+        })?;
+        let header = self.reply()?;
+        if !header.starts_with("vertices ")
+            && !header.starts_with("particles ")
+            && !header.starts_with("compute ")
+            && !header.starts_with("rgba ")
+            && !header.starts_with("draw ")
+        {
+            return Err(io::Error::other(header));
+        }
+        Ok(header)
+    }
+
     pub(crate) fn frame(&mut self) -> io::Result<String> {
         self.send("__hush_frame")?;
         let header = self.reply()?;

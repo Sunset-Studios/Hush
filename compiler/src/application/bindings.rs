@@ -287,6 +287,91 @@ impl Plan {
         ]);
         let mut includes = String::from("#include <string.h>\n#include <stdint.h>\n");
         let mut link = vec!["native.o".into()];
+        if let Some(pipeline) = &self.plan.particles {
+            ensure!(
+                cfg!(target_os = "macos"),
+                "stateful GPU compute requires Metal on macOS"
+            );
+            let mut shader = pipeline.force_source()?;
+            let mut schedule = String::new();
+            let mut kick = "";
+            if let Some(graph) = &pipeline.graph {
+                let plan = graph.lower(
+                    self.plan.width,
+                    self.plan.height,
+                    pipeline.buffers.position_velocity.elements,
+                )?;
+                shader += &plan.shader;
+                for (slot, stage) in plan.stages.iter().enumerate() {
+                    let mask = stage.reads.iter().fold(1u32 << slot, |v, n| v | (1 << n));
+                    let dispatches = stage
+                        .dispatches
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let indirect = (0..stage.dispatches.len())
+                        .map(|phase| {
+                            stage.indirect.get(&phase).map_or_else(
+                                || "{0,0}".into(),
+                                |a| format!("{{{},{}}}", a.buffer + 1, a.offset),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let (initial, max) = match &graph.passes[slot] {
+                        crate::ir::gpu::Pass::Links {
+                            degree,
+                            initial_degree,
+                            ..
+                        } => (initial_degree.unwrap_or(*degree), *degree),
+                        _ => (0, 0),
+                    };
+                    let (initial_rows, max_rows, stride) = match &graph.passes[slot] {
+                        crate::ir::gpu::Pass::Records {
+                            initial_capacity, ..
+                        } => (
+                            initial_capacity.unwrap_or(stage.elements),
+                            stage.elements,
+                            stage.fields.len() + 1,
+                        ),
+                        _ => (0, 0, 0),
+                    };
+                    schedule += &format!(
+                        "{{{},{mask},{},{{{dispatches}}},{{{indirect}}},{},{initial},{max},{initial_rows},{max_rows},{stride}}},",
+                        stage.storage,
+                        stage.dispatches.len(),
+                        stage.format.persistent()
+                    );
+                }
+                kick = "kicked+=acceleration[i]/3600.f;";
+            }
+            let metal = include_str!("particles.mm")
+                .replace("/* force kernels */", &shader)
+                .replace("/* graph schedule */", &schedule)
+                .replace("/* graph kick */", kick);
+            std::fs::write(dir.join("particles.mm"), metal)?;
+            crate::native::command(Command::new("clang++").current_dir(dir).args([
+                "-std=c++17",
+                "-O2",
+                "-fobjc-arc",
+                "-c",
+                "particles.mm",
+                "-o",
+                "particles.o",
+            ]))?;
+            link.extend(
+                [
+                    "particles.o",
+                    "-lc++",
+                    "-framework",
+                    "Foundation",
+                    "-framework",
+                    "Metal",
+                ]
+                .map(String::from),
+            );
+        }
         let mut notices = String::new();
         let mut hooks = BTreeMap::new();
         for p in CATALOG.iter() {

@@ -1,0 +1,80 @@
+// One simulation step in flight. Start work immediately after delivery,
+// and spend any remaining slack before the next canvas update.
+const period = 1000 / 60;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Follow the compositor's clock without serializing GPU work behind a
+// second animation callback. Missed callbacks must not halve the estimate.
+export class DisplayClock {
+  update(time) {
+    const interval = time - this.last;
+    this.last = time;
+    if (!(interval >= 4 && interval <= 25)) {
+      this.intervalMs = 0;
+      return;
+    }
+    this.intervalMs =
+      this.intervalMs && Math.abs(interval - this.intervalMs) < 1
+        ? this.intervalMs * 0.9 + interval * 0.1
+        : interval;
+  }
+  sample(now = performance.now()) {
+    if (!this.intervalMs || now - this.last > 40) return null;
+    return [performance.timeOrigin + this.last, this.intervalMs];
+  }
+}
+export class FramePacer {
+  constructor() {
+    this.reset();
+  }
+  reset(now = performance.now()) {
+    this.target = now + period;
+    this.lead = 1;
+    this.idle = 0;
+    this.gpuMs = 0;
+    this.deviation = 0;
+    this.jitter = 0;
+    this.reserve = 0;
+    this.synced = false;
+  }
+  // A fast rise and slow decay leave extra room for composition
+  // when GPU time varies. Never change simulation dt or graph quality.
+  sample(ms) {
+    if (!(ms > 0 && Number.isFinite(ms))) return;
+    const bounded = Math.min(ms, period * 2);
+    if (!this.gpuMs) this.gpuMs = bounded;
+    const delta = bounded - this.gpuMs;
+    this.gpuMs += delta * (delta > 0 ? 0.15 : 0.05);
+    this.deviation += 0.1 * (Math.abs(delta) - this.deviation);
+    const pressure = Math.max(0, this.gpuMs + 2 * this.deviation + this.lead - period * 0.8);
+    this.reserve = Math.min(2, this.jitter + pressure * 0.4);
+  }
+  // Phase lock the submission deadline to just before a refresh.
+  // Bound correction so a monitor switch cannot trigger a catch-up burst.
+  align(display, now = performance.now()) {
+    this.synced = false;
+    if (!Array.isArray(display) || !Number.isFinite(display[0]) || !Number.isFinite(display[1]))
+      return;
+    const base = display[0] - performance.timeOrigin;
+    const spacing = display[1];
+    if (!(spacing >= 4 && spacing <= 25 && Math.abs(now - base) < 55)) return;
+    const target = base + Math.round((this.target + 2 - base) / spacing) * spacing - 2;
+    this.target += Math.max(-0.35, Math.min(0.35, (target - this.target) * 0.25));
+    this.synced = true;
+  }
+  async wait(profile, display) {
+    this.align(display);
+    if (profile) this.sample(profile.compute + profile.render);
+    const ready = performance.now();
+    const slack = this.target - this.lead - this.reserve - ready;
+    if (slack >= 1) await sleep(Math.round(slack));
+    this.paint = performance.now();
+    this.idle = this.paint - ready;
+  }
+  finish(now = performance.now()) {
+    // Estimate the cost of presenting a completed frame. Clamp outliers
+    // and retire old deadlines after a stall, without skipping physics.
+    this.jitter += 0.125 * (Math.min(2, Math.abs(now - this.paint - this.lead)) - this.jitter);
+    this.lead = 0.875 * this.lead + 0.125 * Math.min(4, now - this.paint);
+    this.target = Math.max(this.target + period, now + period / 2);
+  }
+}

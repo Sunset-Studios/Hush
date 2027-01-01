@@ -763,6 +763,8 @@ void hc_remove(size_t slot) {{
             );
         }
         Ok(Plan {
+            particles: None,
+            dispatch: None,
             imports: Default::default(),
             width: p.width,
             height: p.height,
@@ -826,39 +828,40 @@ void hc_remove(size_t slot) {{
         ))
     }
 
-    // Produce generic drawing commands from selected fields. Traversal,
-    // visibility and color selection execute in the native module.
-    pub(in crate::application) fn graphics(&self, source: &mut pointers::Source) -> Result<()> {
+    pub(crate) fn graphics(&self) -> Result<crate::ir::graphics::Pass> {
+        use crate::ir::graphics::{Draw, Field, Format, InstanceBuffer, Pass, Target};
         let p = &self.pool;
-        let rgb = |s: &str| -> Result<u32> {
-            let [r, g, b] = canvas::color(s)?;
-            Ok(u32::from_be_bytes([0, r, g, b]))
-        };
-        let mut code = String::from("double scene_draw(){");
+        let mut draws = Vec::new();
         if let Some([x, y, w, h]) = p.panel {
-            code += &format!(
-                "hc_word(1);hc_word({});hc_word({});hc_word({w});hc_word({h});hc_word(5399676);",
-                x - w / 2,
-                y - h / 2
-            );
+            draws.push(Draw::Rect {
+                origin: [(x - w / 2).try_into()?, (y - h / 2).try_into()?],
+                extent: [w.try_into()?, h.try_into()?],
+                color: [82, 100, 124],
+            });
         }
-        let stride = self.names().len() + 1;
-        let [x, y] = self.columns.axes.each_ref().map(|n| self.index(n));
-        code += &format!(
-            "for(int j=1;j<length;j+={stride}){{ if(input[j+{}]){{hc_word(2);hc_word(input[j+{x}]);hc_word(input[j+{y}]);hc_word({});hc_word(0);if(input[j+{}]){{hc_word({});}}else{{hc_word({});}} }} }}return 0.0;}}",
-            self.index("occupied"),
-            p.radius as usize,
-            self.index(&self.columns.signal),
-            rgb(&p.highlight)?,
-            rgb(&p.color)?
-        );
-        source.definitions.insert("scene_draw".into(), code);
-        let run = source.definitions.get_mut("run").unwrap();
-        run.insert_str(
-            run.find('{').unwrap() + 1,
-            "if(input[0]==-100){return scene_draw();}",
-        );
-        Ok(())
+        draws.push(Draw::Disks {
+            visible: Field(self.index("occupied")),
+            center: self.columns.axes.each_ref().map(|n| Field(self.index(n))),
+            radius: p.radius as u32,
+            highlighted: Field(self.index(&self.columns.signal)),
+            highlight: canvas::color(&p.highlight)?,
+            color: canvas::color(&p.color)?,
+        });
+        let pass = Pass {
+            target: Target {
+                width: p.width,
+                height: p.height,
+                format: Format::Bgra8Unorm,
+            },
+            instances: InstanceBuffer {
+                rows: p.capacity,
+                stride_f64: self.names().len() + 1,
+            },
+            clear: canvas::color(&p.background)?,
+            draws,
+        };
+        pass.validate()?;
+        Ok(pass)
     }
 
     fn emit(&self, api: &Api, header: &str) -> Result<String> {

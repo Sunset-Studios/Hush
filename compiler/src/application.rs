@@ -48,10 +48,20 @@ fn template(implementation: &str) -> String {
             include_str!("application/live.rs.in"),
         )
         .replace("/* shared supervisor */", include_str!("supervisor.rs"))
+        .replace(
+            "/* preview surface */",
+            include_str!("application/surface.rs.in"),
+        )
         .replace("/* implementation */", implementation)
 }
 
 impl Plan {
+    pub(crate) fn graphics(&self) -> Result<Option<crate::ir::graphics::Pass>> {
+        match &self.batch {
+            Some(batch) => Ok(Some(batch.graphics()?)),
+            None => self.plan.graphics(),
+        }
+    }
     pub(crate) fn physics(&self) -> Option<&crate::ir::physics::Scene> {
         match &self.plan.layout {
             canvas::Layout::Named { physics, .. } => physics.as_ref(),
@@ -214,7 +224,145 @@ impl Compiler {
         }
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
-        let prompt = if physics {
+        let lower = brief.to_ascii_lowercase();
+        let compute = canvas && !physics && lower.contains("gpu compute");
+        let managed = compute
+            && [
+                "garbage collection",
+                "heap compaction",
+                "dynamic heap expansion",
+            ]
+            .iter()
+            .any(|w| lower.contains(w));
+        let cycles = managed
+            || compute
+                && [
+                    "cyclic",
+                    "multi-hop",
+                    "reusable gpu function",
+                    "gpu-managed heap",
+                ]
+                .iter()
+                .any(|word| lower.contains(word));
+        let nested = cycles
+            || compute
+                && [
+                    "nested gpu record",
+                    "nested record",
+                    "cross-collection",
+                    "graph capacity",
+                    "gpu-side control",
+                    "dynamic graph",
+                ]
+                .iter()
+                .any(|term| lower.contains(term));
+        let typed = nested
+            || compute
+                && [
+                    "typed gpu record",
+                    "persistent mutable graph",
+                    "convergence",
+                    "solve until",
+                    "mutable gpu graph",
+                ]
+                .iter()
+                .any(|term| lower.contains(term));
+        let heap = typed
+            || compute
+                && [
+                    "persistent gpu heap",
+                    "persistent heap",
+                    "device queue",
+                    "device-side queue",
+                    "iterative compute",
+                ]
+                .iter()
+                .any(|term| lower.contains(term));
+        let dynamic = !heap
+            && compute
+            && [
+                "indirect dispatch",
+                "dynamic allocation",
+                "dynamic memory",
+                "record arena",
+            ]
+            .iter()
+            .any(|term| lower.contains(term));
+        let sparse = compute
+            && (lower.contains("programmable traversal")
+                || lower.contains("programmable gpu traversal")
+                || (lower.contains("sparse")
+                    && (!dynamic || lower.contains("tree") || lower.contains("barnes-hut"))));
+        let tree = sparse
+            || compute
+                && [
+                    "barnes-hut",
+                    "quadtree",
+                    "spatial tree",
+                    "adaptive long-range",
+                ]
+                .iter()
+                .any(|term| lower.contains(term));
+        let collective = compute
+            && ["prefix scan", "parallel reduction", "hierarchical"]
+                .iter()
+                .any(|term| lower.contains(term));
+        let graph = heap
+            || dynamic
+            || tree
+            || collective
+            || compute && (lower.contains("gpu compute graph") || lower.contains("long-range"));
+        let stateful = graph || compute && lower.contains("stateful gpu compute");
+        let forces = !graph
+            && stateful
+            && ["force", "variable mass", "collections"]
+                .iter()
+                .any(|term| lower.contains(term));
+        let prompt = if compute {
+            ensure!(
+                foreign.is_none() && behavior.is_none() && migration.is_none(),
+                "compute canvases do not support foreign bindings, behavior or migration sections"
+            );
+            if managed && tree {
+                include_str!("../prompts/managed_tree.md")
+            } else if managed {
+                include_str!("../prompts/managed.md")
+            } else if cycles && tree {
+                include_str!("../prompts/cycles_tree.md")
+            } else if cycles {
+                include_str!("../prompts/cycles.md")
+            } else if nested && tree {
+                include_str!("../prompts/nested_tree.md")
+            } else if nested {
+                include_str!("../prompts/nested.md")
+            } else if typed && tree {
+                include_str!("../prompts/typed_tree.md")
+            } else if typed {
+                include_str!("../prompts/typed.md")
+            } else if heap && tree {
+                include_str!("../prompts/heap_tree.md")
+            } else if heap {
+                include_str!("../prompts/heap.md")
+            } else if dynamic && tree {
+                include_str!("../prompts/dynamic.md")
+            } else if dynamic {
+                include_str!("../prompts/arena.md")
+            } else if sparse {
+                include_str!("../prompts/sparse.md")
+            } else if tree {
+                include_str!("../prompts/tree.md")
+            } else if collective {
+                include_str!("../prompts/collectives.md")
+            } else if graph {
+                include_str!("../prompts/graph.md")
+            } else if forces {
+                include_str!("../prompts/forces.md")
+            } else if stateful {
+                include_str!("../prompts/collisions.md")
+            } else {
+                include_str!("../prompts/compute.md")
+            }
+        } else if physics {
             PHYSICS
         } else if canvas {
             CANVAS
@@ -230,7 +378,7 @@ impl Compiler {
                 .transpose()?
         };
         let previous_behavior = saved.as_mut().and_then(|s| s.behavior.take());
-        let mut batch = if canvas && !physics && foreign.is_none() {
+        let mut batch = if canvas && !physics && !compute && foreign.is_none() {
             self.batch(brief, saved.as_ref().and_then(|s| s.batch.as_ref()))?
         } else {
             None
@@ -282,7 +430,7 @@ impl Compiler {
             Some(text) => hash((&fingerprint, evolution::PROMPT, text))?,
             None => fingerprint,
         };
-        let previous = if migration.is_none() && canvas && !physics && batch.is_none() {
+        let previous = if !compute && migration.is_none() && canvas && !physics && batch.is_none() {
             vec![
                 hash((include_str!("../prompts/canvas.md"), brief))?,
                 hash((PREVIOUS_CANVAS, brief))?,
@@ -324,7 +472,75 @@ impl Compiler {
                     let mut attempts = 0;
                     loop {
                         let checked = (|| -> Result<canvas::Plan> {
-                            let mut plan = if physics {
+                            let mut plan = if stateful {
+                                let plan = canvas::Plan::particles(&reply)?;
+                                ensure!(
+                                    plan.particles.as_ref().is_some_and(|p| p.graph.is_some())
+                                        == graph,
+                                    "expected matching GPU graph"
+                                );
+                                if typed {
+                                    ensure!(
+                                        plan.particles
+                                            .as_ref()
+                                            .and_then(|p| p.graph.as_ref())
+                                            .is_some_and(|g| g.passes.iter().any(|p| matches!(
+                                                p,
+                                                crate::ir::gpu::Pass::Solve { .. }
+                                            ))),
+                                        "expected typed graph solve"
+                                    );
+                                } else if heap {
+                                    ensure!(
+                                        plan.particles
+                                            .as_ref()
+                                            .and_then(|p| p.graph.as_ref())
+                                            .is_some_and(|g| g.passes.iter().any(|p| matches!(
+                                                p,
+                                                crate::ir::gpu::Pass::Iterate { .. }
+                                            ))),
+                                        "expected iterative graph pass"
+                                    );
+                                }
+                                if dynamic {
+                                    ensure!(
+                                        plan.particles
+                                            .as_ref()
+                                            .and_then(|p| p.graph.as_ref())
+                                            .is_some_and(|g| g.passes.iter().any(|p| matches!(
+                                                p,
+                                                crate::ir::gpu::Pass::Dispatch { .. }
+                                            ))),
+                                        "expected indirect record dispatch"
+                                    );
+                                }
+                                if tree {
+                                    ensure!(
+                                        plan.particles
+                                            .as_ref()
+                                            .and_then(|p| p.graph.as_ref())
+                                            .is_some_and(|g| g.passes.iter().any(|p| match p {
+                                                crate::ir::gpu::Pass::Traverse { .. } =>
+                                                    sparse || dynamic || heap,
+                                                crate::ir::gpu::Pass::BarnesHut { .. } => !sparse,
+                                                _ => false,
+                                            })),
+                                        "expected matching tree traversal pass"
+                                    );
+                                }
+                                if forces {
+                                    ensure!(
+                                        plan.particles
+                                            .as_ref()
+                                            .is_some_and(|p| !p.collections.is_empty()
+                                                && !p.kernels.is_empty()),
+                                        "expected collections and force kernels"
+                                    );
+                                }
+                                plan
+                            } else if compute {
+                                canvas::Plan::compute(&reply)?
+                            } else if physics {
                                 structured::decode::<crate::ir::physics::Scene>(&reply)?.expand()?
                             } else {
                                 canvas::Plan::decode(&reply).context("invalid canvas plan")?
@@ -400,6 +616,24 @@ impl Compiler {
         } else {
             None
         };
+        ensure!(
+            snapshot.plan.dispatch.is_some() == (compute && !stateful)
+                && snapshot.plan.particles.is_some() == stateful
+                && snapshot
+                    .plan
+                    .particles
+                    .as_ref()
+                    .is_some_and(|p| p.graph.is_some())
+                    == graph
+                && (graph
+                    || snapshot
+                        .plan
+                        .particles
+                        .as_ref()
+                        .is_some_and(|p| !p.kernels.is_empty())
+                        == forces),
+            "incompatible compute plan"
+        );
         snapshot.discovery = if let Some(text) = library {
             ensure!(
                 !snapshot.plan.has_action("export"),
@@ -441,7 +675,18 @@ impl Compiler {
             flow.lower(&snapshot.plan, &mut source)?;
         }
         if let Some(batch) = &snapshot.batch {
-            batch.graphics(&mut source)?;
+            let pass = batch.graphics()?;
+            source
+                .definitions
+                .insert("scene_draw".into(), pass.lower_batch()?);
+            let run = source
+                .definitions
+                .get_mut("run")
+                .context("missing application entry")?;
+            run.insert_str(
+                run.find('{').context("invalid application entry")? + 1,
+                "if(input[0]==-100){return scene_draw();}",
+            );
         }
         source.validate(&source.definitions)?;
         let bytes = serde_json::to_vec_pretty(&snapshot)?;

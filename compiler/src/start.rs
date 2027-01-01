@@ -22,9 +22,11 @@ Use a folder or a single .md file for PROJECT
   history PROJECT               List archived native builds and their IDs
   rollback PROJECT ID           Recheck and restore a saved build
   daemon                        Serve Hush bridge commands over private stdin/stdout
+  gpu-export PROJECT            Copy a stopped particle session to .hush/particles.snapshot
+  gpu-import PROJECT            Validate a snapshot and replace the stopped session, paused
   live PROJECT [--fresh]        Manage a verified app via stdin (status, input COMMAND [VALUE],
                                 checkpoint, pause, reload, rollback ID, quit)
-  inspect PROJECT [--graph|--ir|--assembly]
+  inspect PROJECT [--graph|--ir|--assembly|--graphics|--gpu-schema]
   export PROJECT FILE           Build and write output under build/
   emit PROJECT                  Generate assembly without running checks
   rebuild PROJECT               Regenerate definitions with a model

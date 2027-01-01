@@ -267,6 +267,16 @@ export function mount_hush() {
   focus("prompt");
 
   function open(next = "", models_updated = false) {
+    // The workbench can register a folder without switching the chat.
+    if (next === "projects" && api?.workspace) {
+      api
+        .workspace()
+        .then((updated) => {
+          workspace.projects = updated.projects;
+          redraw();
+        })
+        .catch(report);
+    }
     files.close();
     if (menu === "account" && saving) api.stop().catch(report);
     if (["add", "connect"].includes(menu)) set_value("key", "");
@@ -1029,8 +1039,19 @@ export function mount_hush() {
     if (show_build) builds.launcher(workspace, w - 46);
   }
 
+  function workbench_button(x, y) {
+    if (!api?.openWorkbench || choosing_project) return;
+    const hovered = button("Workbench", x, y, 34, 34, () => {
+      if (menu) open();
+      api.openWorkbench(model).catch(report);
+    });
+    icon("terminal", x + 17, y + 17, 19, hovered ? white : mint);
+    if (hovered) widgets.tooltip("Workbench");
+  }
+
   function draw_footer(w, top) {
     box(12, top, w - 24, 1, line, null, 0);
+    workbench_button(12, top + 5);
     button(
       "Model usage",
       w - 79,
@@ -1196,13 +1217,13 @@ export function mount_hush() {
     box(24, bottom - 56, w - 48, 1, line, null, 0);
   }
 
-  function switcher_action(title, x, y, width, action) {
+  function switcher_action(title, x, y, width, action, symbol = "add") {
     const color = mint;
     const fill = "#203933";
     const border = "#365953";
     if (choosing_project) box(x, y, width, 36, fill, border, 8);
     else button(title, x, y, width, 36, action, fill, border, 8);
-    icon("add", x + 19, y + 18, 17, color);
+    icon(symbol, x + 19, y + 18, 17, color);
     label(title, x + 36, y + 18, 13, color, 600, width - 44);
   }
 
@@ -1526,9 +1547,11 @@ export function mount_hush() {
     const bottom = h - (notice || error ? 36 : 10);
     box(10, 46, w - 20, bottom - 46, surface, line, 11);
     switcher_heading(w, "Projects", projects.length, bottom);
-    switcher_action(choosing_project ? "Opening…" : "Add project", 22, bottom - 46, w - 44, () =>
+    const width = w - 44 - (api?.openWorkbench && !choosing_project ? 42 : 0);
+    switcher_action(choosing_project ? "Opening…" : "Add project", 22, bottom - 46, width, () =>
       folder()
     );
+    workbench_button(w - 56, bottom - 45);
     const height = bottom - 62 - switcher_top;
     if (!projects.length) {
       const center = switcher_top + height / 2;

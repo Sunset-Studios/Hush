@@ -1,0 +1,7 @@
+for (word,bytes) in PROGRAM.iter().zip(rgba.chunks_exact_mut(4)) {
+    bytes.copy_from_slice(&word.to_le_bytes());
+}
+rgba[44..48].copy_from_slice(&(w.rows[0][0] as f32).to_le_bytes());
+std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+println!("compute {width} {height} {} {paused} {}",w.tick,PROGRAM.len());
+return Ok(());

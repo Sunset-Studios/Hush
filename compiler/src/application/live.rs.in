@@ -73,6 +73,7 @@ mod live {
             probe.tick = w.tick;
             probe.state = w.state;
             probe.rows.clone_from(&w.rows);
+            /* copy device state */
             probe.step()?;
             probe.draw()?;
         }

@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld("hush", {
   sessionStatus: (status, event) => ipcRenderer.send("hush:session-status", status, event),
   panelSections: (sessions, actions) => ipcRenderer.send("hush:panel-sections", sessions, actions),
   hidePanel: () => ipcRenderer.send("hush:hide-panel"),
+  openWorkbench: (model) => invoke("openWorkbench", model),
   openAtlas: (project) => invoke("openAtlas", { project }),
   atlasTerminal: (request) => invoke("atlasTerminal", request),
   onAtlasTerminal: (callback) => {

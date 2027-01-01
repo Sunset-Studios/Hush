@@ -138,6 +138,37 @@ are compared as text. For an intentional
 breaking change, start a new project directory with the revised specifications.
 `emit` writes a preview and never advances the verified graph.
 
+## Use the hushc Workbench
+
+Click the **>_** icon (tooltip **Workbench**) at the bottom left of the Hush panel.
+It’s also available in **Projects** and the tray icon’s right-click menu. The separate window shares the Hush project
+list, model connections, compiler daemon and live workers. Opening a folder
+here leaves the current chat in its original checkout. To use the same
+folder in chat, pick it from **Projects**. The Workbench can stay open
+while you use the tray, preview or Atlas.
+
+For development, run `npm run workbench` from a checkout with dependencies,
+Rust 1.89+ and a native C toolchain installed. Hush runs
+`cargo install --locked --path compiler` in the background at startup on
+macOS and Linux. Workbench shares that installation and offers **Retry**
+if setup fails. Set `HUSHC_BIN` to an absolute path to skip installation.
+
+1. Choose **New project**, give it a name, then choose a **parent** folder.
+   Hush creates a new subfolder. **Open folder** selects an existing project.
+2. **Scoreboard** and **Pendulum** include saved compiler plans. Run Scoreboard
+   with `[8,5,2]` to get `[15]`. Build Pendulum, then open **Preview**.
+   **Custom brief** starts a canvas, numeric project or multi-step goal.
+3. Choose a connected **Build model** to interpret a new description.
+   Refresh the menu after connecting a model in Hush. **Saved plan only**
+   prevents model requests. New or changed specifications can require a model.
+4. Edit a top-level Markdown file and save with **⌘S**. Build with **⌘B**.
+   Building saves your edits. Use Atlas for the full folder. If a file changes
+   externally, copy unsaved edits before reloading it in the Workbench.
+5. Use **Commands** or **⌘K** to search for tests, verification, assembly,
+   typed IR, graph, manifest, export and live controls. Use Ctrl instead of
+   Command on Linux. **History** lists retained versions and offers restore.
+   **Reload build** applies a new verified executable to a running application.
+
 ## Manage builds from Hush
 
 Select a project in Hush agent chat and send `/hushc build`. Native builds
@@ -185,16 +216,612 @@ Live sessions remain available during model calls. Cancelling a queued build
 leaves the active one alone. Cancelling the active build ends its daemon.
 The next request starts a new one. Hush never automatically replays an
 interrupted build. Quitting Hush releases the daemon and saves live sessions.
-Update older installations with `cargo install --locked --path compiler`
-and restart Hush after replacing the compiler.
+Restart Hush to pick up an updated compiler.
 
-The desktop panel displays RGB frames from the running native worker at up
-to ten previews per second. Use its buttons to pause, resume, save, reload,
-stop or roll back. Enter a command such as `drop 310` to send input. Closing
-the panel leaves the worker running. Reopen it with `/hushc preview`.
+### Stateful GPU compute
+
+On a Mac with Metal and Xcode Command Line Tools, start with the
+[kinetic gas brief](examples/collisions/Canvas.md). Put **stateful GPU compute**
+in a standalone `Canvas.md`. Describe the canvas, count, initial speed in
+pixels per second, random seed, disk radius, grid cell size, restitution,
+background and colors for leftward and rightward motion. Use `/hushc build`
+and `/hushc preview`. Inspect `graphics/preview` in the typed IR view.
+
+The basic gas uses equal masses. [Force kernels](#force-kernels) add named collections and variable masses. The
+application seeds a lattice of 2–250,000 disks and advances at 60 fixed
+ticks per second, even with the preview closed. Disk radii are 1 or 2
+pixels. Initial speed is limited to one radius per tick. Square grid cells
+span at least one diameter and at most 8 pixels. Restitution ranges from
+0 to 1. The walls reflect velocity. The renderer uses square point sprites.
+
+Each step searches a 3 × 3 neighborhood and resolves one mutual nearest
+contact per disk. The solver separates overlaps and applies normal impulses
+to approaching pairs. Simultaneous contacts can take several ticks to resolve.
+This discrete method can miss fast crossings. More than 512 candidates
+in one neighborhood fails the update. A CPU presentation fallback still
+requires Metal for the simulation.
+
+The native worker owns two float4 buffers. Checkpoints contain the active
+positions and velocities in stable index order. Reload requires the same
+count and valid coordinates in the new bounds. Changes to the seed or
+starting speed apply to fresh simulations. Use `--snapshot N` on the built
+executable to save the binary state to stdout, or `--resume N` with the
+checkpoint on stdin to advance it and print JSON. The `--state N` command
+prints rows with x, y in pixels and vx, vy in pixels per tick.
+
+### Multi-pass GPU compute graphs
+
+On macOS, start with the [gravitating gas](examples/mesh/Canvas.md). Use
+**stateful GPU compute graph** in a standalone `Canvas.md`. Specify the
+simulation settings, mesh spacing, pass order and which buffers each pass
+reads and writes. Build through Hush and inspect the generated passes
+with `hushc inspect PROJECT --ir`. Check that indexed operations put each
+particle's result in its own slot.
+
+Each pass owns one fresh named buffer. A pass can read several earlier
+outputs. Forward references, cycles and duplicate names fail validation.
+The compiler allocates scratch buffers once per simulation, clears them
+each tick and executes up to twelve passes before the contact solver.
+The last pass supplies a float2 acceleration in pixels per second squared
+for every particle. Completed positions, velocities and named heaps persist.
+
+| Pass | Output | Operation |
+| --- | --- | --- |
+| `deposit` | Mesh mass | Distribute mass to four surrounding nodes with bilinear weights and atomic accumulation in units of 1/256. |
+| `gravity` | Mesh acceleration | Sum all mesh nodes with softened inverse-square gravity. Specify strength and positive softening in pixels. |
+| `sample` | Particle acceleration | Interpolate the four surrounding field values at each particle. |
+| `kernel` | Particle-sized array of pairs | Compute addresses, read earlier buffers and write the new buffer. |
+
+The mesh approximates long-range interactions. Spacing trades resolution
+for speed. The mesh extends from zero through the first node at or beyond
+each canvas edge. The solve costs the square of the node count. The compiler
+limits spacing to 4–512 pixels, meshes to 65,536 nodes and gravity work to
+32 million node pairs per tick. The example uses 984 nodes at 1280 × 720.
+
+A custom kernel runs once per particle with up to 48 instructions. Inputs
+are `index`, `x`, `y`, `vx`, `vy`, `mass` and `time`. Velocities use pixels per
+second. Use add, subtract and multiply to compute register values or
+addresses. Indexed loads can read any element of `positions`, `velocities`
+or an earlier pass. Mesh mass loads return mass and zero. Stores scatter
+two values to a unique destination. For many writers, use atomic addition
+in a separate pass and load that result in a later kernel. Atomic pairs
+use signed 32-bit fixed point with 1/4096 precision.
+
+Addresses are element indices within declared buffers. Raw device pointers
+are unavailable. The compiler checks known address errors. Metal rejects
+out-of-range or fractional indices, conflicting stores and overflow before
+swapping the simulation buffers. An invalid graph can fail the live step.
+
+### Hierarchical GPU compute
+
+Build [Hierarchical gravity](examples/tree/Canvas.md) on a Metal-capable Mac.
+Inspect the graph to see five typed passes. Each named output can take several
+ordered dispatches to produce. At depth 7 the compiler emits 14 dispatches
+before collision handling.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| `histogram` | Current positions | Counts and membership for each Morton cell at `depth` 4–7 |
+| `scan` | Histogram counts | Exclusive offsets for each cell |
+| `scatter` | Offsets | Particle indices in Morton order, sorted by original index within each cell |
+| `reduce` | Ordered indices | Mass, centroid and second moments for every quadtree node |
+| `barnes_hut` | Tree | Softened acceleration in original particle order |
+
+Use `input` to name the preceding buffer. The compiler tracks the original
+histogram and offsets through the chain. The fixed-depth tree is rebuilt each
+tick. Traversal adapts to each target. A node that excludes the target and
+has side length divided by centroid distance below `theta` contributes an
+aggregate estimate with a second-order correction. Other nodes open until
+individual sources are evaluated at leaves. A particle excludes itself.
+
+Smaller `theta` generally improves accuracy and increases work. Valid values
+are 0.1–1, with softening 0.01–4096 and absolute strength at most 10,000.
+More than 512 particles in a leaf or more than 8,192 node and source visits
+per target triggers a runtime fault. Inspect `accepted_nodes` and
+`direct_pairs` in state output to compare workloads.
+
+You can also apply `scan` and `reduce` directly to particle or grid float2
+buffers. For example, scanning [(1, 2), (3, 4)] gives [(0, 0), (1, 2)].
+Reducing the original buffer gives (4, 6) at index zero. Workgroups of 128
+lanes sum blocks recursively with zero padding. Scans propagate block offsets
+back down. Floating-point rounding can differ from sequential addition.
+
+### Programmable sparse trees
+
+Start with [Sparse gravity](examples/sparse/Canvas.md) and request a sparse GPU
+compute graph. After histogram, scan and scatter, connect three named outputs
+in order. The following rules use a leaf threshold of 16 and theta 0.6.
+
+```json
+[
+  {"op":"build_tree","name":"tree","input":"order","split":["population",16,"gt"]},
+  {"op":"aggregate","name":"nodes","input":"tree","weight":["mass"],"value":["mass"],"combine":"sum"},
+  {"op":"traverse","name":"acceleration","input":"nodes","softening":48,
+   "accept":["size2","distance2",0.36,"mul","lt"],
+   "force":[["gx",8,"mul"],["gy",8,"mul"]]}
+]
+```
+
+Each expression has up to 32 postfix tokens. Numbers are finite with magnitude
+at most one million. Use `add`, `sub`, `mul` on scalars, `lt`, `gt` for
+comparisons and `and`, `or` on predicates. The compiler checks types, field
+scope and stack balance.
+
+- **Build** evaluates the split predicate for non-singleton nodes below the
+  histogram depth. Use `population`, `level` (root zero) and `size2` (squared
+  side length). Each parent reserves only occupied quadrants in a shared
+  pool. A dense histogram and worst-case buffer reservations remain. After
+  the root, Metal dispatches construction and aggregation from GPU-written
+  level counts in groups of 128. State output reports active `sparse_nodes`.
+- **Aggregate** evaluates positive weight and scalar value per source from
+  `x`, `y`, `vx`, `vy` (pixels per second), `mass` and `index`. Weight
+  drives the centroid and second moments. Combine the scalar independently
+  with `sum`, `min` or `max`.
+- **Traverse** tests optional `prune` first to skip a whole subtree. Then
+  `accept` can approximate a node excluding the target. Otherwise descend
+  or visit individual leaf sources, skipping self. Predicates see the target
+  fields, build fields, source `weight`, combined `scalar`, centroid minus
+  target (`dx`, `dy`) and squared separation `distance2`. Both force expressions
+  also see softened gravity `gx`, `gy`. For direct interactions displacement,
+  weight and scalar refer to one source and population is one. Level and
+  size still describe its leaf. Contributions sum into target acceleration.
+
+The same depth, softening, leaf occupancy and per-target work limits as
+hierarchical gravity apply. Excess work, invalid weights and non-finite
+aggregate or acceleration outputs fail the update. Sparse buffers must be
+consumed through their typed passes. Traversal results are ordinary float2
+particle buffers for subsequent graph operations.
+
+### Record arenas and indirect dispatch
+
+Open [GPU-driven gravity](examples/dynamic/Canvas.md) in Workbench or describe
+a GPU compute graph with **indirect dispatch** in `Canvas.md`. An `arena`
+builds variable-length lists of named float records. A `dispatch` runs one
+kernel invocation per live record. The following two passes apply drag on
+the left half of a 1280-pixel canvas.
+
+```json
+[
+  {"op":"arena","name":"jobs","capacity":100000,"filter":["x",640,"lt"],
+   "fields":{"dragx":["vx",-0.1,"mul"],"dragy":["vy",-0.1,"mul"]}},
+  {"op":"dispatch","name":"acceleration","input":"jobs",
+   "steps":[["store","index","dragx","dragy"]]}
+]
+```
+
+Each owner is a particle index. The optional predicate `filter` defaults to
+true. The optional `length` expression defaults to one and must yield an
+integer from 0 to 64. Both use the [postfix syntax](#programmable-sparse-trees)
+with `index`, `x`, `y`, `vx`, `vy`, `time` and `mass`. Set `input` to a prior
+particle float2 buffer to expose its components as `u` and `v`. Define 1–8
+named scalar fields with these same expressions and the zero-based `ordinal`
+within the list. Use `capacity` for the total record limit across all owners,
+up to one million.
+
+Dispatch steps have the ordinary kernel operations plus field registers and
+`ordinal`. The register `index` still denotes the owner. Use distinct store
+destinations or `atomic_add` for multiple contributions. Unwritten slots
+remain zero. A later kernel or dispatch can read any list by owner.
+
+| Step | Result |
+| --- | --- |
+| `["length","n","jobs","index"]` | Number of records owned by the current particle |
+| `["get","a","jobs","dragx",7,0]` | Field dragx of owner 7's first record |
+
+Metal reserves backing buffers once and resets the arena each tick. SIMD
+groups reserve disjoint ranges with an atomic cursor. The directory maps
+owner and ordinal to physical storage, which may vary between executions.
+Out-of-range accesses, fractional lengths, non-finite fields and capacity
+overflow fail the update. Checkpoints retain particle state and rebuild
+transient lists on the next step.
+
+Metal reads the dispatch size directly from the arena. An empty list of jobs
+launches zero workgroups. State output reports `allocated_records` across
+arenas and `indirect_groups` across record dispatches for the last step.
+Tree level dispatches are separate from these counters.
+
+### Persistent GPU heaps and graph iteration
+
+In Workbench, open [Persistent graph gravity](examples/heap/Canvas.md) or
+describe a **GPU compute** graph with a **persistent GPU heap** in Canvas.md.
+The example adds velocity alignment to gravity, so it dissipates kinetic energy.
+The following smaller graph illustrates queue propagation starting at vertex zero.
+
+```json
+[
+  {"op":"heap","name":"history","update":[["hx","vx","add",0.5,"mul"],["hy","vy","add",0.5,"mul"]]},
+  {"op":"edges","name":"ring","capacity":200000,"degree":[2],
+   "target":["index","ordinal",2,"mul","add",1,"sub"],"wrap":true,"weight":[0.5]},
+  {"op":"iterate","name":"acceleration","input":"ring","heap":"history",
+   "rounds":3,"seed":["index",1,"lt"],"enqueue":"neighbors",
+   "update":[["sx"],["sy"]],"output":[["hx","vx","sub"],["hy","vy","sub"]]}
+]
+```
+
+**Heap lifetime.** Each particle owns at most one two-component float record
+per named heap. Optional `capacity` limits live slots to 1 through the particle
+count and defaults to that count. The optional `live` predicate defaults to
+true. Inactive owners release their slots before new allocations. A new
+record starts at zero. The two `update` expressions run once per live owner
+per tick using previous `hx`, `hy`, `age`, and particle `x`, `y`, `vx`, `vy`,
+`mass`, `index` and `time`. Age counts live ticks up to 16,777,216.
+
+**Directed edges.** Each tick builds an adjacency list from the particle
+snapshot. Use the [record arena](#record-arenas-and-indirect-dispatch) rules
+for total capacity and a degree of 0–64 per vertex. Target and weight
+expressions can use particle fields, `ordinal` and vertex `count`. Targets
+must be integer vertex indices. Set `wrap` to true for modular addressing.
+Repeated edges contribute separately to sums. Inactive neighbors contribute
+nothing.
+
+**Iteration.** One `iterate` pass can write a given heap. The `seed` predicate
+chooses the first queue of live vertices. Each round reads a consistent
+snapshot and computes two new values before committing them. Use the
+[postfix operators](#programmable-sparse-trees) and the following registers.
+
+| Scope | Additional registers |
+| --- | --- |
+| All iteration expressions | Current heap and particle fields, outgoing `degree`, optional particle float2 `base` as `u`, `v` |
+| Round update and keep | Weighted neighbor sums `sx`, `sy`, sum of live edge `weights`, zero-based `round` |
+| Optional keep predicate | Candidate values `nx`, `ny` |
+
+Use `enqueue` values `neighbors`, `self_only` or `both`. If `keep` is false the
+vertex emits no work. Duplicate destinations enter the next queue once.
+Set `rounds` from 1 to 8. Empty queues issue zero workgroups for all
+remaining rounds. The final `output` pair runs for every particle, including those
+outside the queue. State counters `queue_visits` and `queue_rounds` count
+processed vertices and nonempty rounds across iterative passes.
+
+Heap state and particles publish together on success. A failed update leaves
+the previous banks intact. Checkpoints store records in owner order by heap
+name. Reordering passes preserves identity. Changing the set of heap names or
+shrinking below the saved live population rejects the checkpoint. Edges and
+queues are transient.
+
+### Typed records and mutable graphs
+
+Open [Mutable graph gravity](examples/typed/Canvas.md) in Workbench. For a new
+project, describe **typed GPU records** and a **GPU compute** graph in
+`Canvas.md`. The following three passes are a small example. The graph
+retains each vertex's next neighbor. The solver damps the neighbor signal
+until every active record changes by at most 0.01 or eight rounds complete.
+
+```json
+[
+  {"op":"records","name":"nodes","fields":{"signal":"f32","owner":"u32","enabled":"bool"},
+   "allocate":[true],"delete":["age",120,"gt"],
+   "update":{"signal":["vx"],"owner":["id"],"enabled":["vx",0,"gt"]}},
+  {"op":"links","name":"next","records":"nodes","degree":1,
+   "target":["index",1,"add"],"weight":[0.5],"wrap":true,
+   "insert":["field_enabled"],"remove":["field_enabled","not"]},
+  {"op":"solve","name":"out","input":"next","limit":8,"tolerance":0.01,
+   "update":{"signal":["sum_signal"]},"output":[["signal"],[0]]}
+]
+```
+
+**Record types.** Define 1–16 named scalar fields per pool. Each owner has
+at most one live record in each pool. Types and names are part of the
+checkpoint schema. All fields occupy one 32-bit word each.
+
+| Type | Literal | Behavior |
+| --- | --- | --- |
+| `f32` | `1.5` | Finite floating-point field |
+| `u32` | `{"u32":4294967295}` | Unsigned integer, including exact particle `id` |
+| `i32` | `{"i32":-7}` | Signed integer |
+| `bool` | `true` | Logical value |
+
+Expressions use up to 48 postfix tokens. Use `add`, `sub`, `mul`, `lt` or
+`gt` with matching numeric types. Integer arithmetic wraps at 32 bits.
+Use `eq` with matching types and `and`, `or` or `not` with booleans. The
+explicit `float` operation can round large integers. Coordinates, velocities,
+`mass`, `index`, `time` and `age` are floats. Use typed `id` for exact owner
+identity. Fields are accessible by name. Assignments within each update
+read the same prior record. Omitted fields retain their values.
+
+**Allocation and deletion.** On every tick, `delete` takes priority.
+Survivors keep their slots. The GPU collects vacant slots and evaluates
+`allocate` for missing owners using zero-initialized records. Defaults are
+false for deletion and true for allocation. A new record has age one after
+its first update. The optional pool `capacity` defaults to the particle
+count. Exhaustion fails the tick without publishing any pending changes.
+
+**Mutable links.** Each owner reserves `degree` slots, from 1 to 64, with
+at most one million slots total per graph. A directed link stores an owner
+index and float weight. The `remove` predicate takes priority. By default
+vacant slots insert, and occupied slots keep their target and weight.
+Set `insert` to control creation and `rewire` to recompute occupied links.
+Deleting either endpoint clears its incident links. A missing endpoint
+cannot acquire a link. Use `field_NAME` to read the source record, boolean
+`exists` for occupancy and float `ordinal`, `target`, `weight`, `age` and
+`count` for edge calculations. An empty slot has target −1. Use `wrap`
+for modular indices. Other destinations must be in bounds.
+
+**Convergence.** A `solve` gathers weighted sums of neighboring float fields
+as `sum_NAME`, computes proposed updates in parallel, then commits them
+together. Use `round` for the zero-based round number. A change above the
+absolute `tolerance` in any updated float, or any change in an integer or
+boolean, enables the next Metal dispatch. The remaining rounds launch zero
+workgroups after convergence. Set `limit` from 1 to 16. At the limit the
+last complete values are retained. State output reports `solver_rounds` and
+`capped_solves` across all solves, plus `live_records` and `live_edges`.
+
+One solver may write each pool. Its final pair of float expressions
+supplies acceleration for every particle. Inactive records read as zero.
+An optional particle float2 `base` supplies `u` and `v`. Record pools and
+links commit with particle state. Checkpoints store values in owner order
+and links by owner and ordinal. Changing a field type or name, graph degree
+or pool association rejects the old layout. A smaller pool may restore if
+its live population still fits.
+
+### Nested records and GPU control flow
+
+Start with [Coupled gravity](examples/nested/Canvas.md). Put **GPU compute**
+and **nested GPU records** in the English brief. The compiler checks the
+schema and the types of every expression before emitting Metal.
+
+A field may itself be a record. Assign to individual leaves with dotted
+paths. The following fragment declares two pools with the same owner
+domain. Each history record links to the driver at its own index.
+
+```json
+[
+  {"op":"records","name":"drivers","fields":{"motion":{"speed":"f32"}},
+   "update":{"motion.speed":["vx"]}},
+  {"op":"records","name":"history",
+   "fields":{"source":{"ref":"drivers"},"state":{"value":"f32"}},
+   "update":{"source":["id"],"state.value":{"if":["source.valid"],
+     "then":["source.motion.speed"],"else":[0]}}}
+]
+```
+
+Each pool supports 16 leaf words and up to five path components. A reference
+targets a named record pool, including the current pool or a later pool. Assign a zero-based unsigned owner ID or `null`.
+The compiler tracks that pool as a dependency. Read `source.valid` before
+using `source.id` or a referenced scalar such as `source.motion.speed`.
+Each path can follow up to eight references. An absent target reads as zero for
+scalar fields and returns the null ID (maximum u32) for `source.id`.
+Out-of-range non-null IDs fail the tick. Deletion clears stored references.
+A slot reused by another object cannot redirect a reference.
+
+Record updates read previous local fields. Each hop reads the most recent
+completed bank of that pool. Earlier pools expose this tick's results.
+Self references and later pools expose the previous tick. A newly assigned reference becomes visible in
+subsequent passes. Use `sum_state.value` for the weighted neighbor sum
+of a nested float. Only the records pass can assign references.
+
+### Cyclic references and GPU functions
+
+[Cyclic gravity](examples/cycles/Canvas.md) uses a driver pointing to a
+history record that points back to the driver. In the solve pass,
+`source.returning.source.motion.vx` crosses three links. Only named paths
+are expanded, up to 128 reference lookups per pass. Use `a.b.valid` to
+check a chain. A missing intermediate target makes the remaining path null.
+The target pool clears invalid incoming links after allocation, so both
+sides of a cycle can be created in one tick. Schedule solves after all
+pools they read. All pools share the particle owner domain.
+
+Set `initial_capacity` on a records pass to start with smaller physical
+buffers. The maximum `capacity` defaults to the particle count. GPU
+lanes reuse holes and atomically report demand beyond the last row.
+After submission completes the host allocates two new Metal banks,
+copies the published rows and owner table, and retries the pending tick.
+Capacity grows to the larger of twice the previous capacity and demand,
+capped by the declared maximum. Exceeding that maximum fails the tick.
+The handle table always covers all owners. Checkpoints preserve physical
+capacity and reject values outside the limits or below the live count.
+
+Define pure scalar functions in `graph.functions` in dependency order.
+
+```json
+[{"name":"blend","params":["f32","f32","f32"],"result":"f32",
+  "body":["arg0",0.875,"mul","arg1","arg2","mul","add"]}]
+```
+
+Call with `["source.motion.vx","sum_state.rx","source.gain",{"call":"blend"}]`.
+Arguments are positional and type checked. Functions support typed
+expressions, branches, loops and calls to earlier functions. They cannot
+capture fields or recurse. Limits are 16 functions, eight arguments per
+function and 4,096 expanded tokens per function including loop repetitions.
+
+### Vulkan and WebGPU previews
+
+Use `hushc inspect PROJECT --graphics` for the validated graphics pass as JSON.
+In Hush, build the project and run `/hushc preview vulkan` or
+`/hushc preview webgpu`. Workbench exposes the same choices under All commands.
+Particle previews support Save, Restore, Reload build and Follow builds.
+Use `hushc gpu-export PROJECT` to copy a stopped native session to
+`.hush/particles.snapshot`. Use `hushc gpu-import PROJECT` to replace
+the stopped session after a successful trial against the published build.
+The next native start is paused at the imported tick. The same commands
+are available in Workbench and Hush chat. `inspect PROJECT --gpu-schema`
+returns the checked graphics pass with its particle checkpoint schema.
+While a portable preview is visible, Hush schedules one fixed step per
+frame against a 60 Hz clock. The scheduler adapts the presentation lead to GPU time and delivery jitter. A stall delays the simulation without
+discarding updates. See [frame pacing](portable/README.md#frame-pacing)
+for measurement details. Map previews start from the built seed. Rectangles,
+disks and row-driven drawing commands use the live worker's clipped command
+stream. The [portable backend guide](portable/README.md) describes the
+shader lowering, platform dependencies and differences from native sessions.
+
+### Heap maintenance
+
+Open [Managed gravity](examples/managed/Canvas.md) in Hush. Its English
+brief asks for garbage collection every 122 ticks. The generated graph
+includes the following policy alongside `functions` and `passes`.
+
+```json
+{"maintenance":{"interval":122,"roots":["history"],"compact":true}}
+```
+
+Omit the policy for explicit deletion only. Use a positive interval and
+one or more root pools. A root such as `history` keeps every live owner
+in that pool. A boolean path such as `history.state.pinned` keeps only
+owners whose flag is set. Specify at most one root selector per pool.
+At the end of each interval, after the Metal command completes, the host
+traces strong record references and outgoing persistent links in shared
+memory. It clears unreachable records, including cycles, and their edges.
+With compaction enabled it fills holes in the live prefix from the tail.
+Logical IDs are unchanged and free rows remain available for later ticks.
+Compaction does not release the reserved tail back to the OS. An allocation
+predicate that remains true can recreate a collected object next tick.
+
+Inspect `heap_expansions`, `collected_records` and `compacted_records`
+in `--state` for the last tick. The last counter includes every survivor
+in the compacted prefix, including rows already in place. Metal runs the
+complete physics graph. The [Vulkan and WebGPU backends](portable/README.md)
+lower the compute graph and render directly from the resulting vertex stream.
+They reserve the declared storage ceiling and run collection on the device.
+
+**Branches and loops.** Use `if`, `then` and `else` in a record or solve
+assignment. Both arms must produce its declared type. Only the selected
+arm executes. For short expressions, postfix `select` takes a boolean,
+a true value and a false value. The following assignment halves a gain
+until it reaches 0.125 or executes six iterations.
+
+```json
+{"gain":{"init":[1],"while":["acc",0.125,"gt"],"limit":6,"next":["acc",0.5,"mul"]}}
+```
+
+Each lane has its own typed accumulator `acc` and zero-based float `step`.
+The predicate runs before each iteration. Control statements nest up to
+five levels, with at most 64 iterations along a nested loop path.
+These local loops are independent of the graph-wide solve tolerance.
+
+**Growing a graph.** Set `initial_degree` to start with fewer slots per
+owner than the hard maximum `degree`. Use a float expression `demand`
+to request an integer number of active slots per owner. It defaults to
+the maximum. This example grows from one to two slots on the second tick.
+
+```json
+{"op":"links","name":"ring","records":"history","initial_degree":1,"degree":4,
+ "demand":["age",2,"lt",1,2,"select"],
+ "target":["index","ordinal","add"],"weight":[0.5],"wrap":true}
+```
+
+Demand can depend on the owner and record fields. It cannot depend on a
+specific edge. Demand below the current width removes higher ordinals
+without shrinking storage. The largest demand determines the common
+physical width. If growth is required, the host doubles the Metal buffers
+or grows directly to the requested width, up to the maximum. It copies the
+committed links by owner and ordinal and retries the tick before publishing.
+`graph_growths` reports resize events in the last step. Demand above the
+maximum fails the step. Dynamic checkpoints retain the allocated width.
+The schema includes the maximum, the dynamic layout and reference targets.
+
+### Force kernels
+
+Start with [two interacting gases](examples/forces/Canvas.md). Include
+**stateful GPU compute** and **force kernels** in a standalone `Canvas.md`.
+Name each collection, its count and mass. For a linear mass range, give the
+first and last masses. The range is inclusive, ordered by local index and
+fixed for the life of the build. Mass must be between 0.001 and 10,000.
+A seeded shuffle mixes the initial positions across collections.
+
+Describe each force with a target, optional source and two components.
+For example, ask for drag on all particles proportional to negative velocity.
+For a neighbor force, specify which collection affects which other collection.
+The reverse direction needs its own kernel. A particle never applies its
+neighbor force to itself. All collections still collide. The grid cell width
+is also the force cutoff in pixels. Colors continue to indicate direction.
+
+A program supports up to eight collections and 16 kernels. Each kernel
+returns two float32 components after up to 26 named operations using
+addition, subtraction, multiplication, min, max, sin, cos, fract and sqrt.
+Inputs are position in pixels, velocity in pixels per second, mass, elapsed
+seconds and global index. Pair kernels also see displacement and velocity
+differences (source minus target), distance and source mass. Force units
+are mass × pixels per second squared. The solver sums forces, divides by
+mass, updates velocity and then resolves contacts using the two masses.
+
+Pair contributions are quantized to 1/4096 per component for reproducible
+sums. A summed pair component above 512 in magnitude, a nonfinite result
+or an updated velocity component above 2048 pixels per tick fails the step.
+This is a bounded particle kernel language. Arbitrary memory writes and
+model-provided shader source are unsupported.
+
+Check `hushc inspect PROJECT --ir` for the collection and kernel definitions.
+The native `--state N` output includes collection metadata in row order.
+Reload preserves rows when collection names, order and counts match.
+Changes to mass and force equations take effect on the restored state.
+
+### GPU compute canvases
+
+Put the phrase **GPU compute** in a standalone `Canvas.md` and describe the
+particle count, motion in pixels, color ramp and point size. Start from the
+[orbit example](examples/particles/Canvas.md). Ask Hush to build it and
+open the preview. Inspect `graphics/preview` with `hushc inspect PROJECT --ir`.
+Check the generated equations before relying on a model's interpretation.
+
+The model supplies a sequence of up to 26 named float32 operations. Inputs
+are the zero-based index, elapsed seconds and four deterministic uniform
+samples per index. Operations include addition, subtraction, multiplication,
+min, max, sine, cosine, fractional part and square root (negative inputs
+clamp to zero). A dispatch writes up to 250,000 float4 records. The point
+pipeline reads x, y and a color interpolation factor, with a fourth lane
+for the index. Choose 1–4 pixel points with additive or replacement blending.
+
+Only the clock is checkpointed. Each frame evaluates the whole field at
+the requested time, including after pause, restart or dropped frames.
+This supports independent trajectories. It has no cross-particle reads,
+collisions, mutable device state between frames or foreign callbacks.
+CPU rendering uses the same instruction stream. Expect small differences
+in trig functions, pixel boundaries and color rounding.
+
+### Native preview and input
+
+The panel requests frames at the application’s declared resolution, up to
+4096 × 4096, and scales the canvas to fit. Its FPS counter measures canvas
+draws, including repeated ticks. The target is 60 draws per second. The
+display refresh rate, canvas size, host copies and worker load can limit
+throughput. Hidden panels suspend requests. The simulation advances on
+its own clock. Older frame-capable archives retain the sampled RGB path
+(up to 560 × 360 at 10 FPS) until you rebuild and reload.
+
+Rebuild and reload particle projects to enable the shared Metal vertex
+buffer. The worker blits the current simulation bank into mapped pages.
+Hush reads the descriptor and binds those pages as a vertex buffer.
+Use `HUSHC_VERTEX_BUFFER=copy` to diagnose mapping issues. Automatic
+checkpoints capture a complete tick synchronously, then calculate the
+checksum and replace the session file in the background. Explicit saves,
+reloads and shutdown wait for pending writes.
+
+The header reports the active renderer. On macOS, **Metal** draws eligible
+rectangles and disks into an IOSurface. For these primitives Hush uses a single opaque BGRA8 pass
+with a clear color, an instance buffer of up to 32 rows with 16 scalar fields
+each, and up to 33 primitives. This includes the Physac sandbox and small
+ordinary canvases. Check the resource bindings and draw order with
+`hushc inspect PROJECT --ir` or Workbench’s typed IR view.
+
+**CPU** uses shared RGBA frames for larger scenes, missing Metal support
+and recoverable presentation errors. Set `HUSHC_CPU_PREVIEW=1` before
+starting Hush to force that path. Rebuild and reload older projects to
+include a graphics pass. This affects the desktop preview only. Headless
+rendering, image export and standalone SDL windows keep their CPU paths.
+
+Click inside the image to focus it. The [physics sandbox](examples/sandbox/Canvas.md)
+drops a disk at the pointer’s horizontal position. **Space** repeats at the
+current pointer position, **T** drops twins, **R** drops a row and **Z** undoes
+the last drop. These defaults apply to native collection applications with
+a `drop` action and only invoke supported commands. Declared `pointer_down`
+and `key_down` handlers take precedence. The command field still accepts
+text such as `drop 310`.
+
+Applications can declare the following scalar actions or behavior events.
+
+| Handler | Value |
+| --- | --- |
+| `pointer_x`, `pointer_y` | Native pixel coordinates, delivered in that order before the pointer action. The origin is the upper left. |
+| `pointer_down`, `pointer_up` | Mouse button index, starting with 0 for primary. |
+| `pointer_move` | Held button mask. Movement is coalesced per preview request. |
+| `key_down`, `key_up` | Numeric browser key code in the range 0–255. Auto-repeat, Tab and modified system shortcuts are excluded. |
+
+The canvas ignores clicks in the letterbox and captures a drag until release.
+Blur releases held inputs. Direct events share the session’s ordered command
+queue. Use **Save** for an immediate checkpoint after interactive input.
+Closing the panel leaves the worker running. Reopen it with `/hushc preview`.
 
 Hush saves one session per project in `.hush/session` every five seconds,
-after inputs and switches, and at orderly shutdown. On restart, use
+after explicit input commands and switches, and at orderly shutdown. On restart, use
 `/hushc preview` or `/hushc live`. Hush checks the file checksum, revalidates
 the saved executable and tests a step on scratch state. A newer published
 build waits for an explicit reload. If recovery fails, keep a copy of the
