@@ -62,6 +62,10 @@ pub struct Graph {
     bundle: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_version: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    surface_version: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics: Option<crate::ir::graphics::Pass>,
     binary: Option<String>,
     suite: String,
 }
@@ -252,6 +256,9 @@ impl Graph {
                     deps.push(call);
                 }
             }
+            if id == "fn/scene_draw" && self.graphics.is_some() {
+                deps.push("graphics/preview".into());
+            }
             let symbol = id.split_once('/').unwrap().1;
             let shape = hash((
                 function,
@@ -273,7 +280,12 @@ impl Graph {
         deps.extend(
             self.nodes
                 .iter()
-                .filter(|(_, n)| matches!(n.kind.as_str(), "batch" | "behavior" | "migration"))
+                .filter(|(_, n)| {
+                    matches!(
+                        n.kind.as_str(),
+                        "batch" | "behavior" | "migration" | "graphics"
+                    )
+                })
                 .map(|(id, _)| id.clone()),
         );
         if let Some(shared) = &source.shared {
@@ -403,6 +415,100 @@ impl Graph {
                             vec![format!("object/{}", rod.a), format!("object/{}", rod.b)],
                         )?;
                     }
+                }
+                if let Some(pass) = app.graphics()? {
+                    let source = if app.physics().is_some() {
+                        "Physics.md"
+                    } else {
+                        "Canvas.md"
+                    };
+                    let mut deps = app
+                        .batch
+                        .iter()
+                        .map(|b| format!("batch/{}", b.package))
+                        .collect::<Vec<_>>();
+                    deps.extend(app.identities().keys().map(|k| format!("collection/{k}")));
+                    if let [crate::ir::graphics::Draw::Dispatch(d)] = pass.draws.as_slice() {
+                        g.insert("buffer/instances", "buffer", source, &d.output, vec![])?;
+                        g.insert(
+                            "compute/map",
+                            "compute",
+                            source,
+                            (&d.instructions, d.workgroup, d.points.xy, d.points.tint),
+                            vec!["buffer/instances".into(), "fn/run".into()],
+                        )?;
+                        deps.push("compute/map".into());
+                    }
+                    if let [crate::ir::graphics::Draw::Particles(p)] = pass.draws.as_slice() {
+                        g.insert("buffer/ping_pong", "buffer", source, &p.buffers, vec![])?;
+                        g.insert(
+                            "compute/partition",
+                            "compute",
+                            source,
+                            (&pass.target, &p.partition),
+                            vec!["buffer/ping_pong".into()],
+                        )?;
+                        let mut stages = vec![
+                            "compute/partition".into(),
+                            "buffer/ping_pong".into(),
+                            "fn/run".into(),
+                        ];
+                        if !p.collections.is_empty() {
+                            let mut inputs = vec!["compute/partition".into()];
+                            for c in &p.collections {
+                                let id = format!("collection/{}", c.name);
+                                g.insert(
+                                    &id,
+                                    "collection",
+                                    source,
+                                    c,
+                                    vec!["buffer/ping_pong".into()],
+                                )?;
+                                inputs.push(id);
+                            }
+                            g.insert("compute/forces", "compute", source, &p.kernels, inputs)?;
+                            stages.push("compute/forces".into());
+                        }
+                        if let Some(graph) = &p.graph {
+                            let plan = graph.lower(
+                                pass.target.width,
+                                pass.target.height,
+                                p.buffers.position_velocity.elements,
+                            )?;
+                            for (pass, stage) in graph.passes.iter().zip(&plan.stages) {
+                                let mut inputs = vec!["buffer/ping_pong".to_string()];
+                                inputs.extend(
+                                    stage
+                                        .reads
+                                        .iter()
+                                        .map(|&id| format!("gpu/{}", plan.stages[id].name)),
+                                );
+                                inputs.extend(
+                                    p.collections
+                                        .iter()
+                                        .map(|c| format!("collection/{}", c.name)),
+                                );
+                                g.insert(
+                                    &format!("gpu/{}", stage.name),
+                                    "compute",
+                                    source,
+                                    (
+                                        pass,
+                                        stage,
+                                        graph.spacing,
+                                        &graph.functions,
+                                        &graph.maintenance,
+                                    ),
+                                    inputs,
+                                )?;
+                                stages.push(format!("gpu/{}", stage.name));
+                            }
+                        }
+                        g.insert("compute/collide", "compute", source, &p.collisions, stages)?;
+                        deps.push("compute/collide".into());
+                    }
+                    g.insert("graphics/preview", "graphics", source, &pass, deps)?;
+                    g.graphics = Some(pass);
                 }
                 if let Some(b) = &app.batch {
                     let package = format!("package/{}", b.package);

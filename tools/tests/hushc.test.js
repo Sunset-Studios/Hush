@@ -3,11 +3,44 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { capture, restore, expand } from "../../compiler/portable/checkpoint.mjs";
+import { DisplayClock, FramePacer } from "../../compiler/portable/pacing.mjs";
+import { lower } from "../../compiler/portable/lower.mjs";
 import { Gateway } from "../../desktop/gateway.js";
-import { compiler_command } from "../../desktop/gateway_compiler.js";
+import { compiler_command, compiler_installer } from "../../desktop/gateway_compiler.js";
 
 const can_build =
   ["darwin", "linux"].includes(process.platform) && ["arm64", "x64"].includes(process.arch);
+
+test(
+  "Hush and Workbench share a locked install and can retry failures",
+  {
+    skip: process.platform === "win32" || !!process.env.HUSHC_BIN,
+  },
+  async () => {
+    const calls = [];
+    const install = compiler_installer(
+      "/app/resources",
+      "/cache/target",
+      async (cmd, args, options) => {
+        calls.push([cmd, args, options.cwd, options.env.CARGO_TARGET_DIR]);
+        if (calls.length === 1) throw Object.assign(new Error(), { code: "ENOENT" });
+      }
+    );
+    const startup = install();
+    assert.equal(install(), startup);
+    await assert.rejects(startup, /Cargo was not found/);
+    await install();
+    await install();
+    const expected = [
+      "cargo",
+      ["install", "--locked", "--path", "compiler"],
+      "/app/resources",
+      "/cache/target",
+    ];
+    assert.deepEqual(calls, [expected, expected]);
+  }
+);
 
 test("only explicit compiler commands invoke hushc", () => {
   const command = (content) => compiler_command([{ role: "user", content }]);
@@ -15,6 +48,10 @@ test("only explicit compiler commands invoke hushc", () => {
   assert.deepEqual(command("/hushc verify"), ["verify"]);
   assert.deepEqual(command("/hushc verify sum"), ["verify", "sum"]);
   assert.deepEqual(command("/hushc inspect --graph"), ["inspect", "--graph"]);
+  for (const view of ["--ir", "--assembly"])
+    assert.deepEqual(command("/hushc inspect " + view), ["inspect", view]);
+  assert.deepEqual(command("/hushc inspect"), ["inspect"]);
+  assert.throws(() => command("/hushc inspect --bridge"));
   assert.throws(() => command("/hushc verify --bridge"));
   assert.throws(() => command("/hushc verify sum other"));
   assert.throws(() => command("/hushc inspect --graph --bridge"));
@@ -1159,6 +1196,9 @@ test("artifact and live commands accept only explicit local operations", () => {
     assert.deepEqual(parse("/hushc " + action), [action]);
     assert.throws(() => parse("/hushc " + action + " extra"));
   }
+  for (const api of ["vulkan", "webgpu"])
+    assert.deepEqual(parse("/hushc preview " + api), ["preview", api]);
+  assert.throws(() => parse("/hushc preview vulkan extra"));
   assert.deepEqual(parse("/hushc rollback 0123456789abcdef"), ["rollback", "0123456789abcdef"]);
   assert.deepEqual(parse("/hushc input drop 310"), ["input", "drop", "310"]);
   for (const invalid of [
@@ -1280,6 +1320,66 @@ test(
 );
 
 test(
+  "native preview preserves resolution, scalar input and queued frame ownership",
+  { skip: !can_build },
+  async (t) => {
+    const { execFileSync } = await import("node:child_process");
+    const { project, gateway, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    const fixture = "compiler/examples/meters/";
+    await writeFile(path.join(project, "Canvas.md"), await readFile(fixture + "Canvas.md"));
+    const lock = JSON.parse(await readFile(fixture + "hushc.lock"));
+    Object.assign(lock.plan, {
+      width: 801,
+      height: 451,
+      update: {},
+      actions: {
+        pointer_y: { height: "value" },
+        key_down: { height: "value" },
+        key_up: { height: 5 },
+      },
+    });
+    await writeFile(path.join(project, "hushc.lock"), JSON.stringify(lock));
+    execFileSync(
+      process.env.HUSHC_BIN || path.resolve("compiler/target/debug/hushc"),
+      ["build", project],
+      { stdio: "pipe" }
+    );
+    gateway.request = async () => assert.fail("unexpected model call");
+    input.messages[0].content = "/hushc live";
+    await run();
+    const session = gateway.compiler_sessions.get(project);
+    const request = (...args) => session.request(args, gateway.controller.signal);
+    await request("pause");
+    await request("event", "move", 10, 120, 0);
+    const [pointer, , down, , up] = await Promise.all([
+      request("surface"),
+      request("event", "keydown", 0, 0, 65),
+      request("surface"),
+      request("event", "keyup", 0, 0, 65),
+      request("surface"),
+    ]);
+    const cyan = (f, y) => f.rgba[4 * (f.width * y + 15) + 1];
+    assert.deepEqual(
+      [pointer.width, pointer.height, pointer.rgba.length],
+      [801, 451, 801 * 451 * 4]
+    );
+    assert.deepEqual(
+      [pointer, down, up].map((f) => [cyan(f, 100), cyan(f, 50)]),
+      [
+        [255, 255],
+        [0, 255],
+        [0, 0],
+      ]
+    );
+    await assert.rejects(request("event", "down", 802, 10, 0), /outside canvas/);
+    await assert.rejects(request("event", "keydown", 0, 0, 256), /invalid input/);
+    const [, late] = await Promise.all([request("stop"), request("surface")]);
+    assert.equal(late, null);
+  }
+);
+
+test(
   "background optimization keeps a running world responsive and rejects stale promotion",
   { skip: !can_build },
   async (t) => {
@@ -1338,3 +1438,154 @@ test(
     assert.equal(worker.pid, replacement);
   }
 );
+
+test("GPU checkpoint commands only operate on the current project", () => {
+  for (const op of ["gpu-import", "gpu-export"]) {
+    const parse = (text) => compiler_command([{ role: "user", content: "/hushc " + text }]);
+    assert.deepEqual(parse(op), [op]);
+    assert.throws(() => parse(op + " other"));
+  }
+});
+
+test("portable heap growth preserves owner handles and link stride across both banks", () => {
+  const graphics = {
+    target: { width: 64, height: 64, format: "Bgra8Unorm" },
+    clear: [0, 0, 0],
+    draws: [
+      {
+        Particles: {
+          buffers: { position_velocity: { elements: 4 }, seed: 1, speed_per_second: 0 },
+          partition: { cell_pixels: 2 },
+          collisions: { radius: 1, restitution: 1 },
+          velocity_colors: [
+            [1, 2, 3],
+            [4, 5, 6],
+          ],
+          graph: {
+            passes: [
+              {
+                op: "records",
+                name: "history",
+                fields: { alive: "bool", peer: { ref: "history" } },
+                initial_capacity: 2,
+                update: {},
+              },
+              {
+                op: "links",
+                name: "ring",
+                records: "history",
+                degree: 2,
+                initial_degree: 1,
+                target: ["index"],
+                weight: [1],
+              },
+              {
+                op: "solve",
+                name: "result",
+                input: "ring",
+                limit: 1,
+                tolerance: 0,
+                update: {},
+                output: [[0], [0]],
+              },
+            ],
+          },
+        },
+      },
+    ],
+  };
+  const { plan, initial } = lower(graphics);
+  const [pool, ring] = plan.layout;
+  const sizes = new Map();
+  expand(plan, [pool.tag + 3, ring.tag + 2], sizes);
+  assert.throws(() => expand(plan, [pool.tag + 5], sizes));
+  for (const tick of [8, 9]) {
+    const data = new Uint32Array(16 + plan.extra / 4);
+    data.set(new Uint32Array(initial.buffer));
+    const heap = data.subarray(16);
+    // Owners 2 and 4 refer to each other. Physical slots are in reverse order.
+    heap.set([2, 0, 2, 0, 1, 7, 1, 2, 5, 1, 4], pool.start + ((tick + 1) % 2) * pool.size);
+    heap.set([4, 0x3f800000], ring.base + 2);
+    const schema = " gas1:4";
+    const bytes = capture(plan, schema, tick, data);
+    const grown = restore(graphics, schema, bytes, sizes);
+    const [p, r] = grown.plan.layout;
+    assert.equal(p.capacity, 4);
+    assert.equal(r.capacity, 2);
+    const start = p.start + ((tick + 1) % 2) * p.size;
+    assert.deepEqual([...grown.heap.slice(start, start + 11)], [2, 0, 1, 0, 2, 5, 1, 4, 7, 1, 2]);
+    assert.deepEqual([...grown.heap.slice(r.base + 4, r.base + 8)], [4, 0x3f800000, 0, 0]);
+    assert.throws(() => restore(graphics, schema, bytes.subarray(0, -1)));
+    const k = bytes.indexOf(10) + 1 + 8 + 4 + 3 * 4;
+    for (const [offset, value] of [
+      [4, 2],
+      [8, 1],
+      [0, 0],
+    ]) {
+      const broken = Buffer.from(bytes);
+      broken.writeUInt32LE(value, k + offset);
+      assert.throws(() => restore(graphics, schema, broken));
+    }
+  }
+});
+
+test("Display deadlines follow refresh phase and discard stale callbacks", () => {
+  const clock = new DisplayClock();
+  const pacer = new FramePacer();
+  clock.update(100);
+  assert.equal(clock.sample(101), null);
+  clock.update(108);
+  const sample = clock.sample(111);
+  assert.equal(sample[1], 8);
+  pacer.reset(111);
+  const prior = pacer.target;
+  pacer.align(sample, 111);
+  assert.equal(pacer.synced, true);
+  assert.ok(Math.abs(pacer.target - prior - 0.35) < 1e-8);
+  const adjusted = pacer.target;
+  for (const bad of [null, [NaN, 8], [sample[0], 0], sample]) {
+    pacer.align(bad, 200);
+    assert.equal(pacer.synced, false);
+    assert.equal(pacer.target, adjusted);
+  }
+  assert.equal(clock.sample(200), null);
+  clock.update(501);
+  assert.equal(clock.sample(502), null);
+  clock.update(517);
+  assert.equal(clock.sample(518)[1], 16);
+});
+
+test("GPU pacing tracks absolute deadlines and retires missed periods", () => {
+  const pacer = new FramePacer();
+  const period = 1000 / 60;
+  pacer.reset(0);
+  for (let i = 1; i <= 1800; i++) {
+    assert.ok(Math.abs(pacer.target - period * i) < 1e-6);
+    pacer.paint = i * period - 1;
+    pacer.finish(i * period + (i % 2));
+  }
+  // A stalled compositor must not cause a burst of backlogged frames.
+  pacer.paint = 31000;
+  pacer.finish(32000);
+  assert.ok(pacer.target >= 32000 + period / 2);
+  assert.ok(pacer.lead <= 4);
+  pacer.reset(50000);
+  assert.equal(pacer.target, 50000 + period);
+  assert.equal(pacer.idle, 0);
+});
+
+test("GPU scheduler adapts to pressure without accumulating latency", () => {
+  const clock = new FramePacer();
+  for (let i = 0; i < 60; i++) clock.sample(4);
+  assert.equal(clock.reserve, 0);
+  for (let i = 0; i < 40; i++) clock.sample(i % 2 ? 16 : 11);
+  assert.ok(clock.reserve > 0 && clock.reserve <= 2);
+  const peak = clock.reserve;
+  for (const ms of [NaN, 0, -1, Infinity]) clock.sample(ms);
+  assert.equal(clock.reserve, peak);
+  for (let i = 0; i < 180; i++) clock.sample(3);
+  assert.ok(clock.reserve < 0.1);
+  clock.reset();
+  assert.equal(clock.gpuMs, 0);
+  assert.equal(clock.reserve, 0);
+});

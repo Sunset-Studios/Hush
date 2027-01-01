@@ -11,6 +11,17 @@ robot icon shows a green check.
 
 ## Compile Markdown on ARM64 and x86-64
 
+Click the **>_** icon at the bottom left of the Hush panel (tooltip **Workbench**).
+You can also open it from **Projects**, the tray icon’s right-click menu or
+`npm run workbench` in a development checkout. On macOS and Linux, Hush runs
+`cargo install --locked --path compiler` in the background on startup.
+Install Rust 1.89+ and a native C toolchain first. Set `HUSHC_BIN` to an
+absolute path to use an existing compiler and skip installation.
+
+Start with **Scoreboard → Create project → Run** or
+**Pendulum → Create project → Build → Preview**. Press **⌘K** (Ctrl+K)
+to search [commands and tools](compiler/REFERENCE.md#use-the-hushc-workbench).
+
 [hushc](compiler/README.md) is an experimental general-purpose agentic compiler.
 Write a short paragraph in `Project.md` describing the inputs, the rule and
 examples in plain English. A model
@@ -30,6 +41,36 @@ A [transactional terminal reload](compiler/REFERENCE.md#reload-a-running-applica
 In Hush agent chat, use `/hushc history` to [restore a verified build](compiler/REFERENCE.md#manage-builds-from-hush) by ID. Open the [desktop preview](compiler/REFERENCE.md#manage-builds-from-hush) with `/hushc preview` or resume in the background with `/hushc live`. Hush saves the running build and simulation state across restarts. A persistent local compiler handles builds while applications keep running. Right-click the Hush tray icon and choose **Live applications** to open the preview, pause, save, reload or stop a project. Use [`/hushc optimize`](compiler/REFERENCE.md#optimize-a-live-canvas) to benchmark alternate renderers in the background and automatically promote a verified improvement.
 Run the [pendulum playground](compiler/REFERENCE.md#build-a-pendulum-playground) to see moving bodies, fixed obstacles and named constraints survive a live rebuild.
 Describe [shared application state](compiler/REFERENCE.md#remember-values-across-commands) in English to keep counters, settings and flags across commands, frames and reloads.
+The [native preview](compiler/REFERENCE.md#native-preview-and-input) targets 60 FPS at the application’s canvas resolution. On macOS, eligible 2D scenes use Metal and IOSurface. Other scenes use the CPU renderer. Hush builds the macOS bridge with Xcode Command Line Tools and Node-API headers. Run `npm run build:metal` to rebuild it separately.
+
+Build [Two interacting gases](compiler/examples/forces/Canvas.md) in Workbench and choose **Preview with Vulkan** or **Preview with WebGPU** from All commands. The same previews are available through `/hushc preview vulkan` and `/hushc preview webgpu`. Particle previews can follow successful Hush builds and exchange checkpoints across Metal, Vulkan and WebGPU. On Apple Silicon, Metal and MoltenVK can present through IOSurface. Particle previews track display refresh timing. On Apple Silicon, rebuilt native simulations can hand vertices to Metal through a shared GPU buffer. Live sessions write automatic checkpoints in the background. The [backend guide](compiler/portable/README.md) covers setup, frame pacing, GPU timing and portability limits.
+
+Try the [100,000-particle orbit field](compiler/examples/particles/Canvas.md) with `/hushc build` and `/hushc preview`. The [GPU compute path](compiler/REFERENCE.md#gpu-compute-canvases) maps a simulation clock and stable instance indices into a Metal vertex buffer. The same typed program supports CPU rendering.
+
+On macOS, open the [100,000-disk gas](compiler/examples/collisions/Canvas.md) in Hush and run `/hushc build` followed by `/hushc preview`. [Stateful GPU compute](compiler/REFERENCE.md#stateful-gpu-compute) keeps positions and velocities in the compiled application, partitions space on Metal and saves the live particle state across restarts.
+
+The [two-gas example](compiler/examples/forces/Canvas.md) uses [model-defined GPU force kernels](compiler/REFERENCE.md#force-kernels) for attraction between collections and drag on all particles. Mass can be constant or vary across a collection. Inspect the generated instructions in Workbench’s typed IR view.
+
+Try the [gravitating gas](compiler/examples/mesh/Canvas.md) for a 100,000-particle [multi-pass GPU compute graph](compiler/REFERENCE.md#multi-pass-gpu-compute-graphs). Hush compiles the English brief into a particle-mesh gravity solver and two indexed buffer passes. Open the project in Workbench, build and preview on a Metal-capable Mac.
+
+For adaptive gravity, open [Hierarchical gravity](compiler/examples/tree/Canvas.md) in Workbench. Its [five GPU passes](compiler/REFERENCE.md#hierarchical-gpu-compute) build a quadtree and combine nearby particle interactions with distant mass estimates.
+
+Open [Sparse gravity](compiler/examples/sparse/Canvas.md) to define which cells split, what they aggregate and when traversal accepts a whole subtree. See [programmable sparse trees](compiler/REFERENCE.md#programmable-sparse-trees) for supported expressions and limits.
+
+Try [GPU-driven gravity](compiler/examples/dynamic/Canvas.md) for 100,000 particles with GPU-allocated work lists. Open the project in Workbench on a Metal-capable Mac, build and preview. See [record arenas and indirect dispatch](compiler/REFERENCE.md#record-arenas-and-indirect-dispatch) for custom structures.
+
+Open [Persistent graph gravity](compiler/examples/heap/Canvas.md) to combine gravity with velocity history shared along a ring of 100,000 particles. Hush checkpoints the [persistent GPU heaps](compiler/REFERENCE.md#persistent-gpu-heaps-and-graph-iteration) and runs the graph updates through device queues.
+
+Try [Mutable graph gravity](compiler/examples/typed/Canvas.md) for [typed GPU records and convergence](compiler/REFERENCE.md#typed-records-and-mutable-graphs). The simulation removes and recreates a vertex while updating a persistent graph of 200,000 directed links.
+
+Open [Managed gravity](compiler/examples/managed/Canvas.md) to grow physical Metal buffers on demand, trace unreachable records and compact live heaps. See [heap maintenance](compiler/REFERENCE.md#heap-maintenance) and the [Vulkan and WebGPU backends](compiler/portable/README.md).
+
+Open [Cyclic gravity](compiler/examples/cycles/Canvas.md) in Workbench for multi-hop links between GPU collections, dynamic heap growth and reusable typed functions. See the [GPU reference](compiler/REFERENCE.md#cyclic-references-and-gpu-functions) for limits and checkpoint behavior.
+
+Open [Coupled gravity](compiler/examples/nested/Canvas.md) in Workbench to build two linked GPU collections from English. It uses [nested records, graph growth and GPU control flow](compiler/REFERENCE.md#nested-records-and-gpu-control-flow) to simulate 100,000 particles on Metal.
+
+Click the sandbox to drop a disk. With the canvas focused, press **Space** to drop another, **T** for twins, **R** for a row or **Z** to undo.
+
 Try the [rigid-body sandbox brief](compiler/examples/sandbox/Canvas.md) to explore persistent native objects and English event handlers compiled to native loops, branches and calls.
 
 Try the scoreboard offline from the repository root. You need Rust 1.89+
@@ -173,6 +214,7 @@ the gateway or desktop tools, use **`npm run dev`** instead.
 | Check | What it covers |
 | --- | --- |
 | `npm run smoke:app` | Render the composer in Electron and write `diagnostics.json`. |
+| `npm run test:workbench` | Exercise project creation, native builds, preview and restore in an isolated Electron window after building the debug compiler. |
 | `npm run test:tray` | Verify tray popup placement. |
 | `npm run test:gateway` | Test provisioning, routing, tools, and cancellation without paid requests. |
 

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'"
+    />
+    <title>hushc Workbench</title>
+    <link rel="stylesheet" href="gateway_workbench.css" />
+    <link rel="stylesheet" href="gateway_window.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand"><img src="icons/robot.svg" alt="" />hush<span>c</span></div>
+      <nav>
+        <button id="new" class="selected" data-icon="plus">New project</button>
+        <button id="open" data-icon="folder">Open folder</button>
+      </nav>
+      <h3>Projects</h3>
+      <div id="projects"></div>
+      <div class="foot"><i></i><span id="engine">Checking compiler…</span></div>
+    </aside>
+    <main>
+      <header>
+        <span id="crumb">Workbench</span><span id="path"></span
+        ><button id="commands" data-icon="search">Commands <kbd>⌘ K</kbd></button>
+      </header>
+      <div id="setup" hidden><span id="setup-error"></span> <button id="retry">Retry</button></div>
+      <section id="home">
+        <div class="intro">
+          <div class="eyebrow"><b></b> NEW PROJECT</div>
+          <h1>What will you build?</h1>
+          <p>Start with a working example or describe your idea in plain English.</p>
+        </div>
+        <div id="templates">
+          <button data-template="pendulum" class="picked" aria-pressed="true">
+            <svg viewBox="0 0 244 136" aria-hidden="true">
+              <defs>
+                <radialGradient id="orb" cx=".3" cy=".18" r=".8">
+                  <stop stop-color="#e8fff5" />
+                  <stop offset=".33" stop-color="#68f8ca" />
+                  <stop offset="1" stop-color="#128a79" />
+                </radialGradient>
+                <linearGradient id="trail">
+                  <stop stop-color="#55d2bb" stop-opacity="0" />
+                  <stop offset="1" stop-color="#92ffdf" />
+                </linearGradient>
+              </defs>
+              <g fill="none" stroke="url(#trail)">
+                <path d="M16 35Q54 141 176 107" stroke-width="2" />
+                <path d="M48 14Q61 134 176 107" opacity=".45" />
+                <path d="M4 67Q106 143 176 107" opacity=".28" />
+              </g>
+              <g stroke="#75f4c5" stroke-dasharray="2 5" fill="none" opacity=".5">
+                <path d="M111 24V116M30 68Q117 179 214 58" />
+              </g>
+              <path d="M111 24L178 103" stroke="#9afdda" stroke-width="2" />
+              <circle cx="111" cy="24" r="9" fill="#153d3c" stroke="#65c9b2" />
+              <circle cx="111" cy="24" r="3" fill="#b0ffe0" />
+              <g fill="url(#orb)">
+                <circle cx="178" cy="103" r="17" />
+                <circle cx="143" cy="113" r="11" opacity=".38" />
+                <circle cx="112" cy="113" r="8" opacity=".18" />
+              </g>
+            </svg>
+            <strong>Pendulum</strong><small>Live physics playground</small>
+          </button>
+          <button data-template="scores">
+            <svg viewBox="0 0 244 136" aria-hidden="true">
+              <defs>
+                <linearGradient id="bars" x2="0" y2="1">
+                  <stop stop-color="#9daeff" />
+                  <stop offset="1" stop-color="#425ec5" stop-opacity=".22" />
+                </linearGradient>
+              </defs>
+              <g fill="url(#bars)">
+                <rect x="44" y="87" width="26" height="32" rx="3" />
+                <rect x="85" y="63" width="26" height="56" rx="3" />
+                <rect x="126" y="74" width="26" height="45" rx="3" />
+                <rect x="167" y="44" width="26" height="75" rx="3" />
+              </g>
+              <path
+                d="M12 89L57 74L98 48L139 61L180 26L234 12"
+                stroke="#adbfff"
+                fill="none"
+                stroke-width="2"
+              />
+              <g fill="#dee9ff">
+                <circle cx="57" cy="74" r="4" />
+                <circle cx="98" cy="48" r="4" />
+                <circle cx="139" cy="61" r="4" />
+                <circle cx="180" cy="26" r="5" />
+              </g>
+            </svg>
+            <strong>Scoreboard</strong><small>Run a numeric example</small>
+          </button>
+          <button data-template="blank">
+            <svg viewBox="0 0 244 136" aria-hidden="true">
+              <defs>
+                <linearGradient id="paper" x2="1" y2="1">
+                  <stop stop-color="#e7c8ff" />
+                  <stop offset="1" stop-color="#9359cc" />
+                </linearGradient>
+              </defs>
+              <g stroke="#c792ef" stroke-width="1.2" fill="#a16cdd">
+                <path d="M47 85L117 54L197 85L127 119Z" fill-opacity=".18" opacity=".42" />
+                <path d="M47 67L117 36L197 67L127 101Z" fill-opacity=".28" opacity=".68" />
+                <path d="M47 49L117 18L197 49L127 83Z" fill="url(#paper)" />
+              </g>
+              <path
+                d="M93 49L110 41M100 53L126 41M108 57L148 39"
+                stroke="#5a3884"
+                stroke-width="3"
+                stroke-linecap="round"
+              />
+              <path
+                d="M189 16Q190 29 202 30Q190 31 189 44Q188 31 176 30Q188 29 189 16M49 15L51 21L58 23L51 25L49 33L47 25L40 23L47 21Z"
+                fill="#f5dfff"
+              />
+            </svg>
+            <strong>Custom brief</strong><small>Write your own specification</small>
+          </button>
+        </div>
+        <form id="start">
+          <div class="row">
+            <label class="grow"
+              >Project name<input id="name" required maxlength="90" value="Pendulum"
+            /></label>
+            <label id="type" hidden
+              >Program type<select id="kind">
+                <option value="Canvas">Canvas app</option>
+                <option value="Project">Numeric program</option>
+                <option value="Goal">Multi-step goal</option>
+              </select></label
+            >
+          </div>
+          <label id="custom" hidden
+            >Brief<textarea
+              id="brief"
+              rows="4"
+              placeholder="Describe the inputs, behavior and expected results…"
+            ></textarea>
+          </label>
+          <div class="row">
+            <p id="hint">Includes a saved plan. No model needed for the first build.</p>
+            <button class="primary" id="create" data-icon="arrow">Create project…</button>
+          </div>
+        </form>
+      </section>
+      <section id="workspace" hidden>
+        <div class="row heading">
+          <div class="grow">
+            <h2 id="title"></h2>
+            <p id="location"></p>
+          </div>
+          <button
+            data-go="reveal"
+            data-icon="folder"
+            title="Show in folder"
+            aria-label="Show in folder"
+          ></button>
+          <button data-go="atlas" data-icon="edit">Atlas</button>
+          <button id="build" class="primary" data-go="build" data-icon="hammer">Build</button>
+          <button id="launch" data-go="preview" data-icon="play">Preview</button>
+        </div>
+        <div class="grid">
+          <div class="stack">
+            <div class="pane editor">
+              <div class="bar">
+                <select aria-label="Specification" id="file"></select
+                ><span id="dirty">Saved</span
+                ><button
+                  data-go="read"
+                  data-icon="refresh"
+                  title="Reload file"
+                  aria-label="Reload file"
+                ></button
+                ><button id="save" data-go="save">Save</button>
+              </div>
+              <textarea
+                id="text"
+                aria-label="Markdown specification"
+                spellcheck="false"
+                autocomplete="off"
+              ></textarea>
+            </div>
+            <div class="pane console">
+              <div class="bar">
+                <button id="output" class="active" data-icon="terminal">Output</button
+                ><button id="history" data-go="history" data-icon="clock">History</button
+                ><span id="result"></span><button id="cancel" hidden>Cancel</button>
+              </div>
+              <pre id="log" tabindex="0" aria-live="polite"></pre>
+              <div id="versions" hidden></div>
+            </div>
+          </div>
+          <div class="controls">
+            <div class="model-title">
+              <h3>Build model</h3>
+              <button
+                id="models"
+                data-icon="refresh"
+                title="Refresh connected models"
+                aria-label="Refresh connected models"
+              ></button>
+            </div>
+            <select id="model" aria-label="Build model"></select>
+            <div id="session">
+              <h3>Live session</h3>
+              <div class="status"><i></i><span id="state">Stopped</span></div>
+              <div id="live"></div>
+            </div>
+            <div id="runbox">
+              <h3>Run with input</h3>
+              <form id="args">
+                <input id="values" value="[8,5,2]" aria-label="Run arguments" /><button
+                  data-icon="play"
+                  aria-label="Run"
+                ></button>
+              </form>
+            </div>
+            <h3>Tools</h3>
+            <div id="tools"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <dialog id="palette">
+      <input
+        id="query"
+        aria-label="Find a command"
+        placeholder="Find a command…"
+        autocomplete="off"
+      />
+      <div id="matches"></div>
+    </dialog>
+    <dialog id="prompt">
+      <form id="ask">
+        <h2 id="question"></h2>
+        <p id="detail"></p>
+        <input id="value" aria-label="Arguments" />
+        <div class="row">
+          <button id="back" type="button">Cancel</button
+          ><button class="primary" id="confirm">Continue</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="alert" role="alert" hidden></div>
+    <script src="gateway_window.js"></script>
+    <script src="gateway_workbench_ui.js"></script>
+  </body>
+</html>

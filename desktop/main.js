@@ -20,10 +20,14 @@ import { create_app_window } from "./window.js";
 import { GatewaySessions } from "./gateway_sessions.js";
 import { atlas_terminals } from "./gateway_terminal.js";
 import { atlas_project } from "./gateway_atlas.js";
+import { create_workbench } from "./gateway_workbench.js";
+import { preview_gpu } from "./gateway_gpu.js";
 import { open_preview } from "./gateway_preview.js";
+import { compiler_installer } from "./gateway_compiler.js";
 import { Gateway } from "./gateway.js";
 
 const development = !app.isPackaged && process.argv.includes("--development");
+const launch_workbench = development && process.argv.includes("--workbench");
 const smoke = process.argv.includes("--smoke");
 const tray_mode = !smoke && (tray_config.enabled || process.argv.includes("--tray"));
 const smoke_options = smoke ? JSON.parse(process.env.SUNDOWN_SMOKE_OPTIONS || "{}") : null;
@@ -108,6 +112,13 @@ async function project_available(folder) {
   }
 }
 
+async function save_projects(paths) {
+  await writeFile(`${projects_file}.tmp`, JSON.stringify(paths), { mode: 0o600 });
+  await rename(`${projects_file}.tmp`, projects_file);
+  projects = paths;
+  refresh_applications();
+}
+
 async function select_project(folder, selected) {
   if (path.relative(home_folder, folder) === "") folder = home_folder;
   const entry = projects.find((item) => item.folder === folder) || { folder };
@@ -118,10 +129,7 @@ async function select_project(folder, selected) {
   const result = await describe_workspace(paths);
   if (!result.path || (selected && result.path !== selected))
     throw new Error("Project unavailable. Choose another folder.");
-  await writeFile(`${projects_file}.tmp`, JSON.stringify(paths), { mode: 0o600 });
-  await rename(`${projects_file}.tmp`, projects_file);
-  projects = paths;
-  refresh_applications();
+  await save_projects(paths);
   return result;
 }
 
@@ -166,10 +174,14 @@ async function read_attachment(filename) {
 
 const session_windows = new Map();
 let active_atlas = null;
+let workbench = null;
+let quitting_workbench = false;
 
 function update_activation_policy() {
   if (!tray_mode || process.platform !== "darwin" || quitting) return;
-  app.setActivationPolicy(active_atlas || session_windows.size ? "regular" : "accessory");
+  app.setActivationPolicy(
+    workbench || active_atlas || session_windows.size ? "regular" : "accessory"
+  );
 }
 
 let action_editor;
@@ -412,11 +424,69 @@ async function atlas_request(atlas, action, input) {
 
 let sessions;
 
+let switching_project = false;
+async function open_workbench(model) {
+  if (workbench) {
+    if (workbench.isMinimized()) workbench.restore();
+    workbench.show();
+    workbench.focus();
+    workbench.webContents.send(
+      "hush:workbench-select",
+      projects?.[0]?.selected || projects?.[0]?.folder
+    );
+    return;
+  }
+  workbench = create_workbench({
+    cancelQuit: () => {
+      quitting_workbench = false;
+    },
+    gateway: () => gateway,
+    model,
+    folders: async () => {
+      projects ??= await load_projects();
+      return projects.map((p) => p.selected || p.folder);
+    },
+    register: async (folder) => {
+      if (switching_project) throw new Error("Project selection in progress.");
+      switching_project = true;
+      try {
+        projects ??= await load_projects();
+        if (!projects.some((p) => p.folder === folder || p.selected === folder))
+          await save_projects([...projects, { folder }]);
+      } finally {
+        switching_project = false;
+      }
+    },
+    atlas: async (folder) => {
+      if (active_atlas && active_atlas.project !== folder)
+        throw new Error("Close the other Atlas project first.");
+      return open_atlas(folder);
+    },
+  });
+  workbench.once("closed", () => {
+    workbench = null;
+    update_activation_policy();
+    if (quitting_workbench) {
+      quitting_workbench = false;
+      app.quit();
+    }
+  });
+  update_activation_policy();
+}
+
 function start_gateway() {
   let closing = false;
+  const ensure_compiler = compiler_installer(
+    app.isPackaged ? process.resourcesPath : app.getAppPath(),
+    app.isPackaged ? path.join(app.getPath("userData"), "compiler-target") : undefined
+  );
+  void ensure_compiler().catch((error) => console.warn(error.message));
+
   function create_gateway(root) {
     const instance = new Gateway(root);
+    instance.compiler_daemon.ensureInstalled = ensure_compiler;
     instance.compiler_sessions.changed = refresh_applications;
+    instance.open_gpu = (project, backend) => preview_gpu(instance, project, backend);
     instance.open_preview = (project) => open_preview(instance, project);
     return instance;
   }
@@ -436,7 +506,6 @@ function start_gateway() {
     path.join(app.getPath("userData"), development ? "pending-dev" : "pending"),
     restart
   );
-  let switching_project = false;
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;
     if (!frame || frame !== event.sender.mainFrame || frame.url.split(/[?#]/)[0] !== app_url) {
@@ -458,6 +527,7 @@ function start_gateway() {
     }
     if (event.sender === action_editor?.webContents)
       throw new Error("Editor can only read projects.");
+    if (action === "openWorkbench") return open_workbench(input);
     if (action === "openActionEditor")
       return open_action_editor(BrowserWindow.fromWebContents(event.sender), input);
     if (action === "openSession") return open_session(event.sender, input);
@@ -592,6 +662,14 @@ function start_gateway() {
   app.on("before-quit", (event) => {
     if (quitting) return;
     event.preventDefault();
+    // Let the editor resolve unsaved changes before shutting down the gateway.
+    if (workbench) {
+      if (!quitting_workbench) {
+        quitting_workbench = true;
+        workbench.close();
+      }
+      return;
+    }
     closing = true;
     gateway.stop().then(() => {
       quitting = true;
@@ -672,11 +750,18 @@ app
       } catch (error) {
         console.error("Unable to load tray projects", error);
       }
-      tray = start_tray(app_url, tray_config, sessions.records.size > 0, () => {
-        const current = projects?.[0];
-        const selected = current?.selected || current?.folder;
-        return application_menu(gateway, selected === home_folder ? null : selected);
-      });
+      tray = start_tray(
+        app_url,
+        tray_config,
+        sessions.records.size > 0,
+        () => {
+          const current = projects?.[0];
+          const selected = current?.selected || current?.folder;
+          return application_menu(gateway, selected === home_folder ? null : selected);
+        },
+        open_workbench
+      );
+      if (launch_workbench) await open_workbench();
       return;
     }
 

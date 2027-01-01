@@ -53,10 +53,12 @@
     }
 
     fn state_schema()->String{
+        /* device schema */
         KEYS.iter().zip(KINDS).map(|(k,t)|format!(" {k}:{t}")).collect()
     }
 
     struct World {
+        /* device state */
         state:[f64;S],
         native: Native,
         grid: Option<Grid>,
@@ -93,6 +95,7 @@
             }
             let mut w = Self {
                 native: Native::default(),
+                /* create device */
                 next: if SIGNATURE.is_empty() { Vec::new() } else { vec![[0.; F]; n] },
                 grid: (!QUERIES.is_empty()).then(|| Grid::new(n)),
                 rows: vec![[0.; F]; n],
@@ -235,6 +238,7 @@
             Ok(())
         }
         fn advance(&mut self, mask: usize) -> Result<(), String> {
+            /* device step */
             if !SIGNATURE.is_empty() {
                 self.transition(None, 0.)?;
             } else if COLLECTION.is_some(){
@@ -404,8 +408,44 @@
             }
         }
 
+        fn scene_commands(&self, out: &mut [f64; 6 * 33]) -> Result<usize, String> {
+            if COLLECTION.is_none() {
+                let rows = Self::ordered(&self.rows, self.grid.as_ref());
+                let mut used = 0;
+                let mut emit = |record: [f64;6]| -> Result<(), String> {
+                    out.get_mut(used..used+6).ok_or("draw buffer full")?.copy_from_slice(&record);
+                    used += 6;
+                    Ok(())
+                };
+                let rgb = |[r,g,b]:[u8;3]| u32::from_be_bytes([0,r,g,b]) as f64;
+                for group in GROUPS {
+                    for (i,row) in rows[group.range(rows.len())].iter().enumerate() {
+                        for &(x,y,r,color) in group.circles {
+                            emit([2.,row[x],row[y],r as f64,0.,rgb(color)])?;
+                        }
+                        for (ops,color) in group.shapes {
+                            let [x,y,w,h] = Self::callback(ops,row,i,self.tick,0.,group.reads,&rows)?;
+                            emit([1.,x,y,w,h,rgb(*color)])?;
+                        }
+                    }
+                }
+                return Ok(used);
+            }
+            let mut args = [0.; 1 + 32 * 16];
+            let n = self.rows.len() * F;
+            if n >= args.len() {
+                return Err("oversize display snapshot".into());
+            }
+            args[0] = -100.;
+            args[1..=n].copy_from_slice(self.rows.as_flattened());
+            let (_, size) = execute(&args[..=n], out)?;
+            if size % 6 != 0 {
+                return Err("invalid drawing stream".into());
+            }
+            Ok(size)
+        }
         fn draw(&mut self) -> Result<(), String> {
-            if RASTER == 2 {
+            if /* incremental */ RASTER == 2 {
                 for (y, row) in self.damage.iter_mut().enumerate() {
                     let (left,right) = std::mem::replace(row, (SIZE.0,0));
                     if right > left {
@@ -420,20 +460,11 @@
                     p.copy_from_slice(&BACKGROUND);
                 }
             }
+            /* compute draw */
             let mut budget = 64_000_000usize;
             if COLLECTION.is_some() {
-                let mut args = [0.; 1 + 32 * 16];
-                let n = self.rows.len() * F;
-                if n >= args.len() {
-                    return Err("oversize display snapshot".into());
-                }
-                args[0] = -100.;
-                args[1..=n].copy_from_slice(self.rows.as_flattened());
                 let mut out = [0.; 6 * 33];
-                let (_, size) = execute(&args[..=n], &mut out)?;
-                if size % 6 != 0 {
-                    return Err("invalid drawing stream".into());
-                }
+                let size = self.scene_commands(&mut out)?;
                 for cmd in out[..size].chunks_exact(6) {
                     let [_, r, g, b] = (cmd[5] as u32).to_be_bytes();
                     let (x, y) = (cmd[1], cmd[2]);
@@ -605,6 +636,7 @@
         for v in World::ordered(&w.rows, w.grid.as_ref()).iter().flatten() {
             out.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
         }
+        /* save device */
         out.flush().map_err(|e| e.to_string())
     }
 
@@ -673,12 +705,14 @@
                 }
             }
         }
+        /* restore device */
         World::validate_references(&w.rows)?;
         eprintln!("Resumed {} records at tick {}", n.min(N), w.tick);
         Ok(())
     }
 
     fn verify_callbacks() -> Result<(), String> {
+        /* verify device */
         let mut w = World::create()?;
         w.draw()?;
         if !SIGNATURE.is_empty() {
@@ -718,14 +752,14 @@
             return Ok(());
         }
         if let [flag, n, actions @ ..] = args
-            && (flag == "--state" || keyed() && matches!(flag.as_str(),"--snapshot"|"--resume"))
+            && (flag == "--state" || (/* device snapshot */ keyed()) && matches!(flag.as_str(),"--snapshot"|"--resume"))
         {
             let mut w = World::create()?;
             if flag=="--resume" {restore(&mut w)?;}
             for action in actions {
                 w.action(action)?;
             }
-            let ticks=if keyed() && n=="0" {0}else{frames(n)?};
+            let ticks=if (/* device zero */ keyed()) && n=="0" {0}else{frames(n)?};
             for _ in 0..ticks {
                 w.step()?;
             }

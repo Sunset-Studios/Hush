@@ -164,6 +164,8 @@ impl Plan {
             }
         }
         Ok(canvas::Plan {
+            particles: None,
+            dispatch: None,
             imports: Default::default(),
             width: self.width,
             height: self.height,

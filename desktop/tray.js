@@ -205,7 +205,7 @@ function application_notice(project, body, failed) {
   else if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
 }
 
-export function start_tray(app_url, config, recover = false, applications) {
+export function start_tray(app_url, config, recover = false, applications, workbench) {
   const panel_url = new URL(app_url);
   panel_url.searchParams.set("tray", "1");
   const url = panel_url.href;
@@ -272,6 +272,15 @@ export function start_tray(app_url, config, recover = false, applications) {
   const menu = () =>
     Menu.buildFromTemplate([
       { label: config.open_label, click: open },
+      ...(workbench
+        ? [
+            {
+              label: "hushc Workbench…",
+              click: () =>
+                workbench().catch((error) => dialog.showErrorBox("hushc Workbench", error.message)),
+            },
+          ]
+        : []),
       ...(applications ? [{ label: "Live applications", submenu: applications() }] : []),
       { type: "separator" },
       { label: config.quit_label, click: () => app.quit() },

@@ -1,0 +1,164 @@
+// The gateway passes a private, unlinked file as fd 3. One request owns
+// the slot until the gateway finishes reading it. No timer writes to it.
+struct Surface(*mut u8, usize);
+impl Surface {
+    fn open(size: usize) -> Result<Self, String> {
+        use std::os::fd::FromRawFd;
+        unsafe extern "C" {
+            fn dup(fd: i32) -> i32;
+            fn mmap(
+                addr: *mut u8,
+                len: usize,
+                prot: i32,
+                flags: i32,
+                fd: i32,
+                offset: i64,
+            ) -> *mut u8;
+        }
+        if std::env::var("HUSHC_SURFACE").as_deref() != Ok("rgba8-v1") {
+            return Err("no preview surface".into());
+        }
+        // Check the inherited descriptor before touching mapped pages.
+        let fd = unsafe { dup(3) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() < size as u64 {
+            return Err("invalid preview surface".into());
+        }
+        // POSIX PROT_READ | PROT_WRITE, MAP_SHARED on Darwin and Linux.
+        let data = unsafe { mmap(std::ptr::null_mut(), size, 3, 1, fd, 0) };
+        if data as isize == -1 || data.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(Self(data, size))
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn munmap(addr: *mut u8, len: usize) -> i32;
+        }
+        unsafe {
+            munmap(self.0, self.1);
+        }
+    }
+}
+fn render_surface(
+    slot: &mut Option<Surface>,
+    w: &mut World,
+    paused: bool,
+    graphics: bool,
+) -> Result<(), String> {
+    let (width, height) = SIZE;
+    let size = width * height * 4;
+    /* device bytes */
+    if slot.is_none() {
+        *slot = Some(Surface::open(size)?);
+    }
+    let dst = slot.as_mut().unwrap();
+    // The worker alone writes while the host awaits the response.
+    let rgba = unsafe { std::slice::from_raw_parts_mut(dst.0, dst.1) };
+    if graphics {
+        /* compute surface */
+        // One clear followed by up to 33 ordered [op,x,y,a,b,rgb] records.
+        // Convert to clipped integer bounds exactly as the CPU rasterizer does.
+        let mut words = [0.; 6 * 33];
+        let n = w.scene_commands(&mut words)?;
+        let [r, g, b] = BACKGROUND;
+        let mut commands = vec![[0, 0, 0, 0, 0, i32::from_be_bytes([0, r, g, b])]];
+        for c in words[..n].chunks_exact(6) {
+            if !c.iter().all(|v| v.is_finite()) {
+                return Err("nonfinite draw command".into());
+            }
+            let color = c[5] as i32;
+            match c[0] as i32 {
+                1 => {
+                    let x = |v: f64| (v as usize).min(width) as i32;
+                    let y = |v: f64| (v as usize).min(height) as i32;
+                    let (l, t, r, b) = (x(c[1]), y(c[2]), x(c[1] + c[3]), y(c[2] + c[4]));
+                    if l < r && t < b {
+                        commands.push([1, l, t, r, b, color]);
+                    }
+                }
+                2 => {
+                    let (x, y, r) = (c[1] as i32, c[2] as i32, c[3] as i32);
+                    if !(0..=64).contains(&r) {
+                        return Err("invalid radius".into());
+                    }
+                    if x >= -r && y >= -r && x < width as i32 + r && y < height as i32 + r {
+                        commands.push([2, x, y, r, 0, color]);
+                    }
+                }
+                _ => return Err("unknown graphics operation".into()),
+            }
+        }
+        for (word, bytes) in commands.as_flattened().iter().zip(rgba.chunks_exact_mut(4)) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        println!(
+            "draw {width} {height} {} {paused} {}",
+            w.tick,
+            commands.len()
+        );
+        return Ok(());
+    }
+    w.draw()?;
+    for (rgb, pixel) in w.pixels.chunks_exact(3).zip(rgba.chunks_exact_mut(4)) {
+        pixel.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+    println!("rgba {width} {height} {} {paused}", w.tick);
+    Ok(())
+}
+
+// Existing action handlers take one scalar. Supply coordinates before
+// pointer buttons and prefer declared events over sandbox shortcuts.
+fn direct_input(w: &mut World, input: &str) -> Result<(), String> {
+    let words: Vec<_> = input.split_whitespace().collect();
+    let [kind, x, y, code] = words.as_slice() else {
+        return Err("invalid event".into());
+    };
+    let x = x.parse::<usize>().map_err(|_| "invalid x")?;
+    let y = y.parse::<usize>().map_err(|_| "invalid y")?;
+    let code = code.parse::<u8>().map_err(|_| "invalid code")?;
+    let has = |name: &str| COMMANDS.contains(&name) || EVENTS.contains(&name);
+    let sandbox = COLLECTION.is_some() && has("drop");
+    let (name, value) = match *kind {
+        "down" | "up" | "move" => {
+            if x >= SIZE.0 || y >= SIZE.1 {
+                return Err("outside canvas".into());
+            }
+            if has("pointer_x") {
+                w.action(&format!("pointer_x {x}"))?;
+            }
+            if has("pointer_y") {
+                w.action(&format!("pointer_y {y}"))?;
+            }
+            match *kind {
+                "down" if sandbox && code == 0 && !has("pointer_down") => ("drop", x),
+                "down" => ("pointer_down", code as usize),
+                "up" => ("pointer_up", code as usize),
+                _ => ("pointer_move", code as usize),
+            }
+        }
+        "keyup" => ("key_up", code as usize),
+        "keydown" if has("key_down") => ("key_down", code as usize),
+        "keydown" if !sandbox => return Ok(()),
+        "keydown" => match code {
+            32 => ("drop", x.min(SIZE.0 - 1)),
+            90 => ("undo", 0),
+            84 => ("twin", 0),
+            82 => ("row", 0),
+            _ => return Ok(()),
+        },
+        _ => return Err("invalid event".into()),
+    };
+    if has(name) {
+        w.action(&format!("{name} {value}"))?;
+    }
+    Ok(())
+}

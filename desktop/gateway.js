@@ -815,7 +815,11 @@ export class Gateway {
               : null;
             const command = compiler;
             try {
-              if (command) {
+              if (command?.[0] === "preview" && command[1]) {
+                if (!this.open_gpu) throw new Error("GPU preview requires Hush Desktop.");
+                const content = await this.open_gpu(project, command[1]);
+                result = { choices: [{ message: { content } }] };
+              } else if (command) {
                 const preview = command[0] === "preview";
                 if (preview && !this.open_preview)
                   throw new Error("Preview requires Hush Desktop.");

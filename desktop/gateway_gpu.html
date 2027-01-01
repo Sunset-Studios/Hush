@@ -1,0 +1,61 @@
+<!doctype html>
+<html>
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self';style-src 'self' 'unsafe-inline'"
+  />
+  <style>
+    body {
+      margin: 0;
+      background: #090e18;
+      color: #d9e6fa;
+      font: 13px system-ui;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      height: 100vh;
+    }
+    header,
+    footer {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      padding: 12px 18px;
+    }
+    header {
+      border-bottom: 1px solid #253047;
+    }
+    strong {
+      color: #71e4d7;
+    }
+    button {
+      margin-left: auto;
+      border: 1px solid #34435b;
+      border-radius: 7px;
+      background: #172235;
+      color: inherit;
+      padding: 6px 14px;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      object-fit: contain;
+      image-rendering: pixelated;
+    }
+    footer {
+      color: #9eafcc;
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <header>
+    <strong>Hush</strong><span id="backend"></span><span id="size"></span><span id="rate"></span
+    ><button disabled>Pause</button> <button id="save" hidden>Save</button
+    ><button id="restore" hidden>Restore</button><button id="reload" hidden>Reload build</button>
+    <label hidden><input type="checkbox" id="follow" />Follow builds</label>
+  </header>
+  <canvas></canvas>
+  <footer>Preparing GPU pipelines…</footer>
+  <script type="module" src="gateway_gpu_ui.js"></script>
+</html>

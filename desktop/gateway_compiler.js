@@ -1,5 +1,17 @@
-import { spawn } from "node:child_process";
-import { homedir } from "node:os";
+import { EventEmitter } from "node:events";
+export const published_builds = new EventEmitter();
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { homedir, tmpdir } from "node:os";
+import {
+  closeSync,
+  ftruncateSync,
+  mkdtempSync,
+  openSync,
+  read,
+  rmdirSync,
+  unlinkSync,
+} from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -36,10 +48,14 @@ export function compiler_command(messages) {
     (args.length === 1 || (/^-?\d+(?:\.\d+)?$/.test(args[1]) && Number.isFinite(Number(args[1]))))
   )
     return [action, ...args];
+  if (action === "preview" && args.length === 1 && ["webgpu", "vulkan"].includes(args[0]))
+    return [action, ...args];
   if (action === "rollback" && args.length === 1 && /^[a-f0-9]{12,64}$/.test(args[0]))
     return [action, ...args];
   if (
     [
+      "gpu-import",
+      "gpu-export",
       "history",
       "live",
       "fresh",
@@ -55,7 +71,13 @@ export function compiler_command(messages) {
     !args.length
   )
     return [action];
-  if (action === "inspect" && args.length === 1 && args[0] === "--graph") return [action, ...args];
+  if (
+    action === "inspect" &&
+    args.length === 1 &&
+    ["--graph", "--graphics", "--gpu-schema", "--ir", "--assembly"].includes(args[0])
+  )
+    return [action, ...args];
+  if (action === "inspect" && !args.length) return [action];
   if (
     action === "verify" &&
     (!args.length || (args.length === 1 && /^[a-z][a-z0-9_]{0,47}$/.test(args[0])))
@@ -72,14 +94,63 @@ export function compiler_command(messages) {
   )
     return args[1].startsWith("[") ? [action, args[0], args.slice(1).join(" ")] : [action, ...args];
   throw new Error(
-    "Use /hushc build, history, rollback ID, live, preview, checkpoint, optimize, optimization, fresh, status, pause, input COMMAND [VALUE], reload, stop, export FILE, emit, test, verify [OP], inspect --graph, rebuild or run [1,2,3] / run OP LEFT RIGHT / run OP [1,2,3]."
+    "Use /hushc build, history, rollback ID, live, preview [webgpu|vulkan], gpu-export, gpu-import, checkpoint, optimize, optimization, fresh, status, pause, input COMMAND [VALUE], reload, stop, export FILE, emit, test, verify [OP], inspect [--graph|--graphics|--gpu-schema|--ir|--assembly], rebuild or run [1,2,3] / run OP LEFT RIGHT / run OP [1,2,3]."
   );
+}
+
+function cargo_home() {
+  return process.env.CARGO_HOME || path.join(homedir(), ".cargo");
+}
+
+export function compiler_binary() {
+  return (
+    process.env.HUSHC_BIN ||
+    path.join(process.env.CARGO_INSTALL_ROOT || cargo_home(), "bin", "hushc")
+  );
+}
+
+// Only use Hush's own sources, never the currently selected chat project.
+export function compiler_installer(root, target, run = promisify(execFile)) {
+  let pending;
+  return function ensure_installed() {
+    if (process.env.HUSHC_BIN || process.platform === "win32") return Promise.resolve();
+    if (pending) return pending;
+    const env = {
+      ...process.env,
+      PATH: [
+        path.join(cargo_home(), "bin"),
+        process.env.PATH,
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+      ]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
+    if (target) env.CARGO_TARGET_DIR = target;
+    pending = run("cargo", ["install", "--locked", "--path", "compiler"], {
+      cwd: root,
+      env,
+      timeout: 600000,
+    }).catch((error) => {
+      pending = undefined;
+      if (error.code === "ENOENT")
+        throw new Error(
+          "Cargo was not found. Install Rust 1.89+ and a native C toolchain, then retry."
+        );
+      throw new Error(
+        "Could not install hushc. " + (error.stderr || error.message).trim().slice(-600)
+      );
+    });
+    return pending;
+  };
 }
 
 export async function run_compiler(command, project, complete, on_event, signal, sessions, daemon) {
   signal.throwIfAborted();
+  await daemon?.ensureInstalled?.();
+  signal.throwIfAborted();
   const [action, ...args] = command;
-  const bin = process.env.HUSHC_BIN || path.join(homedir(), ".cargo", "bin", "hushc");
+  const bin = compiler_binary();
   if (project === homedir()) throw new Error("Select a dedicated Markdown project first.");
   if (!path.isAbsolute(bin)) throw new Error("HUSHC_BIN must be an absolute path.");
   if (action === "optimize" || action === "optimization") {
@@ -137,16 +208,27 @@ export async function run_compiler(command, project, complete, on_event, signal,
   }
   // Snapshot commands have plain CLI output. Never interpret project data
   // as a model request, even if a cached graph looks like a bridge event.
-  const snapshot = ["verify", "inspect", "history", "rollback"].includes(action);
+  const snapshot = [
+    "gpu-import",
+    "gpu-export",
+    "verify",
+    "inspect",
+    "history",
+    "rollback",
+  ].includes(action);
   const argv = snapshot ? [action, project] : [action, project, "--bridge"];
   if (snapshot || action === "export") argv.push(...args);
   else if (args.length) argv.push("--", ...args);
-  if (!snapshot) return daemon.request(bin, argv, complete, on_event, signal);
+  if (!snapshot) {
+    const result = await daemon.request(bin, argv, complete, on_event, signal);
+    if (["build", "rebuild"].includes(action)) published_builds.emit("build", project);
+    return result;
+  }
   const child = spawn(bin, argv, {
     cwd: homedir(),
     env: {
       ...process.env,
-      PATH: path.join(homedir(), ".cargo", "bin") + path.delimiter + process.env.PATH,
+      PATH: path.join(cargo_home(), "bin") + path.delimiter + process.env.PATH,
     },
     signal,
     windowsHide: true,
@@ -179,7 +261,7 @@ export async function run_compiler(command, project, complete, on_event, signal,
       );
     if (error) throw error;
     if (code !== 0) throw new Error(diagnostics.trim() || "hushc failed");
-    if (action === "inspect") {
+    if (action === "inspect" && args[0] === "--graph") {
       const graph = JSON.parse(progress.join("\n"));
       progress.length = 0;
       progress.push(
@@ -286,7 +368,7 @@ export class CompilerDaemon {
       cwd: homedir(),
       env: {
         ...process.env,
-        PATH: path.join(homedir(), ".cargo", "bin") + path.delimiter + process.env.PATH,
+        PATH: path.join(cargo_home(), "bin") + path.delimiter + process.env.PATH,
       },
       windowsHide: true,
     });
@@ -398,14 +480,49 @@ function response(content) {
   return { choices: [{ message: { role: "assistant", content } }] };
 }
 
+// Only the gateway and its live process tree inherit this unlinked file.
+// POSIX shared mappings and pread see the same pages. A surface reply is
+// the worker's release fence. Finish the read before queuing another write.
+export function open_surface(size = 4096 * 4096 * 4) {
+  const dir = mkdtempSync(path.join(tmpdir(), "hush-surface-"));
+  const file = path.join(dir, "rgba");
+  let fd;
+  try {
+    fd = openSync(file, "wx+", 0o600);
+    unlinkSync(file);
+    ftruncateSync(fd, size);
+    return fd;
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    throw error;
+  } finally {
+    rmdirSync(dir);
+  }
+}
+export const read_surface = promisify(read);
+
 // A gateway owns one persistent supervisor per project. Only the supervisor
 // can choose the executable and commit an artifact to the published paths.
 class LiveCompiler {
   constructor(bin, project, fresh, remove, changed) {
-    const child = (this.child = spawn(bin, ["live", project, ...(fresh ? ["--fresh"] : [])], {
-      cwd: homedir(),
-      windowsHide: true,
-    }));
+    const fd = open_surface();
+    try {
+      this.child = spawn(bin, ["live", project, ...(fresh ? ["--fresh"] : [])], {
+        cwd: homedir(),
+        env: {
+          ...process.env,
+          HUSHC_SURFACE: "rgba8-v1",
+          HUSHC_VERTEX_BUFFER: process.env.HUSHC_VERTEX_BUFFER ?? "shared-v1",
+        },
+        stdio: ["pipe", "pipe", "pipe", fd],
+        windowsHide: true,
+      });
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+    this.surface = fd;
+    const child = this.child;
     let diagnostics = "";
     child.stderr.setEncoding("utf8").on("data", (data) => {
       diagnostics = (diagnostics + data).slice(-4096);
@@ -419,6 +536,7 @@ class LiveCompiler {
     this.finished = new Promise((resolve) => {
       child.once("close", (code) => {
         this.closing = true;
+        closeSync(fd);
         remove();
         this.pending?.reject(new Error(diagnostics.trim() || "Live session ended"));
         resolve(
@@ -456,9 +574,60 @@ class LiveCompiler {
 
   // A panel frame and a chat command can arrive together. Keep the line
   // protocol ordered even after a rejected command.
-  request(command, signal) {
+  request(command, signal, staging, consume) {
     const next = (this.tail ?? Promise.resolve()).then(async () => {
+      // Stop may have been queued between the preview checking the session
+      // and this request being serviced.
+      if (this.closing && ["surface", "graphics", "event"].includes(command[0])) return null;
       const result = await this.exchange(command, signal);
+      if (command[0] === "surface" || command[0] === "graphics") {
+        const line = result.choices[0].message.content;
+        if (line.includes(" frame ")) return result; // Pre-surface archive.
+        const match =
+          /^([a-f0-9]{16}) (rgba|draw|compute|particles|vertices) (\d+) (\d+) (\d+) (true|false)(?: (\d+))?$/.exec(
+            line
+          );
+        if (!match) throw new Error("Invalid surface descriptor");
+        const [, id, format, w, h, tick, paused, count] = match;
+        const width = Number(w),
+          height = Number(h);
+        if (!(width > 0 && width <= 4096 && height > 0 && height <= 4096))
+          throw new Error("Invalid surface dimensions");
+        const mapped = format === "vertices";
+        const particles = mapped || format === "particles";
+        if (particles && (command[0] !== "graphics" || !(+count >= 2 && +count <= 250000)))
+          throw new Error("Invalid particle count");
+        const compute = format === "compute" || particles;
+        if (compute && !particles && (command[0] !== "graphics" || !(+count >= 15 && +count <= 90)))
+          throw new Error("Invalid GPU program");
+        const draw = format === "draw" || compute;
+        if (draw && !compute && (command[0] !== "graphics" || !(+count >= 1 && +count <= 34)))
+          throw new Error("Invalid graphics command count");
+        const length =
+          mapped && consume
+            ? 48
+            : particles
+              ? 48 + 16 * Number(count)
+              : +count * (compute ? 4 : 24);
+        const bytes = draw
+          ? staging?.length === length
+            ? staging
+            : Buffer.alloc(length)
+          : new Uint8ClampedArray(width * height * 4);
+        if (this.closing) return null;
+        const { bytesRead } = await read_surface(this.surface, bytes, 0, bytes.length, 0);
+        if (bytesRead !== bytes.length) throw new Error("Incomplete preview surface");
+        // Snapshot and diagnostic callers still receive a contiguous stream.
+        if (mapped && !consume) {
+          const readback = await read_surface(this.surface, bytes, 48, length - 48, 16384);
+          if (readback.bytesRead !== length - 48) throw new Error("Incomplete vertex stream");
+        }
+        const meta = { id, width, height, tick, paused: paused === "true" };
+        // Don't let a subsequent request overwrite the GPU mapping mid-draw.
+        if (mapped && consume)
+          return consume({ ...meta, draws: bytes, compute, particles }, this.surface);
+        return draw ? { ...meta, draws: bytes, compute, particles } : { ...meta, rgba: bytes };
+      }
       if (["reload", "rollback", "promote"].includes(command[0]) && !this.closing)
         await this.exchange(["status"], signal);
       return result;

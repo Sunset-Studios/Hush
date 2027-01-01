@@ -21,6 +21,29 @@ test window, regardless of tray settings.
   If the panel is closed, the tray stays active and the next open creates it again.
   The native menu's **Quit** action exits the app.
 
+## hushc Workbench
+
+The main panel footer opens **hushc Workbench** directly alongside model
+usage and settings. The Projects footer shares its existing row between **Add project** and
+**hushc Workbench**. Right-clicking the tray also opens the Workbench.
+The frameless window follows Atlas with draggable header space and
+minimize, maximize/restore and close buttons on the right. Closing uses the
+normal unsaved-change prompt. The singleton window uses a sandboxed preload and a window-scoped IPC
+handler. New folders join the existing project list without moving the
+active chat. The renderer refreshes that list on opening Projects.
+Both footer shortcuts use the terminal icon with the **Workbench** tooltip.
+`npm run workbench` opens the window on launch. The desktop main process
+starts one background Cargo install on macOS and Linux using Hush’s own
+compiler sources. Packaged builds keep the target directory in user data.
+Workbench and compiler commands await the same job. Set `HUSHC_BIN` to
+skip automatic installation. Run
+`npm run test:workbench` after building the compiler to test both starters,
+edit conflicts, assembly inspection, history rollback and preview controls.
+
+Workbench and Preview share `desktop/gateway_window.js` and
+`desktop/gateway_window.css`. Each window handles its own controls through
+its scoped IPC channel. Closing Preview leaves the session running.
+
 ## Live applications
 
 The native **Live applications** submenu uses the selected checkout and
@@ -30,6 +53,358 @@ chat and preview. macOS and Windows rebuild the menu on right-click.
 Linux refreshes its installed menu after project and session changes.
 Run `node_modules/.bin/electron tools/tests/hushc_preview.mjs` with a built
 debug compiler to exercise native menu actions and compare restored pixels.
+
+### Native surfaces and graphics integration
+
+For a new desktop session, `LiveCompiler` creates a private file, unlinks
+it and passes the open descriptor as fd 3 through `hushc live`. The file
+is sized for the maximum canvas. Only the active worker writes to it,
+using a shared mapping of the actual frame size. A `surface` request
+produces tightly packed opaque RGBA8 in top-left row order. The supervisor
+returns the artifact ID, dimensions, tick and pause state over the control
+channel. The gateway finishes its positioned read before the next request
+can overwrite the slot. Electron IPC copies the resulting frame to the
+sandboxed canvas. There is one outstanding draw per visible panel.
+GPU handles and pixel buffers stay outside application checkpoints.
+The graph’s `surface_version` selects this path per artifact, including
+after rollback. Preserve the legacy `frame` path for earlier workers.
+
+To test the English sandbox, run a local Qwen server on port 18085, build
+the debug compiler and run the following from the repo root. The FPS
+threshold is opt-in because refresh rates and machine loads vary.
+
+```sh
+HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b HUSHC_JSON_MODE=1 \
+HUSHC_SOURCES="$PWD/tools/tests/hushc_sandbox_sources.json" \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/sandbox HUSHC_SURFACE_TEST=1 \
+HUSHC_MIN_FPS=58 node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+**Metal and IOSurface.** Run `npm run build:metal` on macOS and add
+`HUSHC_METAL_TEST=1` to the sandbox command above. Without that flag
+the test exercises CPU presentation. The Metal test requires the GPU path,
+compares every paused RGBA byte with an independent CPU render, exercises
+restart and reload, then downgrades to CPU without replacing the worker.
+
+The compiler’s `ir::graphics::Pass` binds a BGRA8 target and an instance
+buffer to a clear and an ordered sequence of rectangles and disks. Native
+collections lower to `scene_draw` via the existing register IR. Ordinary
+canvases reuse their checked row callbacks. The graph retains the pass as
+`graphics/preview`. Bounds are 32 rows, 16 fields and 33 primitives. Larger
+ordinary canvases remain on the CPU renderer. The worker writes a clear
+and clipped draw records to fd 3. Each record is six little-endian i32s
+(op, x, y, right or radius, bottom or zero, RGB). No worker-supplied shaders
+or pointers cross the process boundary.
+
+`desktop/metal_preview.mm` owns the fixed instanced pipeline and
+[IOSurface-backed Metal targets](https://developer.apple.com/documentation/metal/mtldevice/maketexture%28descriptor%3Aiosurface%3Aplane%3A%29)
+in Electron’s main process. A Metal completion handler resolves the frame promise via a Node-API thread-safe function.
+`gateway_metal.js` imports the [process-local handle](https://www.electronjs.org/docs/latest/api/structures/shared-texture-handle)
+using Electron’s experimental [sharedTexture API](https://www.electronjs.org/docs/latest/api/shared-texture).
+The isolated preload draws the VideoFrame and releases both references.
+Each panel has up to three slots. Reuse requires the all-references-released
+callback. Closing drains transfers before destroying the window. Set
+`HUSHC_CPU_PREVIEW=1` to bypass this path in normal desktop runs.
+
+**Compute preview.** The graph binds `buffer/instances` to `compute/map`
+and then `graphics/preview`. The native clock publishes a `compute` header
+with a word count. The first 12 little-endian u32s encode instance count,
+size, blend, two RGB endpoints, three register bindings, instruction count,
+clear RGB, workgroup width and f32 time bits. Three words per instruction
+carry the opcode and two operands. Bits 4 and 5 mark f32 immediates.
+Both the compiler and the Node-API bridge check register bounds before
+dispatch. Each slot reuses its own output buffer. The compute and point
+encoders run in order in one command buffer. Running compute previews
+keep one request pending against the worker's fixed clock.
+
+With the same local model server and Metal build as above, run
+
+```sh
+HUSHC_PARTICLES=1 HUSHC_METAL_TEST=1 HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/particles HUSHC_JSON_MODE=1 \
+node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+The test enables a 16-byte last-vertex readback after GPU completion,
+checks the orbit against an independent calculation, samples completed
+canvas draws over ten seconds and compares a paused frame to CPU output.
+The threshold is 59 distinct draws per second on a 60 Hz target. These
+measurements include Electron transfer and exclude physical display scanout.
+
+**Stateful particle preview.** The native executable links the Metal
+worker in `compiler/src/application/particles.mm`. The graph connects
+`buffer/ping_pong`, `compute/partition`, `compute/collide` and
+`graphics/preview`. The worker clears cell heads, builds linked lists,
+selects mutual contacts and writes the other state buffer. Only a successful
+command buffer swaps generations. Reload validation copies the restored
+stream into a separate simulation for its trial step.
+
+A `particles` response carries the record count. fd 3 holds a 48-byte
+little-endian header and count × 16 bytes of float4 position/velocity data.
+Header words 5–7 carry the impulse count, simulation GPU milliseconds and
+active slot. Word 8 is zero. This is the compatibility layout.
+With `HUSHC_VERTEX_BUFFER=shared-v1` the new worker can reply `vertices`.
+It blits the committed bank into a separate page-aligned mapping on fd 3
+at offset 16384. Both processes wrap the pages with Metal buffers.
+Only the header goes through JS. LiveCompiler holds the request queue
+until GPU consumption finishes. Regular graphics callers without a
+consumer still get the full stream for inspection. The addon caches
+the binding by device, inode and rounded length. Set `HUSHC_REQUIRE_MAPPED=1`
+in the collision test to reject a fallback. Set `HUSHC_VERTEX_BUFFER=copy`
+before launch to exercise the older path.
+
+The supervisor takes a coherent snapshot at the worker command boundary
+and moves checksum generation and atomic replacement to one writer.
+It drains that writer before explicit saves, switches and shutdown.
+A non-pausing save retains the elapsed time on the fixed-step clock.
+With the same model and debug compiler as above, run
+
+```sh
+HUSHC_COLLISIONS=1 HUSHC_METAL_TEST=1 HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/collisions HUSHC_JSON_MODE=1 \
+node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+The test checks actual impulse counts, buffer parity, total kinetic energy,
+restart and reload state, and CPU/Metal raster agreement. The compiler
+also exercises a cross-cell elastic pair on the GPU during verification.
+
+**Force kernel verification.** The compiler resolves the model's named
+steps to float32 registers and generates Metal expressions from validated
+operands. The `compute/forces` graph node depends on the spatial partition
+and named collections. The neighbor pass accumulates directed forces and
+stores updated velocities in a private buffer. The collision pass consumes
+those velocities. Header word 11 counts nonzero directed pair contributions.
+The `gas2` checkpoint suffix binds names and counts in storage order.
+
+Run the local Qwen test with the same server and debug build as above.
+
+```sh
+HUSHC_FORCES=1 HUSHC_METAL_TEST=1 HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/forces HUSHC_JSON_MODE=1 \
+node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+The test uses a controlled native checkpoint to check both directions of
+attraction, same-collection exclusion, drag, mass endpoints and a collision
+between unequal masses. The frame-rate test uses the original seeded field.
+Kinetic energy can change under external forces. The unforced gas test
+retains the conservation check.
+
+**Multi-pass gravity verification.** The compiler lowers the graph in
+`compiler/src/ir/gpu.rs` to generated Metal kernels and a binding schedule.
+Each `gpu/<name>` node records its producer dependencies. Passes use
+separate encoders and tracked buffers at slots 8–19. One bit per
+pass per destination detects conflicting scatter stores. The last
+acceleration stream feeds the velocity update before contact resolution.
+The surface presenter waits up to 500 ms for Chromium to release a full
+pool before falling back to CPU presentation.
+
+With the same local Qwen server and Metal bridge, run
+
+```sh
+HUSHC_GRAPH=1 HUSHC_METAL_TEST=1 HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/mesh HUSHC_JSON_MODE=1 \
+node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+The test compares three isolated probes with CPU direct summation over
+100,000 particles, then benchmarks the original seeded field. The separate
+`gpu_graph` integration test checks atomic reduction, dynamic addressing and
+conflicting writes on Metal.
+
+**Hierarchical gravity verification**
+
+With the same server and bridge, run
+
+```sh
+HUSHC_TREE=1 HUSHC_METAL_TEST=1 HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/tree HUSHC_JSON_MODE=1 \
+node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+The harness checks the generated graph and compares 32 seeded samples and
+three distant probes against direct CPU sums before timing the live preview.
+Set `HUSHC_SCREEN` to an existing output directory to retain the measurements.
+The dispatch planner lives in `compiler/src/ir/hierarchy.rs`. Keep its 128
+lanes in sync with the Metal workgroup size and `tree.metal`. The native
+`gpu_graph` test exercises partial blocks across three levels.
+
+**Programmable sparse trees**
+
+For the same Metal preview test, replace `HUSHC_TREE=1` with
+`HUSHC_SPARSE=1` and use `HUSHC_PREVIEW_FIXTURE=compiler/examples/sparse`.
+The harness checks the six generated passes, active node count, accuracy,
+frame rate and paused pixels across reload. The `gpu_graph` test also checks
+directional pruning and a non-gravity force driven by a maximum reduction.
+Keep `compiler/src/ir/sparse.rs` and the split, aggregate and traverse Metal
+templates in sync. A topology has eight level counts, eight 16-byte
+indirect argument slots and four words per occupied node. Escape links let each target skip an entire subtree.
+
+**Record allocation and indirect dispatch**
+
+Use the same Qwen and Metal setup with `HUSHC_DYNAMIC=1` and
+`HUSHC_PREVIEW_FIXTURE=compiler/examples/dynamic`. The eight-pass fixture
+checks the sparse solver, the job schema and the final indirect kernel.
+The seeded field should allocate 100,000 records and execute 782 record
+workgroups. Set `HUSHC_MEASURE_MS=30000` for a 30-second preview sample.
+The test rejects samples if the panel becomes hidden. For a foreground
+benchmark, `HUSHC_PIN_PREVIEW=1` keeps the test window above other windows.
+Run `cargo test --locked --manifest-path compiler/Cargo.toml --test gpu_graph`
+for variable lengths, lookups, empty dispatch, reset and overflow cases.
+
+The arena header contains three indirect dimensions followed by the cursor.
+Keep the group width of 128 consistent across `arena.metal`, `split.metal`
+and `particles.mm`. The schedule encodes argument buffer slots plus one
+so that zero always selects direct dispatch.
+
+**Persistent GPU graph verification**
+
+Using the same local Qwen server, run the foreground test with
+
+```sh
+HUSHC_HEAP=1 HUSHC_METAL_TEST=1 HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/heap HUSHC_JSON_MODE=1 \
+HUSHC_MEASURE_MS=30000 HUSHC_PIN_PREVIEW=1 \
+node_modules/.bin/electron tools/tests/hushc_preview.mjs
+```
+
+The harness compares 200,000 history components against a CPU ring update,
+checks five-tick replay and compares heap bytes after restart and reload.
+The fixture seeds all vertices, so three rounds process 300,000 visits.
+`worklist.rs` schedules seed, separate gather and commit encoders per round,
+then projection. Keep the 33-phase limit and 12 pass slots synchronized
+with `particles.mm`. Pending heap banks are cleared at tick start. Only the
+published bank is accessible to checkpoint and live migration code.
+
+**Typed records and convergence**
+
+Use the persistent graph command above with `HUSHC_TYPED=1` in place
+of `HUSHC_HEAP=1` and `HUSHC_PREVIEW_FIXTURE=compiler/examples/typed`.
+The test independently solves the ring on the CPU and checks all records,
+edge slots and the stopping round. It exercises deletion and recovery,
+compares replay output, then compares the checkpoint bytes for both pools
+and links across a paused restart and reload. Set `HUSHC_SCREEN` to an
+existing output folder to retain `solve.json` and preview measurements.
+
+Keep `typed.rs`, `records.metal`, `links.metal`, `solve.metal` and the
+particle checkpoint reader in sync. Live records start with an age word.
+Zero is the null slot. Each link uses a one-based endpoint and weight bits.
+The solver stores indirect arguments after its output array. Its last
+argument slot signals a capped solve. The Metal integration tests include
+corrupt checkpoints, signed and unsigned values, rewiring and cap behavior.
+
+**Vulkan and WebGPU**
+
+Workbench and the gateway call `preview_gpu` in `desktop/gateway_gpu.js`.
+It requests `inspect --gpu-schema`, then loads the shared WGSL plan into
+a sandboxed renderer or a native Vulkan worker. See the
+[backend guide](../../compiler/portable/README.md) for dependencies.
+
+With a local Qwen server on port 18085, run the following from the checkout.
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml
+export HUSHC_SCREEN="$(mktemp -d)"
+HUSHC_FORCES=1 HUSHC_PIN_PREVIEW=1 HUSHC_MEASURE_MS=30000 HUSHC_METAL_TEST=1 \
+HUSHC_PREVIEW_MODEL=qwen2.5-coder-3b HUSHC_JSON_MODE=1 \
+HUSHC_PREVIEW_FIXTURE=compiler/examples/forces node_modules/.bin/electron tools/tests/hushc_preview.mjs
+node_modules/.bin/electron tools/tests/hushc_backends.mjs
+node_modules/.bin/electron tools/tests/hushc_transfer.mjs "$HUSHC_SCREEN"
+HUSHC_TEST_GPU_APIS=1 npm run test:workbench
+```
+
+The second test rebuilds offline from the saved lock, compares the pass
+with the original Qwen build, launches both Hush commands and compares
+every component at ticks 1 and 10. It times 1,800 paced frames per
+backend. On macOS, the Vulkan test asserts IOSurface delivery unless
+`HUSHC_VULKAN_READBACK=1` explicitly selects RGBA. Run
+`npm run build:metal` first. The main process registers a random
+rendezvous name, checks the sending worker PID and validates three
+BGRA surface descriptors. Normal frames return 16 bytes of status
+and two f32 timestamp durations. The worker waits for its submission
+fence before the main process transfers a slot. The preload must
+acknowledge delivery. Browser release gates reuse independently.
+WebGPU includes a small status and timestamp readback after rendering. These are completed
+application frames, not a physical display scanout counter. Compare
+`stats.json`, `vulkan.json` and `webgpu.json` separately.
+
+Portable benchmarks call the preview scheduler after warmup.
+During lookahead the test attributes submission-to-ready time and
+presentation time to the same frame even if work overlaps adjacent
+frames. The last frame disables lookahead. The
+`late` count and `p95Ms` exclude time deliberately spent waiting to
+present. Elapsed FPS and `intervalP95Ms`, `intervalP99Ms` and
+`longIntervals` include those waits. Long intervals exceed 25 ms.
+The `synced` count measures frames scheduled with a fresh animation
+timestamp. The Metal presenter resets its phase after discontinuities. For recent
+preview clients the worker can hold one unseen tick for up to five
+extra periods, bounded by the accumulated simulation time. Input, pause
+and preview requests wake the worker immediately.
+Native Metal reports intervals between completed tick notifications
+and skipped ticks. Keep GPU benchmarks sequential. A second benchmark
+on the same machine competes for GPU time.
+
+Keep Qwen available for the forces transfer test. Its paused windows
+follow new English builds that change the drag coefficient. The transfer
+test copies the fixture to a temporary project, recompiles
+changed typed plans and checks session import, export and rollback. Run
+it with both the forces and managed fixtures. For managed, replace
+`HUSHC_FORCES=1` with `HUSHC_GC=1` and select the managed example.
+
+For other checked graphics passes, pass one or more graph.json paths to
+`node_modules/.bin/electron tools/tests/hushc_graph_backends.mjs`.
+Set `HUSHC_STEPS=123` to cross the first collection in Managed gravity.
+
+**Managed GPU heaps**
+
+Use `HUSHC_GC=1` and `HUSHC_PREVIEW_FIXTURE=compiler/examples/managed`
+for the foreground run. The harness requires one physical record expansion,
+one link expansion and a collection at tick 122. It checks 199,998 packed
+records and the return to 200,000 at tick 123 following checkpoint replay.
+Use [portable tests](../../compiler/portable/README.md) to verify storage
+relocation separately on Vulkan and WebGPU.
+
+**Cyclic GPU records**
+
+Use `HUSHC_CYCLES=1` and `HUSHC_PREVIEW_FIXTURE=compiler/examples/cycles`
+with the same 30-second foreground test. Check `budget.txt` for the
+1,800-frame native step and software draw benchmark. Report `windowFps`
+from `stats.json` separately for the Metal preview. The test checks the
+three-hop solve and typed function against the CPU, GPU heap growth
+from 4,096 to 100,000 slots, and 5,600,008 unchanged bytes across reload.
+
+**Nested records and graph growth**
+
+For the same 30-second foreground run, use `HUSHC_NESTED=1` and
+`HUSHC_PREVIEW_FIXTURE=compiler/examples/nested`. Check `solve.json`
+for 200,000 records, one growth, 200,000 links and convergence against the
+CPU reference. The test checks the initial and expanded widths, every
+driver's loop result, references and nested velocity components. It
+compares 5,200,004 bytes of pool and dynamic link data across reload.
+
+`schema.rs` flattens paths in canonical order. References use one-based
+owner IDs in storage. `control.rs` emits checked branch and loop bodies.
+The dynamic link width is passed to graph kernels at buffer 3. Slots
+14–25 of the statistics array report growth requests. Keep these bounds
+in sync with the twelve-pass limit. Reallocation happens after completion
+and before the worker swaps banks. Checkpoints include a width word only
+for links with an explicit initial degree.
+
+**Future backend work**
+
+1. For [Vulkan](https://docs.vulkan.org/guide/latest/extensions/external.html),
+   negotiate external memory types and synchronization support independently.
+   On Linux, check DMA-BUF format, plane layout and modifiers before import.
+2. For [WebGPU](https://www.w3.org/TR/webgpu/), try a renderer-side backend
+   that consumes validated draw commands and WGSL shaders. A native worker
+   can also target a WebGPU implementation with a platform-specific surface
+   bridge. Do not assume portable cross-process texture handles.
+3. Validate each candidate against the CPU renderer at fixed ticks, with
+   explicit tolerances for floating-point shaders. Benchmark end-to-end
+   frame latency and dropped frames. On reload, create resources for the
+   new generation before switching and drain old consumers before freeing
+   them. Device loss must leave the checkpoint and CPU path usable.
 
 ## Application integration
 

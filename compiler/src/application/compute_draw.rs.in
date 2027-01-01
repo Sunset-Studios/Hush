@@ -1,0 +1,39 @@
+// Same register file, hash and point coverage as the Metal backend.
+let p = PROGRAM;
+for id in 0..p[0] {
+    let mut r = [0f32; 32];
+    r[0] = id as f32;
+    r[1] = self.rows[0][0] as f32;
+    for lane in 0..4 {
+        let mut h = id * 4 + lane + 1;
+        h = (h ^ (h >> 16)).wrapping_mul(0x7feb352d);
+        h = (h ^ (h >> 15)).wrapping_mul(0x846ca68b);
+        r[2+lane as usize] = ((h ^ (h >> 16)) >> 8) as f32 / 16777216.;
+    }
+    for (j,op) in p[12..].chunks_exact(3).enumerate() {
+        let arg = |v:u32,tag:u32| if op[0]&tag!=0 {f32::from_bits(v)} else {r[v as usize]};
+        let a = arg(op[1],16);
+        let b = arg(op[2],32);
+        r[6+j] = match op[0]&15 {
+            0=>a+b, 1=>a-b, 2=>a*b, 3=>a.min(b), 4=>a.max(b),
+            5=>a.sin(), 6=>a.cos(), 7=>a-a.floor(), _=>a.max(0.).sqrt()
+        };
+    }
+    let x = r[p[5] as usize].floor();
+    let y = r[p[6] as usize].floor();
+    let t = r[p[7] as usize].clamp(0.,1.);
+    if !(x>=-4. && y>=-4. && x<SIZE.0 as f32 && y<SIZE.1 as f32 && t.is_finite()) { continue; }
+    for j in 0..p[1] {
+        for i in 0..p[1] {
+            let (xx,yy) = ((x as i32+i as i32) as usize,(y as i32+j as i32) as usize);
+            if xx>=SIZE.0 || yy>=SIZE.1 {continue;}
+            for k in 0..3 {
+                let channel = |v:u32| ((v>>(16-8*k))&255u32) as f32;
+                let v = (channel(p[3])*(1.-t)+channel(p[4])*t).round() as u8;
+                let dst = &mut self.pixels[3*(yy*SIZE.0+xx)+k];
+                *dst = if p[2]!=0 {dst.saturating_add(v)} else {v};
+            }
+        }
+    }
+}
+return Ok(());

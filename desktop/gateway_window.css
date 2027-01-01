@@ -1,0 +1,29 @@
+.window-actions {
+  display: flex;
+  flex: none;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+}
+.window-actions button {
+  width: 34px;
+  height: 31px;
+  padding: 0;
+  color: var(--soft);
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+}
+.window-actions button:hover {
+  color: white;
+  background: #283e3e;
+}
+#close:hover {
+  background: #b53947;
+}
+.window-actions svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+  margin: auto;
+}

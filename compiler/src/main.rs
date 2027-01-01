@@ -154,6 +154,25 @@ impl Compiler {
                 application::FOREIGN,
                 application::FOREIGN_MEMORY.as_str(),
                 application::CANVAS,
+                include_str!("../prompts/compute.md"),
+                include_str!("../prompts/collisions.md"),
+                include_str!("../prompts/forces.md"),
+                include_str!("../prompts/graph.md"),
+                include_str!("../prompts/tree.md"),
+                include_str!("../prompts/sparse.md"),
+                include_str!("../prompts/arena.md"),
+                include_str!("../prompts/heap.md"),
+                include_str!("../prompts/typed.md"),
+                include_str!("../prompts/managed.md"),
+                include_str!("../prompts/managed_tree.md"),
+                include_str!("../prompts/cycles.md"),
+                include_str!("../prompts/cycles_tree.md"),
+                include_str!("../prompts/nested.md"),
+                include_str!("../prompts/nested_tree.md"),
+                include_str!("../prompts/typed_tree.md"),
+                include_str!("../prompts/heap_tree.md"),
+                include_str!("../prompts/dynamic.md"),
+                include_str!("../prompts/collectives.md"),
                 application::PHYSICS,
                 application::ROW_IDS,
                 application::evolution::PROMPT,
@@ -929,6 +948,8 @@ fn execute(
                 | "export"
                 | "inspect"
                 | "verify"
+                | "gpu-export"
+                | "gpu-import"
                 | "history"
                 | "rollback"
                 | "live"
@@ -952,7 +973,10 @@ fn execute(
         root
     };
     let cache = directory(&root.join(".hush"))?;
-    if matches!(action.as_str(), "history" | "rollback" | "live") {
+    if matches!(
+        action.as_str(),
+        "gpu-import" | "gpu-export" | "history" | "rollback" | "live"
+    ) {
         return semantic::archive::command(&root, &cache, action, extra);
     }
     if action == "verify" {
@@ -964,6 +988,27 @@ fn execute(
             cache.join("manifest.json").is_file(),
             "build this project first with hushc build {project:?}"
         );
+        if extra == ["--graphics"] || extra == ["--gpu-schema"] {
+            let graph: semantic::Graph =
+                serde_json::from_slice(&fs::read(cache.join("graph.json"))?)?;
+            let graphics = graph
+                .graphics
+                .context("This build has no GPU graphics pass")?;
+            graphics.validate()?;
+            if extra == ["--gpu-schema"] {
+                let schema = match graphics.draws.as_slice() {
+                    [ir::graphics::Draw::Particles(p)] => Some(p.checkpoint_schema()?),
+                    _ => None,
+                };
+                println!(
+                    "{}",
+                    serde_json::json!({"graphics":graphics,"schema":schema})
+                );
+            } else {
+                println!("{}", serde_json::to_string(&graphics)?);
+            }
+            return Ok(());
+        }
         if extra == ["--graph"] {
             let graph = cache.join("graph.json");
             println!(
@@ -979,6 +1024,16 @@ fn execute(
         let manifest = fs::read_to_string(cache.join("manifest.json"))?;
         if extra == ["--assembly"] || extra == ["--ir"] {
             let ext = if extra == ["--ir"] { "ir" } else { "s" };
+            if ext == "ir" && cache.join("graph.json").is_file() {
+                let graph: semantic::Graph =
+                    serde_json::from_slice(&fs::read(cache.join("graph.json"))?)?;
+                if let Some(pass) = graph.graphics {
+                    println!(
+                        "// graphics/preview\n{}",
+                        serde_json::to_string_pretty(&pass)?
+                    );
+                }
+            }
             let program: Program = serde_json::from_str(&manifest)?;
             for name in program
                 .order()?
@@ -996,7 +1051,7 @@ fn execute(
         } else {
             ensure!(
                 extra.is_empty(),
-                "use hushc inspect PROJECT [--assembly|--ir|--graph]"
+                "use hushc inspect PROJECT [--assembly|--ir|--graph|--graphics|--gpu-schema]"
             );
             println!("{manifest}");
         }

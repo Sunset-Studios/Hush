@@ -74,6 +74,7 @@ pub(super) fn retain(
         }
     }
     g.session_version = c.application.is_some().then_some(1);
+    g.surface_version = c.application.is_some().then_some(1);
     seal(&base, stage, g, candidate)
 }
 
@@ -193,6 +194,8 @@ fn history(cache: &Path) -> Result<()> {
 
 struct Snapshot {
     exact: bool,
+    surface: bool,
+    graphics: bool,
     id: String,
     name: String,
     files: BTreeMap<String, Vec<u8>>,
@@ -234,10 +237,14 @@ impl Snapshot {
         );
         // Legacy workers export only their migration fields.
         let exact = g.session_version == Some(1);
+        let surface = g.surface_version == Some(1);
+        let graphics = g.graphics.is_some();
         check_saved(g, stage.path(), cases, None)?;
         files.insert("graph.json".to_string(), bytes);
         Ok(Self {
             exact,
+            surface,
+            graphics,
             id,
             name,
             files,
@@ -468,6 +475,45 @@ fn resume(cache: &Path) -> Result<(Snapshot, Worker)> {
     Ok((active, worker))
 }
 
+// Capture a coherent snapshot between ticks. Keep at most one immutable
+// payload in flight, and join it before any newer session can be committed.
+#[derive(Default)]
+struct Autosave(Option<std::thread::JoinHandle<Result<()>>>);
+
+impl Autosave {
+    fn start(&mut self, cache: &Path, active: &Snapshot, worker: &mut Worker) -> Result<()> {
+        if self.0.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(());
+        }
+        self.drain();
+        let (tick, paused, bytes) = worker.checkpoint(active.exact)?;
+        ensure!(!bytes.is_empty(), "empty automatic checkpoint");
+        let path = cache.join("session");
+        let id = active.id.clone();
+        self.0 = Some(
+            std::thread::Builder::new()
+                .name("hushc-autosave".into())
+                .spawn(move || save(&path, &session_bytes(&id, tick, paused, &bytes)))?,
+        );
+        Ok(())
+    }
+
+    fn drain(&mut self) {
+        if let Some(job) = self.0.take() {
+            match job.join() {
+                Ok(Ok(())) => (),
+                Ok(Err(error)) => eprintln!("Autosave failed: {error:#}"),
+                Err(_) => eprintln!("Autosave thread failed"),
+            }
+        }
+    }
+}
+impl Drop for Autosave {
+    fn drop(&mut self) {
+        self.drain();
+    }
+}
+
 fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
     let _live = lock(cache, "live.lock")?;
     env::set_current_dir(root)?;
@@ -482,6 +528,7 @@ fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
             (active, worker)
         }
     };
+    let mut autosave = Autosave::default();
     let mut last_save = std::time::Instant::now();
     reply(Ok(format!(
         "Live artifact {} {}",
@@ -498,7 +545,7 @@ fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
     });
     while worker.running()? {
         if last_save.elapsed() >= std::time::Duration::from_secs(5) {
-            if let Err(error) = checkpoint(cache, &active, &mut worker) {
+            if let Err(error) = autosave.start(cache, &active, &mut worker) {
                 eprintln!("Autosave failed: {error:#}");
             }
             last_save = std::time::Instant::now();
@@ -509,11 +556,34 @@ fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
             Err(_) => break,
         };
         let words = line.split_whitespace().collect::<Vec<_>>();
+        if !matches!(
+            words.first().copied(),
+            Some("surface" | "graphics" | "event" | "frame" | "status")
+        ) {
+            autosave.drain();
+        }
         if words == ["quit"] {
             break;
         }
         let result: Result<String> = (|| match words.as_slice() {
-            ["frame"] => {
+            ["surface" | "graphics"]
+                if active.surface && env::var_os("HUSHC_SURFACE").is_some() =>
+            {
+                let header = worker.surface(words[0] == "graphics" && active.graphics)?;
+                Ok(format!("{} {header}", &active.id[..16]))
+            }
+            ["event", kind, x, y, code] => {
+                ensure!(active.surface, "rebuild and reload for direct input");
+                ensure!(
+                    matches!(*kind, "down" | "up" | "move" | "keydown" | "keyup"),
+                    "unknown input"
+                );
+                let (x, y, code) = (x.parse::<u16>()?, y.parse::<u16>()?, code.parse::<u16>()?);
+                ensure!(x < 4096 && y < 4096 && code < 256, "invalid input");
+                worker.input(&format!("@{kind} {x} {y} {code}"))?;
+                Ok(format!("Applied {kind}"))
+            }
+            ["frame" | "surface" | "graphics"] => {
                 ensure!(
                     active.exact,
                     "rebuild and reload this application for preview"
@@ -572,13 +642,72 @@ fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
             Ok(message)
         }));
     }
+    autosave.drain();
     checkpoint(cache, &active, &mut worker)?;
     worker.stop();
     Ok(())
 }
 
+// Exchange the canvas payload only. Artifact identity and the session
+// checksum are always supplied locally, never taken from the preview.
+fn exchange(cache: &Path, import: bool) -> Result<()> {
+    use std::io::Read;
+    let _live = lock(cache, "live.lock")?;
+    let _guard = lock(cache, "lock")?;
+    let file = cache.join("particles.snapshot");
+    let bytes = if import {
+        ensure!(
+            file.symlink_metadata()?.is_file(),
+            "unexpected checkpoint path"
+        );
+        let mut bytes = vec![];
+        fs::File::open(&file)?
+            .take(crate::supervisor::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= crate::supervisor::MAX_BYTES,
+            "oversized checkpoint"
+        );
+        bytes
+    } else {
+        read_session(cache)?.3
+    };
+    let end = bytes
+        .iter()
+        .take(1536)
+        .position(|&b| b == b'\n')
+        .context("missing particle header")?;
+    let header = std::str::from_utf8(&bytes[..end])?;
+    let fields = header.split_ascii_whitespace().collect::<Vec<_>>();
+    let ["canvas1", tick, "1", "seconds", gas] = fields.as_slice() else {
+        anyhow::bail!("expected particle state")
+    };
+    ensure!(
+        gas.starts_with("gas1:") || gas.starts_with("gas2:"),
+        "expected particle schema"
+    );
+    let tick = tick.parse::<u32>()?;
+    if import {
+        let active = Snapshot::load(cache, published(cache)?, true)?;
+        let mut worker =
+            Worker::prepare("promote", &active.executable(), tick.into(), true, &bytes)?;
+        worker.stop();
+        save(
+            &cache.join("session"),
+            &session_bytes(&active.id, tick.into(), true, &bytes),
+        )?;
+        println!("Imported paused particle session at tick {tick}");
+    } else {
+        save(&file, &bytes)?;
+        println!("Exported particle checkpoint at tick {tick}");
+    }
+    Ok(())
+}
+
 pub fn command(root: &Path, cache: &Path, action: &str, args: &[String]) -> Result<()> {
     match (action, args) {
+        ("gpu-import", []) => exchange(cache, true),
+        ("gpu-export", []) => exchange(cache, false),
         ("live", []) => live(root, cache, false),
         ("live", [flag]) if flag == "--fresh" => live(root, cache, true),
         ("history", []) => {

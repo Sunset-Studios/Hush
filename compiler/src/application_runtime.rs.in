@@ -118,6 +118,8 @@ mod application {
     }
 
     /* live supervisor */
+    /* compute program */
+    /* preview surface */
 
     fn session(managed: bool) -> Result<(), String> {
         let mut w = World::create()?;
@@ -145,15 +147,47 @@ mod application {
         let rx = commands();
         let mut last = Instant::now();
         let mut display = Instant::now();
+        let mut surface = None;
+        let mut requested = None;
+        let mut presented = None;
+        let mut last_frame = Instant::now();
+        let terminal = !managed || std::env::var_os("HUSHC_SURFACE").is_none();
         let mut elapsed = Duration::ZERO;
         let mut view = String::with_capacity(2300);
+        let step = Duration::from_secs_f64(DT);
         eprint!("\x1b[2J");
         loop {
-            while let Ok(line) = rx.try_recv() {
+            // Wake immediately on a preview or input command. Subtract time
+            // spent on Metal work so the next fixed tick keeps its deadline.
+            // When a live preview is one tick behind, give its IPC request
+            // up to five periods to collect that tick. Bound the delay by
+            // accumulated time so a hidden or disconnected view never stalls
+            // the simulation. A request wakes the worker immediately.
+            let deadline = |tick| {
+                if presented.is_some() && presented != Some(tick) && last_frame.elapsed() < step * 6 {
+                    step * 6
+                } else { step }
+            };
+            let wait = if paused {
+                Duration::from_millis(33)
+            } else {
+                deadline(w.tick).saturating_sub(elapsed + last.elapsed())
+            };
+            let mut pending = match rx.recv_timeout(wait) {
+                Ok(line) => Some(line),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            while let Some(line) = pending.take().or_else(|| rx.try_recv().ok()) {
                 match line.trim() {
                     "quit" => return Ok(()),
                     command if managed && command.starts_with("__hush_input ") => {
-                        match w.action(&command[13..]) {
+                        let input = &command[13..];
+                        let result = match input.strip_prefix('@') {
+                            Some(event) => direct_input(&mut w, event),
+                            None => w.action(input),
+                        };
+                        match result {
                             Ok(()) => println!("accepted"),
                             Err(error) => println!("rejected {error}"),
                         }
@@ -161,6 +195,11 @@ mod application {
                     "__hush_status" if managed => {
                         println!("pid {} tick {} paused {paused}", std::process::id(), w.tick);
                     }
+                    "__hush_surface" if managed => requested = Some(false),
+                    "__hush_graphics" if managed => {
+                        requested = Some(true);
+                        /* request vertices */
+                    },
                     "__hush_frame" if managed => {
                         w.draw()?;
                         let (width,height) = SIZE;
@@ -181,11 +220,18 @@ mod application {
                         if !live::freeze(&w, paused, &line, &rx)? {
                             return Ok(());
                         }
-                        last = Instant::now();
-                        display = last;
+                        // A non-pausing autosave is part of elapsed simulation
+                        // time. Only exclude time spent frozen for migration.
+                        if line.trim() != "__hush_save" {
+                            last = Instant::now();
+                            display = last;
+                        }
                     }
                     "reload" => return snapshot(&w),
-                    "pause" => paused = !paused,
+                    "pause" => {
+                        paused = !paused;
+                        last = Instant::now();
+                    }
                     "reset" => w = World::create()?,
                     "" => {}
                     command => w.interactive(command),
@@ -196,16 +242,38 @@ mod application {
                 elapsed += (now - last).min(Duration::from_millis(100));
             }
             last = now;
-            while elapsed >= Duration::from_secs_f64(DT) {
+            while !paused && elapsed >= step {
+                // Deliver a waiting frame before catching up. Remaining time
+                // gives the next pass a zero timeout without dropping ticks.
+                if elapsed < deadline(w.tick) ||
+                    (requested.is_some() && presented.is_some() && presented != Some(w.tick)) {
+                    break;
+                }
                 w.step()?;
-                elapsed -= Duration::from_secs_f64(DT);
+                elapsed -= step;
+                // Recheck the channel after each visible tick. GPU waits
+                // can span a refresh, leaving a new request in the queue.
+                if presented.is_some() && last_frame.elapsed() < step * 6 {
+                    break;
+                }
             }
-            if display.elapsed() >= Duration::from_millis(33) {
+            // Service early display requests after the next fixed update.
+            // Paused worlds can still change through input without a tick.
+            if requested.is_some() && (paused || presented != Some(w.tick)) {
+                let graphics = requested.take().unwrap();
+                match render_surface(&mut surface, &mut w, paused, graphics) {
+                    Ok(()) => {
+                        presented = Some(w.tick);
+                        last_frame = Instant::now();
+                    }
+                    Err(reason) => println!("rejected {}", reason.lines().next().unwrap_or("surface error")),
+                }
+            }
+            if terminal && display.elapsed() >= Duration::from_millis(33) {
                 w.preview(&mut view)?;
                 eprint!("{view}\x1b[0m");
                 display = now;
             }
-            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
