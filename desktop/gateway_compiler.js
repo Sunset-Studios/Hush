@@ -576,6 +576,7 @@ export class CompilerDaemon {
   async stop() {
     this.stopped = true;
     if (this.child) {
+      this.child.ref();
       this.child.kill();
       await this.closed;
     }

@@ -3,6 +3,191 @@
 Start with [your first program](README.md). This guide covers algorithm discovery,
 incremental builds, verification, native targets and the Tidepool path tracer.
 
+## Compare native algorithms
+
+Open [pairs](examples/pairs/Project.md) in Hush and send `/hushc build`.
+Try `/hushc run [4,4,4,7]`. The result should be `[3]`. For offline
+CLI playback, run `hushc run compiler/examples/pairs '[4,4,4,7]'` from the
+checkout. The example includes a Qwen-generated lock from Apple Silicon.
+
+To compete on another task, write `Project.md` with two sections.
+
+```md
+## Synthesize
+
+Count pairs of distinct positions with equal values. Count each pair once.
+All values are between 0 and 15 inclusive.
+
+## Examples
+
+[] gives [0]
+[0,15,0,15] gives [2]
+[1,1,1,1] gives [6]
+```
+
+The first Phase 5.3 interface takes an array of signed 64-bit integers and
+returns one signed integer. Include 2–128 cases with at least two different
+inputs, each at most 16,384 values long. Choose representative sizes and
+boundary cases. Only the task and strategy prompt go to the model.
+Keep additional checks in a separate `# Verification` file under `## run`.
+
+hushc tries up to four proposals for `int solve()` behind a fixed `run`
+entry point. Each proposal can define its own helpers, fixed local arrays
+and linked records in the restricted typed language. The compiler type-checks
+and lowers these definitions to native units in isolation. It rejects duplicate
+IR, faults and failed checks, including obligations retained from previous builds.
+If fewer than two distinct implementations pass, the build fails and the
+previous program remains available.
+
+The score is the median of nine suite totals after one warmup, measured
+around the native calls on the Examples inputs. Verification-only inputs
+do not affect the score. Timings exclude process startup and input parsing.
+The faster candidate goes through normal build verification before publication.
+Example checks cannot prove equivalence on unseen inputs, and small timing
+differences can reflect noise.
+
+Hush stores proposals, IR hashes, rejection reasons, timings in nanoseconds
+and the zero-based winner in `.hush/hushc.lock`. Repeated builds reuse the
+winner and recheck it. Use `/hushc rebuild` to compete again, including after
+switching hardware. To run the live test with a local Qwen endpoint on port
+18085 on Apple Silicon, set `HUSHC_BIN` to the absolute compiler path and run
+`HUSHC_SCENE=synthesis node tools/tests/hushc_live.mjs --direct`.
+
+## Compete inside a typed program
+
+Open the [tiered tariff project](examples/rates/Project.md) in Hush and send
+`/hushc build` followed by `/hushc run [1.5, 2.5]`. The first rate applies once.
+The second applies three times, so the total is 9. For offline CLI playback,
+run `hushc run compiler/examples/rates '[1.5,2.5]'` from the repository root.
+
+A `Host` section fixes a caller. A `Compete` section gives the signature and
+behavior of a function that can change along with its private helpers.
+For example, use this in `Project.md`.
+
+```md
+## Host double run()
+
+Start a double total at 0.0. At each index i add charge(i + 1, input[i]).
+Return the total. The existing charge function returns a double.
+
+## Compete double charge(int n, double rate)
+
+Sum k times rate for every integer k from 1 to n inclusive.
+
+## Differential
+
+permutations
+
+## Examples
+
+[] gives [0]
+[1,2,3] gives [25]
+```
+
+Add [independent checks](examples/rates/Checks.md) in another file, for
+example `Checks.md`.
+
+```md
+# Verification
+
+## run
+
+- [0,0,-0.5] -> [-3]
+```
+
+Each competing function must execute both in the timed examples and on at
+least one independent input. Neither suite is sent to the model. The optional
+`Differential` section generates up to eight distinct reversed or rotated
+inputs. Enable it only if the transformed inputs remain valid. The first
+verified implementation supplies expected results for these additional cases.
+Competing implementations must agree with those results, which are saved
+and rechecked on publication. Differential agreement can miss a shared bug.
+Keep independent checks with known answers even when using permutations.
+
+For each site, hushc compiles the complete program and counts calls to the
+target. Subsequent proposals receive the verified function, call count,
+workload size, maximum input length and median native suite time. A frequently
+called function gets a different optimization prompt from a function called
+once per input. The score includes callers and downstream work. Verification
+and differential cases are excluded from timing. The compiler rejects
+unreachable private helpers and external calls into them.
+
+Use multiple `Compete` headings to optimize several regions. The compiler
+seeds each one, then selects replacements one region at a time in heading
+name order. Results in `.hush/hushc.lock` describe the host at each step.
+Changing the profile examples or checks starts another search. Use
+`/hushc rebuild` to force a fresh competition.
+
+This path supports single-worker native section projects. Function boundaries
+can mix integer, double and typed record-pointer arguments and results.
+Use `## Host struct Pair` to declare a shared record layout. The external
+`run()` interface still consumes one numeric array and returns one numeric
+value. Regions have a single function entry point. Arbitrary instruction
+ranges, GPU passes and parallel workers are outside this interface.
+
+For live testing with Qwen on Apple Silicon, use the same endpoint and
+`HUSHC_BIN` setup as the pairs example, then run
+`HUSHC_SCENE=regions node tools/tests/hushc_live.mjs --direct`.
+
+## Optimize from real runs
+
+Open the [automatic tariff project](examples/automatic/Project.md) in Hush.
+Its `Project.md` includes `## Optimize` with the value `automatic`, typed
+`## Host` functions and `## Examples`. Keep an independent `## run` case
+in a separate [verification file](examples/automatic/Checks.md).
+Automatic selection replaces manual `## Compete` headings for this project.
+
+Send four commands in Hush, one per turn.
+
+```text
+/hushc run [1,2,3,4,5,6]
+/hushc run [1.5,2.5,3,4]
+/hushc run [2,5,6,8,9]
+/hushc run [1.5,2.5]
+```
+
+The fourth command uses the first three successful executions to evaluate
+a change before running its own input. Each subsequent group of three
+successful runs gives hushc another opportunity to tune. A native build
+can also consume a full window. The compiler does the work synchronously,
+so a tuning turn can take longer while the model responds and candidates
+compile. No extra process needs to remain active between turns.
+
+**Local data.** Opting in stores up to three numeric input and output pairs
+in `.hush/workload.json`. They are saved in plaintext on the project machine.
+Use this mode only for data suitable for local replay. The model receives
+selected function definitions and aggregate counts. Raw samples are excluded
+from prompts, archived verification cases and the winner lock. The window
+belongs to a specific locked revision. Delete `.hush/workload.json` to clear it.
+To stop collection, remove the Optimize section and convert Host headings
+to ordinary project sections or use an offline build. Model-backed CLI
+`hushc run` and Hush `/hushc run` collect samples. Running the binary directly
+does not write samples. CLI playback of the supplied winner works with
+`hushc run compiler/examples/automatic '[1.5,2.5]'`.
+
+**How selection works.** A private native replay counts function entries
+and loop-condition visits. These counts estimate work. They are not elapsed
+time. The compiler selects a busy function and can fuse a helper that has
+a single caller. Shared helpers retain their external signature. For a
+simple arithmetic return, hushc can inline a model-synthesized expression
+using typed local bindings. Otherwise the model can propose a complete
+replacement for the caller. All proposals go through the typed frontend.
+
+The compiler checks examples, independent and retained obligations, optional
+differential probes and the recorded results. It benchmarks uninstrumented
+function bodies on the three real inputs using the median of nine native
+suite totals after warmup. Only a reduction greater than 5% qualifies.
+The original implementation competes again after promotion, so a change in
+workload can bring it back. Finite checks cannot guarantee correctness on
+every future input. See `automatic.last` in `.hush/hushc.lock` for the chosen
+path, work estimates, rejected proposal count and timing in nanoseconds.
+
+The current implementation supports single-worker numeric Host functions,
+one definition per section. It optimizes one function or caller–callee pair
+per window. It does not watch standalone binaries, canvas frames or GPU
+kernels. For the Apple Silicon live test with the local Qwen setup above,
+run `HUSHC_SCENE=automatic node tools/tests/hushc_live.mjs --direct`.
+
 ## Discover an algorithm
 
 Create a folder containing only `Goal.md`. Give the model a result to achieve
@@ -155,8 +340,9 @@ if setup fails. Set `HUSHC_BIN` to an absolute path to skip installation.
 
 1. Choose **New project**, give it a name, then choose a **parent** folder.
    Hush creates a new subfolder. **Open folder** selects an existing project.
-2. **Scoreboard** and **Pendulum** include saved compiler plans. Run Scoreboard
-   with `[8,5,2]` to get `[15]`. Build Pendulum, then open **Preview**.
+2. **Tidepool** includes a saved compiler plan. Run it with `[1]` for a one-sample
+   render that returns the pixel count `[230400]`. Use **Export file** to
+   [render the full image](#render-tidepool) as a PPM file.
    **Custom brief** starts a canvas, numeric project or multi-step goal.
 3. Choose a connected **Build model** to interpret a new description.
    Refresh the menu after connecting a model in Hush. **Saved plan only**

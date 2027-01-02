@@ -34,66 +34,9 @@
           <p>Start with a working example or describe your idea in plain English.</p>
         </div>
         <div id="templates">
-          <button data-template="pendulum" class="picked" aria-pressed="true">
-            <svg viewBox="0 0 244 136" aria-hidden="true">
-              <defs>
-                <radialGradient id="orb" cx=".3" cy=".18" r=".8">
-                  <stop stop-color="#e8fff5" />
-                  <stop offset=".33" stop-color="#68f8ca" />
-                  <stop offset="1" stop-color="#128a79" />
-                </radialGradient>
-                <linearGradient id="trail">
-                  <stop stop-color="#55d2bb" stop-opacity="0" />
-                  <stop offset="1" stop-color="#92ffdf" />
-                </linearGradient>
-              </defs>
-              <g fill="none" stroke="url(#trail)">
-                <path d="M16 35Q54 141 176 107" stroke-width="2" />
-                <path d="M48 14Q61 134 176 107" opacity=".45" />
-                <path d="M4 67Q106 143 176 107" opacity=".28" />
-              </g>
-              <g stroke="#75f4c5" stroke-dasharray="2 5" fill="none" opacity=".5">
-                <path d="M111 24V116M30 68Q117 179 214 58" />
-              </g>
-              <path d="M111 24L178 103" stroke="#9afdda" stroke-width="2" />
-              <circle cx="111" cy="24" r="9" fill="#153d3c" stroke="#65c9b2" />
-              <circle cx="111" cy="24" r="3" fill="#b0ffe0" />
-              <g fill="url(#orb)">
-                <circle cx="178" cy="103" r="17" />
-                <circle cx="143" cy="113" r="11" opacity=".38" />
-                <circle cx="112" cy="113" r="8" opacity=".18" />
-              </g>
-            </svg>
-            <strong>Pendulum</strong><small>Live physics playground</small>
-          </button>
-          <button data-template="scores">
-            <svg viewBox="0 0 244 136" aria-hidden="true">
-              <defs>
-                <linearGradient id="bars" x2="0" y2="1">
-                  <stop stop-color="#9daeff" />
-                  <stop offset="1" stop-color="#425ec5" stop-opacity=".22" />
-                </linearGradient>
-              </defs>
-              <g fill="url(#bars)">
-                <rect x="44" y="87" width="26" height="32" rx="3" />
-                <rect x="85" y="63" width="26" height="56" rx="3" />
-                <rect x="126" y="74" width="26" height="45" rx="3" />
-                <rect x="167" y="44" width="26" height="75" rx="3" />
-              </g>
-              <path
-                d="M12 89L57 74L98 48L139 61L180 26L234 12"
-                stroke="#adbfff"
-                fill="none"
-                stroke-width="2"
-              />
-              <g fill="#dee9ff">
-                <circle cx="57" cy="74" r="4" />
-                <circle cx="98" cy="48" r="4" />
-                <circle cx="139" cy="61" r="4" />
-                <circle cx="180" cy="26" r="5" />
-              </g>
-            </svg>
-            <strong>Scoreboard</strong><small>Run a numeric example</small>
+          <button data-template="tidepool" class="picked" aria-pressed="true">
+            <img src="../compiler/examples/tidepool/preview.png" alt="" />
+            <strong>Tidepool</strong><small>Render a sunlit scene with a path tracer</small>
           </button>
           <button data-template="blank">
             <svg viewBox="0 0 244 136" aria-hidden="true">
@@ -125,7 +68,7 @@
         <form id="start">
           <div class="row">
             <label class="grow"
-              >Project name<input id="name" required maxlength="90" value="Pendulum"
+              >Project name<input id="name" required maxlength="90" value="Tidepool"
             /></label>
             <label id="type" hidden
               >Program type<select id="kind">

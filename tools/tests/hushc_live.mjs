@@ -1,3 +1,4 @@
+import { automatic_test, regions_test, synthesis_test } from "./hushc_live_synthesis.mjs";
 import { goal_test } from "./hushc_live_ember.mjs";
 import { grid_test } from "./hushc_live_grid.mjs";
 import { energy_test } from "./hushc_live_brief.mjs";
@@ -42,6 +43,9 @@ async function run() {
       apiBase: endpoint + "/v1",
     });
   }
+  if (process.env.HUSHC_SCENE === "automatic") return automatic_test(gateway, model, root);
+  if (process.env.HUSHC_SCENE === "regions") return regions_test(gateway, model, root);
+  if (process.env.HUSHC_SCENE === "synthesis") return synthesis_test(gateway, model, root);
   if (process.env.HUSHC_SCENE === "ember") {
     await goal_test(gateway, model, root, native, "eclipse");
     await goal_test(gateway, model, root, native, "readme");

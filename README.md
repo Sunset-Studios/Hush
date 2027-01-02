@@ -18,8 +18,8 @@ You can also open it from **Projects**, the tray icon’s right-click menu or
 Install Rust 1.89+ and a native C toolchain first. Set `HUSHC_BIN` to an
 absolute path to use an existing compiler and skip installation.
 
-Start with **Scoreboard → Create project → Run** or
-**Pendulum → Create project → Build → Preview**. Press **⌘K** (Ctrl+K)
+Start with **Tidepool → Create project → Run** to test the path tracer offline,
+or choose **Custom brief** to write your own project. Press **⌘K** (Ctrl+K)
 to search [commands and tools](compiler/REFERENCE.md#use-the-hushc-workbench).
 
 [hushc](compiler/README.md) is an experimental general-purpose agentic compiler.
@@ -27,6 +27,12 @@ Write a short paragraph in `Project.md` describing the inputs, the rule and
 examples in plain English. A model
 proposes the implementation. hushc generates native code and checks it against
 your examples and saved requirements on every build.
+
+Try [counting equal pairs](compiler/examples/pairs/Project.md) with `/hushc build`.
+The [Synthesize section](compiler/REFERENCE.md#compare-native-algorithms) asks the model for competing algorithms and data structures. Hush checks each implementation on private examples, times the native code and saves the fastest verified choice.
+In a larger program, [mark a function for competition](compiler/REFERENCE.md#compete-inside-a-typed-program) to optimize its implementation and private helpers while preserving the caller. Try the [tiered tariff example](compiler/examples/rates/Project.md) with `/hushc run [1.5, 2.5]` to get `[9]`.
+For [automatic optimization](compiler/REFERENCE.md#optimize-from-real-runs), open the [automatic tariff project](compiler/examples/automatic/Project.md). With this opt-in setting, hushc saves three recent runs locally and uses them to find expensive calls, combine functions and benchmark a replacement on the next run or build.
+
 You can also describe [interactive 2D apps](compiler/REFERENCE.md#build-a-canvas-app)
 in `Canvas.md` or `Application.md`, query nearby records and run the result
 in a terminal or SDL2 window. A canvas can [read objects by index across named collections](compiler/REFERENCE.md#read-objects-across-collections).

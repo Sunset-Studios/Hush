@@ -44,6 +44,7 @@ struct Assembly {
 }
 
 struct Compiler {
+    tracking: Option<String>,
     application: Option<application::Plan>,
     properties: semantic::Requests,
     evolution: semantic::Evolution,
@@ -1105,6 +1106,7 @@ fn execute(
         .as_ref()
         .is_some_and(|name| fs::read_to_string(&marker).ok().as_ref() != Some(name));
     let mut compiler = Compiler {
+        tracking: None,
         application: None,
         properties: Default::default(),
         evolution: Default::default(),
@@ -1158,7 +1160,20 @@ fn execute(
                 cmd.args(&rest[1..]);
             }
         }
-        if bridge {
+        if compiler.tracking.is_some() {
+            let result = native::command(&mut cmd)?;
+            if let [name, values] = cmd.get_args().collect::<Vec<_>>().as_slice()
+                && *name == "run"
+                && let Err(error) = compiler.record_workload(values.to_str().unwrap(), &result)
+            {
+                compiler.event(format!("Workload sample skipped: {error}"));
+            }
+            if bridge {
+                compiler.event(result)
+            } else {
+                print!("{result}")
+            }
+        } else if bridge {
             compiler.event(native::command(&mut cmd)?)
         } else {
             std::process::exit(cmd.status()?.code().unwrap_or(1))

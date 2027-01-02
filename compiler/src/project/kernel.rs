@@ -20,7 +20,7 @@ struct Search {
     reviews: BTreeMap<usize, String>,
 }
 
-fn extract(answer: &str) -> Result<&str> {
+pub(super) fn extract(answer: &str) -> Result<&str> {
     let text = answer
         .rsplit_once("</think>")
         .map_or(answer, |(_, text)| text)

@@ -106,6 +106,232 @@ async function setup(t) {
   return { project, gateway, input, events, run };
 }
 
+test(
+  "typed synthesis checks private obligations and keeps the winner on failed rebuild",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    await writeFile(
+      path.join(project, "Project.md"),
+      "## Synthesize\nSum the input.\n## Examples\n[] gives [0]\n[97] gives [97]"
+    );
+    await writeFile(path.join(project, "Checks.md"), "# Verification\n## run\n- [10,41] -> [51]");
+    input.messages[0].content = "/hushc build";
+    const scan = "int solve(){int s=0;for(int i=0;i<length;i++){s+=input[i];}return s;}";
+    const answers = [
+      "int solve(){if(length==0){return 0;}return input[0];}",
+      scan,
+      scan,
+      "struct Item { int value; Item *next; }; int sum(Item *p){if(p==NULL){return 0;}return p->value+sum(p->next);} int solve(){Item *p=NULL; for(int i=0;i<length;i++){Item *q=alloc(Item);q->value=input[i];q->next=p;p=q;}return sum(p);}",
+    ];
+    let requests = 0;
+    gateway.request = async (_, body) => {
+      requests++;
+      assert.doesNotMatch(body.messages.at(-1).content, /97|41/);
+      return { choices: [{ message: { content: answers.shift() ?? "int solve(){return 0;}" } }] };
+    };
+    await run();
+    const lockfile = path.join(project, ".hush/hushc.lock");
+    const executable = path.join(project, "build/program");
+    const lock = await readFile(lockfile, "utf8");
+    const binary = await readFile(executable);
+    const { winner, trials } = JSON.parse(lock);
+    assert.equal(requests, 4);
+    assert.match(trials[0].error, /51/);
+    assert.match(trials[2].error, /duplicate typed IR/);
+    assert.equal(trials[winner].median_ns, Math.min(trials[1].median_ns, trials[3].median_ns));
+    input.messages[0].content = "/hushc rebuild";
+    await assert.rejects(run, /need two distinct verified/);
+    assert.equal(await readFile(lockfile, "utf8"), lock);
+    assert.deepEqual(await readFile(executable), binary);
+  }
+);
+
+test(
+  "profiled competitions isolate typed helpers and reject private and differential failures",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    await writeFile(
+      path.join(project, "Project.md"),
+      [
+        "## Host double run()",
+        "Apply weight to first input and adjusted length.",
+        "## Compete double weight(double x, int factor)",
+        "Multiply x by factor.",
+        "## Compete int adjust(int n)",
+        "Increment n.",
+        "## Differential",
+        "permutations",
+        "## Examples",
+        "[2,3] gives [6]",
+        "[1] gives [2]",
+      ].join("\n")
+    );
+    input.messages[0].content = "/hushc build";
+    const answers = [
+      "double run(){return weight(input[0],adjust(length));}",
+      "double weight(double x,int factor){return x*factor;}",
+      "int adjust(int n){return n+1;}",
+      "double weight(double x,int factor){if(x<0){return 0;}return x*factor;}",
+      "double weight(double x,int factor){if(x==3){return 0;}return x*factor;}",
+      "double weight(double x,int factor){return scale(x,factor);} double scale(double a,int n){return n*a;}",
+      "double adjust(int n){return n+1;}",
+      "int adjust(int n){return n+1;} int dead(){return 0;}",
+      "int adjust(int n){return inc(n);} int inc(int k){return k+1;}",
+    ];
+    const prompts = [];
+    gateway.request = async (_, body) => {
+      const prompt = body.messages.at(-1).content;
+      assert.doesNotMatch(prompt, /123\.25|493|\[2,3\]/);
+      prompts.push(prompt);
+      return { choices: [{ message: { content: answers.shift() } }] };
+    };
+    await assert.rejects(run, /independent run case/);
+    assert.equal(prompts.length, 0);
+    await writeFile(
+      path.join(project, "Private.md"),
+      "# Verification\n## run\n- [-123.25,2,3] -> [-493]"
+    );
+    await run();
+    const report = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+    assert.deepEqual(report.probes, [[[3, 2], [9]]]);
+    const { weight, adjust } = report.regions;
+    assert.match(weight.trials[1].error, /493/);
+    assert.match(weight.trials[2].error, /differential mismatch/);
+    assert.match(adjust.trials[1].error, /expected int adjust/);
+    assert.match(adjust.trials[2].error, /unused private helper/);
+    for (const region of [weight, adjust]) {
+      assert.equal(region.trials[0].calls, 2);
+      assert.equal(region.trials[3].calls, 2);
+      assert.equal(
+        region.trials[region.winner].median_ns,
+        Math.min(region.trials[0].median_ns, region.trials[3].median_ns)
+      );
+    }
+    assert.match(prompts[3], /Native profile: 2 calls/);
+    assert.match(prompts[6], /Native profile: 2 calls/);
+    await run();
+    assert.equal(prompts.length, 9);
+  }
+);
+
+test(
+  "competing record results keep the caller and nominal layout fixed",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    await writeFile(
+      path.join(project, "Project.md"),
+      [
+        "## Host struct Pair",
+        "Two integer fields a and b.",
+        "## Host int run()",
+        "Combine the fields as ten times a plus b.",
+        "## Compete Pair *parts(int n)",
+        "Return quotient and remainder on division by ten.",
+        "## Examples",
+        "[61] gives [61]",
+        "[0] gives [0]",
+      ].join("\n")
+    );
+    await writeFile(path.join(project, "Checks.md"), "# Verification\n## run\n- [123] -> [123]");
+    input.messages[0].content = "/hushc build";
+    const answers = [
+      "int run(){Pair *p=parts(input[0]); return 10*p->a+p->b;}",
+      "struct Pair { int a; int b; };",
+      "Pair *parts(int n){Pair *p=alloc(Pair);p->a=n/10;p->b=n%10;return p;}",
+      "Pair *parts(int n){Pair *p=alloc(Pair);p->a=n/10;p->b=n-p->a*10;return p;}",
+    ];
+    gateway.request = async () => ({ choices: [{ message: { content: answers.shift() } }] });
+    await run();
+    const { regions } = JSON.parse(await readFile(path.join(project, ".hush/hushc.lock"), "utf8"));
+    assert.deepEqual(
+      regions.parts.trials.map((t) => t.calls),
+      [2, 2]
+    );
+  }
+);
+
+test(
+  "automatic profiling fuses a hot edge and keeps workload values local across tuning cycles",
+  { skip: !can_build },
+  async (t) => {
+    const { gateway, project, input, run } = await setup(t);
+    await rm(path.join(project, "Math.md"));
+    await writeFile(
+      path.join(project, "Project.md"),
+      [
+        "## Optimize",
+        "automatic",
+        "## Host int run()",
+        "Call work on the first input.",
+        "## Host int work(int n)",
+        "Count to n.",
+        "## Examples",
+        "[4] gives [4]",
+        "[6] gives [6]",
+      ].join("\n")
+    );
+    await writeFile(path.join(project, "Checks.md"), "# Verification\n## run\n- [1234] -> [1234]");
+    const answers = [
+      "int run(){return work(input[0]);}",
+      "int work(int n){int x=0;for(int i=0;i<n;i++){x++;}return x;}",
+      "int work(int n){return n;}",
+    ];
+    const prompts = [];
+    gateway.request = async (_, body) => {
+      prompts.push(body.messages.at(-1).content);
+      return {
+        choices: [
+          {
+            message: {
+              content: answers.shift() ?? "int run(){if(input[0]>5000){return 0;}return input[0];}",
+            },
+          },
+        ],
+      };
+    };
+    const cache = path.join(project, ".hush");
+    const report = async () => JSON.parse(await readFile(path.join(cache, "hushc.lock"), "utf8"));
+    for (const n of [7001, 7011, 7021, 7031, 7041, 7051, 7061]) {
+      input.messages[0].content = "/hushc run [" + n + "]";
+      const result = await run();
+      assert.equal(result.choices[0].message.content.trim().split("\n").at(-1), "[" + n + "]");
+      if (n === 7021) {
+        const w = JSON.parse(await readFile(path.join(cache, "workload.json"), "utf8"));
+        assert.equal(w.samples.length, 3);
+      }
+      if (n === 7031) {
+        const { automatic } = await report();
+        assert.deepEqual(automatic.last.path, ["run", "work"]);
+        assert.equal(automatic.last.work.work, 21039);
+        assert.equal(automatic.last.selected, "synthesized");
+        assert.equal(automatic.epoch, 1);
+        assert.deepEqual(Object.keys(automatic.active), ["Host int run()"]);
+      }
+    }
+    const lock = await report();
+    assert.equal(lock.automatic.epoch, 2);
+    assert.equal(lock.automatic.last.selected, "incumbent");
+    assert.equal(lock.automatic.last.rejected, 3);
+    assert.equal(prompts.length, 6);
+    assert.doesNotMatch(prompts.join("\n"), /70[0-6]1|1234/);
+    assert.doesNotMatch(JSON.stringify(lock), /\[70[0-6]1\]/);
+    assert.doesNotMatch(await readFile(path.join(cache, "cases"), "utf8"), /70[0-6]1/);
+    await writeFile(path.join(cache, "workload.json"), "malformed");
+    await run();
+    assert.equal(prompts.length, 6);
+    assert.equal(
+      JSON.parse(await readFile(path.join(cache, "workload.json"), "utf8")).samples.length,
+      1
+    );
+  }
+);
+
 const manifest = {
   name: "math",
   invariants: [],
