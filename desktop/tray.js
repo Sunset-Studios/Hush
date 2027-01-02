@@ -75,12 +75,26 @@ async function open_panel(state, hidden = false) {
         waiting: "A task needs your input",
         blocked: "A task is blocked",
         completed: "Task completed",
+        reply: "Your reply is ready",
+        conflict: "Your project has unresolved Git conflicts",
+        paused: "A session paused and needs attention",
         failed: "A task failed",
       };
       if (!Object.hasOwn(labels, outcome)) return;
-      const notification = new Notification({ title: "Hush", body: labels[outcome], silent: true });
-      notification.on("click", () => request_open_panel(state));
-      notification.show();
+      try {
+        const notification = new Notification({
+          title: "Hush",
+          body: labels[outcome],
+          silent: true,
+        });
+        notification.on("click", () => request_open_panel(state));
+        notification.on("failed", (_, error) =>
+          console.warn("Session notification failed:", error)
+        );
+        notification.show();
+      } catch (error) {
+        console.warn("Session notification unavailable:", error);
+      }
     });
     panel.on("blur", () => panel.hide());
     panel.webContents.ipc.on("hush:hide-panel", () => panel.hide());

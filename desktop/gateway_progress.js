@@ -33,3 +33,11 @@ export function apply_progress(turn, event) {
   } else if (state === "running" || steps.at(-1)?.state !== "running") steps.push(event);
   else steps[steps.length - 1] = event;
 }
+
+export function new_question(previous, event) {
+  return (
+    event.state === "task" &&
+    event.task.status === "waiting_for_user" &&
+    (previous?.status !== "waiting_for_user" || previous.question_id !== event.task.question_id)
+  );
+}

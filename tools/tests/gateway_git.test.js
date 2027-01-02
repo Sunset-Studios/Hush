@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  has_conflicts,
   local_branches,
   project_files,
   remote_branches,
@@ -387,4 +388,19 @@ test("pull refuses to overwrite divergent commits", async (t) => {
     await assert.rejects(select_branch(project, { action: "pull", branch }));
     assert.equal(git(project, "rev-parse", branch), local);
   }
+});
+
+test("conflicts require unresolved index entries, not ordinary changes", async (t) => {
+  const { project } = repositories(t);
+  writeFileSync(join(project, "file"), "local");
+  git(project, "add", "file");
+  assert.equal(await has_conflicts(project), false);
+  const blob = git(project, "rev-parse", ":file");
+  execFileSync("git", ["update-index", "--index-info"], {
+    cwd: project,
+    input: `0 ${"0".repeat(blob.length)}\tfile\n100644 ${blob} 2\tfile\n`,
+  });
+  assert.equal(await has_conflicts(project), true);
+  git(project, "add", "file");
+  assert.equal(await has_conflicts(project), false);
 });
