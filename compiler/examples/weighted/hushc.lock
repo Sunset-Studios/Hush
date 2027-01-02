@@ -1,0 +1,145 @@
+{
+  "fingerprint": "19abb698dcae357d487439b89380a329ef4738ff65f517728c54539e04fd0d47",
+  "plan": {
+    "particles": {
+      "graph": {
+        "spacing": 32,
+        "passes": [
+          {
+            "op": "kernel",
+            "name": "lift",
+            "steps": [
+              {
+                "mul": [
+                  "u",
+                  "mass",
+                  2.0
+                ]
+              },
+              {
+                "store": [
+                  "index",
+                  "u",
+                  0.0
+                ]
+              }
+            ]
+          },
+          {
+            "op": "kernel",
+            "name": "acceleration",
+            "steps": [
+              {
+                "load": [
+                  "ax",
+                  "ay",
+                  "lift",
+                  "index"
+                ]
+              },
+              {
+                "mul": [
+                  "q",
+                  "ax",
+                  0.00390625
+                ]
+              },
+              {
+                "store": [
+                  "index",
+                  "q",
+                  "ay"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "collections": [
+        {
+          "name": "light",
+          "count": 50000,
+          "mass": 1.0
+        },
+        {
+          "name": "heavy",
+          "count": 50000,
+          "mass": 2.0,
+          "end_mass": 3.0
+        }
+      ],
+      "kernels": [
+        {
+          "on": "*",
+          "from": null,
+          "instructions": [
+            [
+              "mul",
+              {
+                "Reg": 2
+              },
+              {
+                "Constant": -0.0625
+              }
+            ],
+            [
+              "mul",
+              {
+                "Reg": 3
+              },
+              {
+                "Constant": -0.0625
+              }
+            ]
+          ],
+          "force": [
+            {
+              "Reg": 7
+            },
+            {
+              "Reg": 8
+            }
+          ]
+        }
+      ],
+      "buffers": {
+        "position_velocity": {
+          "elements": 100000
+        },
+        "seed": 1977,
+        "speed_per_second": 36.0
+      },
+      "partition": {
+        "cell_pixels": 8
+      },
+      "collisions": {
+        "radius": 1,
+        "restitution": 0.92
+      },
+      "velocity_colors": [
+        [
+          33,
+          198,
+          230
+        ],
+        [
+          255,
+          115,
+          70
+        ]
+      ]
+    },
+    "width": 1280,
+    "height": 720,
+    "background": "050918",
+    "count": 1,
+    "init": {
+      "seconds": 0
+    },
+    "update": {
+      "seconds": "seconds+dt"
+    },
+    "actions": {},
+    "draw": []
+  }
+}

@@ -7,6 +7,7 @@
   "main": "desktop/main.js",
   "scripts": {
     "postinstall": "node tools/prepare_pty.js && node tools/build_metal.js",
+    "build:gravity": "rustc --edition=2021 --crate-type=cdylib --target wasm32-unknown-unknown -C target-feature=+simd128 -C opt-level=3 -C panic=abort -C strip=symbols compiler/portable/src/gravity_wasm.rs -o compiler/portable/gravity.wasm",
     "build:metal": "node tools/build_metal.js",
     "cook": "node tools/texture_importer.js --apply && node tools/fragment_preprocessor.js && node tools/shader_preprocessor.js && node tools/meshlet_preprocessor.js && node tools/sbvh_preprocessor.js && node tools/msdf_font_generator.js",
     "import:textures": "node tools/texture_importer.js",
@@ -114,6 +115,7 @@
       "desktop/gateway_gpu.html",
       "compiler/portable/*.mjs",
       "compiler/portable/*.wgsl",
+      "compiler/portable/gravity.wasm",
       "desktop/gateway_preview.cjs",
       "desktop/gateway_preview.html",
       "desktop/gateway_window.css",

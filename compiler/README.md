@@ -20,6 +20,18 @@ hushc supports integer and floating-point math, arrays, records, pointers,
 recursion, parallel workers and binary file output. [Tidepool](REFERENCE.md#render-tidepool)
 uses these features to trace rays through a 3D scene and save the rendered image.
 
+For a small image-processing example, [Grayscale](examples/grayscale/Goal.md)
+converts RGB triples into raw luminance bytes. Its checked-in Qwen response
+supports offline builds. The following writes three bytes to a new file
+for red, green and blue. Each input channel should be an integer from 0 to 255.
+
+```sh
+hushc build compiler/examples/grayscale
+compiler/examples/grayscale/build/program --out row.gray '[255,0,0,0,255,0,0,0,255]'
+od -An -tu1 row.gray
+# 77 149 29
+```
+
 For an interactive app, describe what changes each tick, what to draw and
 which commands to accept in [Canvas.md](examples/meters/Canvas.md).
 Use [State and Behavior](REFERENCE.md#remember-values-across-commands) to share

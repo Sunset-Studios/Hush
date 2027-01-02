@@ -1,7 +1,8 @@
 import { BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
+import { presenter } from "./gateway_display.js";
 import { create_metal_presenter } from "./gateway_metal.js";
-import { compiler_command, run_compiler } from "./gateway_compiler.js";
+import { compiler_command, run_compiler, observeMetal } from "./gateway_compiler.js";
 
 const panels = new Map();
 const callers = new Map();
@@ -24,6 +25,13 @@ ipcMain.handle("hush:preview", async (event, text, display) => {
     text = "frame";
   }
   const session = gateway.compiler_sessions.get(project);
+  if (text === "auto-on" || text === "auto-off") {
+    if (!session || session.closing) throw Error("No live session");
+    session.adaptive = text === "auto-on";
+    session.gpuGeneration = (session.gpuGeneration ?? 0) + 1;
+    session.gpuProfile = null;
+    return session.adaptive;
+  }
   if (text.startsWith("event ")) {
     const event = /^event (down|move|up|keydown|keyup) (\d{1,4}) (\d{1,4}) (\d{1,3})$/.exec(text);
     if (!event || +event[2] >= 4096 || +event[3] >= 4096 || +event[4] >= 256)
@@ -48,10 +56,12 @@ ipcMain.handle("hush:preview", async (event, text, display) => {
     ].includes(command?.[0])
   )
     throw new Error("Unsupported preview command");
+  if (!session || !owner.present || text === "stop") presenter(panel)?.close();
   if (text === "frame" && !session) return null;
   if (command[0] === "rollback" && !gateway.compiler_sessions.has(project))
     throw new Error("Resume the session before rolling back.");
   // Lease a per-panel buffer until Metal has finished reading it.
+  const started = performance.timeOrigin + performance.now();
   const staging = text === "frame" ? owner.staging : null;
   if (staging) owner.staging = null;
   let result =
@@ -64,7 +74,7 @@ ipcMain.handle("hush:preview", async (event, text, display) => {
             ? async (data, fd) => {
                 if (!owner.present || owner.closing) return { fallback: true };
                 try {
-                  owner.transfer = owner.present(event.senderFrame, data, fd, display);
+                  owner.transfer = owner.present(event.senderFrame, data, fd, display, started);
                   const stats = await owner.transfer;
                   const { draws, ...meta } = data;
                   owner.staging = draws;
@@ -94,11 +104,11 @@ ipcMain.handle("hush:preview", async (event, text, display) => {
   if (owner.closing) return null;
   if (result?.draws) {
     try {
-      owner.transfer = owner.present(event.senderFrame, result, -1, display);
+      owner.transfer = owner.present(event.senderFrame, result, -1, display, started);
       const stats = await owner.transfer;
       const { draws, ...meta } = result;
       if (result.particles) owner.staging = draws;
-      return { ...meta, ...stats, metal: true };
+      result = { ...meta, ...stats, metal: true };
     } catch (error) {
       if (owner.closing) return null;
       console.warn("Switching to CPU preview", error);
@@ -106,6 +116,12 @@ ipcMain.handle("hush:preview", async (event, text, display) => {
       result = await session.request(["surface"], gateway.controller.signal);
     }
   }
+  if (text === "frame" && !result?.nativeFrame) presenter(panel)?.close();
+  if (result?.metal) result.automatic = session.adaptive ?? !!session.gpuProfile?.monitor;
+  if (result?.metal)
+    void observeMetal(gateway, project, session, result).catch((error) => {
+      session.performance = "Adaptive GPU check stopped. " + error.message;
+    });
   if (!result || result.rgba || result.metal) return result;
   const content = result.choices[0].message.content;
   if (text !== "frame") return content;
@@ -154,7 +170,7 @@ export async function open_preview(gateway, project) {
   const owner = { gateway, project, panel };
   callers.set(contents, owner);
   contents.ipc.once("hush:metal-ready", (event) => {
-    if (event.senderFrame === contents.mainFrame) owner.present = create_metal_presenter();
+    if (event.senderFrame === contents.mainFrame) owner.present = create_metal_presenter(panel);
   });
   // Stop issuing frames before releasing Chromium's last VideoFrame.
   panel.on("close", (event) => {

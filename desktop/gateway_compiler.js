@@ -1,3 +1,4 @@
+import { AdaptivePlans } from "../compiler/portable/adaptive.mjs";
 import { EventEmitter } from "node:events";
 export const published_builds = new EventEmitter();
 import { execFile, spawn } from "node:child_process";
@@ -143,6 +144,84 @@ export function compiler_installer(root, target, run = promisify(execFile)) {
     });
     return pending;
   };
+}
+
+// Called after the frame lease has been released. The supervisor checks
+// both the full artifact id and PID again under the publication lock.
+export async function observeMetal(gateway, project, session, frame) {
+  if (
+    !session ||
+    session.closing ||
+    !frame.metal ||
+    !frame.simulation?.length ||
+    frame.paused ||
+    gateway.compiler_sessions.get(project) !== session
+  )
+    return;
+  const daemon = gateway.compiler_daemon;
+  if (
+    session.adaptive === false ||
+    !daemon ||
+    daemon.optimizing ||
+    session.profiling ||
+    session.lastGpuTick === frame.tick
+  )
+    return;
+  session.lastGpuTick = frame.tick;
+  const signal = gateway.controller.signal;
+  const key = frame.id + "-" + session.pid;
+  if (session.gpuProfile?.key !== key) {
+    session.profiling = true;
+    try {
+      const result = await session.request(["gpu-profile"], signal);
+      const { id, pid, report } = JSON.parse(result.choices[0].message.content);
+      if (id.slice(0, 16) !== frame.id || pid !== session.pid) return;
+      const baseline = report?.adapter ? report.measurements[0].mean_ns / 1e6 : null;
+      const monitor =
+        (session.adaptive ?? !!baseline)
+          ? new AdaptivePlans(baseline, session.gpuProfile?.monitor?.lastDisplay)
+          : null;
+      if (monitor && session.cooldownProfile) {
+        monitor.cooldown = 1800;
+        session.cooldownProfile = false;
+      }
+      session.gpuProfile = { key, id, pid, monitor };
+    } finally {
+      session.profiling = false;
+    }
+    return;
+  }
+  const { monitor, id, pid } = session.gpuProfile;
+  const action = monitor?.observe(
+    frame.simulation[1],
+    frame.simulation[0] / frame.instances,
+    frame.displaySample
+  );
+  if (!action) return;
+  session.gpuTrigger = { ...monitor.trigger, tick: frame.tick };
+  session.profiling = true;
+  try {
+    if (action === "revertPlan") {
+      const result = await session.request(["revert-plan", id, pid], signal);
+      session.adaptive = true;
+      session.cooldownProfile = true;
+      session.performance = "Rolled back a GPU regression. " + result.choices[0].message.content;
+      gateway.compiler_sessions.changed?.();
+    } else {
+      await run_compiler(
+        ["optimize"],
+        project,
+        null,
+        null,
+        signal,
+        gateway.compiler_sessions,
+        daemon
+      );
+    }
+    return action;
+  } finally {
+    session.profiling = false;
+  }
 }
 
 export async function run_compiler(command, project, complete, on_event, signal, sessions, daemon) {
@@ -342,6 +421,9 @@ export class CompilerDaemon {
       );
       return JSON.parse(result.choices[0].message.content);
     };
+    const automatic = session.profiling;
+    const generation = session.gpuGeneration;
+    const cancelled = () => automatic && generation !== session.gpuGeneration;
     const { ticket } = await request("optimize", parent);
     const process = this.child;
     let report;
@@ -351,15 +433,39 @@ export class CompilerDaemon {
         throw new Error("Compiler daemon exited.");
       report = await request("optimization", ticket);
     } while (report.running);
+    if (cancelled()) return "Automatic comparison cancelled.";
     const timings = report.measurements
-      .map((item) => item.name + " " + (item.mean_ns / 1000).toFixed(2) + " µs")
+      .map(
+        (item) =>
+          item.name +
+          " " +
+          (item.rejected
+            ? "rejected (" + item.rejected + ")"
+            : (item.mean_ns / 1000).toFixed(2) + " µs")
+      )
       .join(", ");
+    if (report.adapter) {
+      session.adaptive ??= true;
+      if (!session.gpuProfile?.monitor) session.gpuProfile = null;
+    }
     if (!report.candidate) return "Retained the current build. " + timings;
     if (sessions.get(project) !== session || session.closing)
       throw new Error("Live session changed.");
     if (report.parent !== parent || !/^([0-9a-f]{64})$/.test(report.candidate))
       throw new Error("Invalid promotion result.");
-    const result = await session.request(["promote", parent, pid, report.candidate], signal);
+    const args = [parent, pid, report.candidate];
+    if (report.adapter) await session.request(["stage-plan", ...args], signal);
+    let result;
+    do {
+      if (report.adapter) await new Promise((resolve) => setTimeout(resolve, 45));
+      if (session.closing || sessions.get(project) !== session)
+        throw Error("Live session changed.");
+      if (cancelled()) {
+        await session.request(["discard-plan"], signal);
+        return "Automatic comparison cancelled.";
+      }
+      result = await session.request(["promote", ...args], signal);
+    } while (result.choices[0].message.content === "warming");
     return "Promoted " + report.winner + ". " + timings + ". " + result.choices[0].message.content;
   }
 
@@ -512,6 +618,8 @@ class LiveCompiler {
         env: {
           ...process.env,
           HUSHC_SURFACE: "rgba8-v1",
+          HUSHC_NATIVE_PRESENT:
+            process.env.HUSHC_NATIVE_PRESENT ?? (process.platform === "darwin" ? "1" : "0"),
           HUSHC_VERTEX_BUFFER: process.env.HUSHC_VERTEX_BUFFER ?? "shared-v1",
         },
         stdio: ["pipe", "pipe", "pipe", fd],
@@ -628,7 +736,11 @@ class LiveCompiler {
           return consume({ ...meta, draws: bytes, compute, particles }, this.surface);
         return draw ? { ...meta, draws: bytes, compute, particles } : { ...meta, rgba: bytes };
       }
-      if (["reload", "rollback", "promote"].includes(command[0]) && !this.closing)
+      if (
+        ["reload", "rollback", "promote", "revert-plan"].includes(command[0]) &&
+        !this.closing &&
+        result.choices[0].message.content !== "warming"
+      )
         await this.exchange(["status"], signal);
       return result;
     });

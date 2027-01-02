@@ -1,5 +1,9 @@
+import { existsSync } from "node:fs";
 // Run with node_modules/.bin/electron tools/tests/hushc_preview.mjs from the repo.
 import { app, BrowserWindow, Menu, Tray } from "electron";
+import { presenter } from "../../desktop/gateway_display.js";
+import { measureDisplay } from "./hushc_display.mjs";
+import { frameBudget, checkBudget } from "./hushc_pacing.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync, copyFileSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
@@ -15,6 +19,7 @@ app.setPath("userData", root);
 app.on("window-all-closed", () => {});
 process.env.HUSHC_BIN ??= path.resolve("compiler/target/debug/hushc");
 let gateway, tray;
+import { observeMetal } from "../../desktop/gateway_compiler.js";
 async function select(label) {
   const completed = Promise.withResolvers();
   const notify = (_project, body, failed) => {
@@ -43,9 +48,28 @@ const heap = typed || process.env.HUSHC_HEAP === "1";
 const sparse = heap || dynamic || process.env.HUSHC_SPARSE === "1";
 const tree = sparse || process.env.HUSHC_TREE === "1";
 const mesh = tree || process.env.HUSHC_GRAPH === "1";
+function metalCompetitors() {
+  if (!collisions) return 3;
+  const d = JSON.parse(readFileSync(path.join(root, ".hush", "graph.json"))).graphics.draws[0]
+    .Particles;
+  const cpu =
+    d.host_program || (d.traversals?.spatial && !d.collections?.length && !d.kernels?.length);
+  const masks = new Set();
+  let union = 0;
+  (d.pass_program ?? []).slice(1).forEach((b, i) => {
+    if (!b.length) return;
+    masks.add(b[0][1]);
+    masks.add(1 << i);
+    if (b[0][0] !== 9) union |= 1 << i;
+  });
+  if (union) masks.add(union);
+  return masks.size + (d.traversals?.spatial ? 12 : d.traversals ? 9 : 7) + (cpu ? 1 : 0);
+}
 const collisions = mesh || forces || process.env.HUSHC_COLLISIONS === "1";
+const continuous = !!process.env.HUSHC_CONTINUOUS;
 const particles = collisions || process.env.HUSHC_PARTICLES === "1";
 if (particles) process.env.HUSHC_GPU_PROBE = "1";
+if (!continuous) process.env.HUSHC_NATIVE_PRESENT ??= "0";
 const model = process.env.HUSHC_PREVIEW_MODEL;
 async function command(content) {
   return gateway.invoke(
@@ -604,7 +628,7 @@ function verify_mesh(d, graph) {
     maxBuffer = 16 * 1024 * 1024;
   const snapshot = execFileSync(bin, ["--snapshot", "0"], { maxBuffer });
   const base = snapshot.length - 1600000;
-  if (managed) capture_particles(bin, snapshot, maxBuffer);
+  if (heap) capture_particles(bin, snapshot, maxBuffer);
   if (cycles) {
     // Measure the native fixed-step loop separately from IPC presentation.
     const budget = execFileSync(bin, ["--budget", "1800", "60"], { encoding: "utf8" });
@@ -665,16 +689,24 @@ async function launch(compile = false) {
   if (compile) {
     gateway.url = "http://127.0.0.1:18085";
     gateway.router_key = "local";
-    assert.ok(
-      (await (await fetch(gateway.url + "/v1/models")).json()).data.some(
-        (entry) => entry.id === model
-      )
-    );
+    if (!process.env.HUSHC_REPLAY_RESPONSE)
+      assert.ok(
+        (await (await fetch(gateway.url + "/v1/models")).json()).data.some(
+          (entry) => entry.id === model
+        )
+      );
     const request = gateway.request.bind(gateway);
     let calls = 0;
     gateway.request = async (...args) => {
       if (args[0] === "/v1/chat/completions") calls++;
-      const result = await request(...args);
+      const result =
+        process.env.HUSHC_REPLAY_RESPONSE && args[0] === "/v1/chat/completions"
+          ? {
+              choices: [
+                { message: { content: readFileSync(process.env.HUSHC_REPLAY_RESPONSE, "utf8") } },
+              ],
+            }
+          : await request(...args);
       if (particles && process.env.HUSHC_SCREEN && result.choices)
         writeFileSync(
           path.join(process.env.HUSHC_SCREEN, "model-" + calls + ".json"),
@@ -690,6 +722,25 @@ async function launch(compile = false) {
       if (collisions) {
         const d = graph.graphics.draws[0].Particles;
         assert.equal(d.buffers.position_velocity.elements, 100000);
+        if (process.env.HUSHC_WEIGHTED) {
+          assert.deepEqual(d.collections, [
+            { name: "light", count: 50000, mass: 1 },
+            { name: "heavy", count: 50000, mass: 2, end_mass: 3 },
+          ]);
+          assert.deepEqual(
+            d.host_program.map((b) => b[0][0]),
+            [0, 1, 3, 3]
+          );
+          assert.deepEqual(
+            d.graph.passes.map((p) => p.name),
+            ["lift", "acceleration"]
+          );
+        }
+        if (!mesh && !forces) {
+          const bin = path.join(root, "build/program");
+          const maxBuffer = 16 * 1024 * 1024;
+          capture_particles(bin, execFileSync(bin, ["--snapshot", "0"], { maxBuffer }), maxBuffer);
+        }
         if (mesh) verify_mesh(d, graph);
         if (forces) {
           assert.deepEqual(d.collections, [
@@ -701,8 +752,8 @@ async function launch(compile = false) {
           verify_forces();
         }
         assert.equal(d.buffers.speed_per_second, 36);
-        assert.equal(d.partition.cell_pixels, 3);
-        assert.deepEqual(d.collisions, { radius: 1, restitution: 1 });
+        assert.equal(d.partition.cell_pixels, Number(process.env.HUSHC_CELL ?? 3));
+        assert.deepEqual(d.collisions, { radius: 1, restitution: continuous ? 0.92 : 1 });
         assert.ok(graph.nodes["graphics/preview"].dependencies.includes("compute/collide"));
         assert.ok(graph.nodes["compute/partition"].dependencies.includes("buffer/ping_pong"));
       } else if (particles) {
@@ -732,7 +783,13 @@ async function launch(compile = false) {
           path.join(process.env.HUSHC_SCREEN, path.basename(file))
         );
     }
-    console.log("English build", model, calls, "requests, daemon", gateway.compiler_daemon.pid);
+    console.log(
+      process.env.HUSHC_REPLAY_RESPONSE ? "Replayed saved model response" : "English build",
+      model,
+      calls,
+      "requests, daemon",
+      gateway.compiler_daemon.pid
+    );
   }
   gateway.request = async () => assert.fail("unexpected model request");
   await select("Start or resume");
@@ -754,7 +811,7 @@ async function until(run, condition) {
   }
   assert.fail(await run("document.body.innerText"));
 }
-async function exercise_surface(run) {
+async function exercise_surface(run, restoredTick = 0) {
   const [panel] = BrowserWindow.getAllWindows();
   panel.focus();
   const duration = Number(process.env.HUSHC_MEASURE_MS ?? (particles ? 10000 : 5000));
@@ -762,7 +819,7 @@ async function exercise_surface(run) {
   const stats = await run(`new Promise(resolve => {
     const c = document.querySelector("canvas");
     const initialSync=Number(c.dataset.sync||0);
-    const stamps = [], ticks = [], probes=[];
+    let lastSerial;const stamps = [], ticks = [], probes=[],changes=[];let artifact=document.querySelector("#id").textContent;
     const started = performance.now();
     let hidden = document.hidden;
     const visibility = () => { hidden ||= document.hidden; };
@@ -771,7 +828,9 @@ async function exercise_surface(run) {
     // Both CPU draws and completed isolated-world VideoFrame transfers
     // publish the presented tick here once per frame.
     const observer = new MutationObserver(() => {
-      stamps.push(performance.now());
+      const id=document.querySelector("#id").textContent;
+      if(artifact!==id){changes.push({id,index:stamps.length,tick:Number(tick.textContent.split(" ")[1]),gap:performance.now()-stamps.at(-1)});artifact=id;}
+      lastSerial=Number(c.dataset.nativeFrame);stamps.push(performance.now());
       if(c.dataset.probe)probes.push(JSON.parse(c.dataset.probe));
       ticks.push(Number(tick.textContent.split(" ")[1]));
     });
@@ -781,11 +840,12 @@ async function exercise_surface(run) {
       document.removeEventListener("visibilitychange", visibility);
       const elapsed = stamps.at(-1) - stamps[0];
       const windowMs = performance.now() - started;
-      const gaps=stamps.slice(1).map((v,i)=>v-stamps[i]).sort((a,b)=>a-b);
+      const intervals=stamps.slice(1).map((v,i)=>v-stamps[i]);const gaps=intervals.slice().sort((a,b)=>a-b);
+      for(const c of changes) c.following=stamps[c.index+1]-stamps[c.index];
       const skipped=ticks.slice(1).reduce((sum,t,i)=>sum+Math.max(0,t-ticks[i]-1),0);
       resolve({
         size:[c.width,c.height], transport:c.dataset.transport, vertices:c.dataset.vertices,synced:Number(c.dataset.sync||0)-initialSync, draws:stamps.length, hidden, windowMs, windowFps:1000*stamps.length/windowMs,
-        elapsed, fps:1000*(stamps.length-1)/elapsed, ticksPerSecond:1000*(ticks.at(-1)-ticks[0])/elapsed,
+        lastSerial,changes,intervals,elapsed, fps:1000*(stamps.length-1)/elapsed, ticksPerSecond:1000*(ticks.at(-1)-ticks[0])/elapsed,
         intervalP95Ms:gaps[Math.floor(gaps.length*.95)],intervalP99Ms:gaps[Math.floor(gaps.length*.99)],
         maxIntervalMs:gaps.at(-1),longIntervals:gaps.filter(t=>t>25).length,skipped,
         stalls:stamps.flatMap((v,i)=>i&&v-stamps[i-1]>25?[[ticks[i],+(v-stamps[i-1]).toFixed(2)]]:[]),
@@ -797,8 +857,11 @@ async function exercise_surface(run) {
   const ticks = stats.ticks;
   delete stats.ticks;
   delete stats.probes;
-  console.log("Presentation", JSON.stringify(stats));
+  console.log("Presentation", JSON.stringify({ ...stats, intervals: undefined }));
   if (particles) {
+    stats.pacing = frameBudget(stats.intervals, ticks[1]);
+    delete stats.intervals;
+    checkBudget("Metal producer", stats.pacing);
     if (collisions && process.env.HUSHC_REQUIRE_MAPPED) assert.equal(stats.vertices, "mapped");
     if (collisions && process.env.HUSHC_VERTEX_BUFFER === "copy")
       assert.equal(stats.vertices, "copy");
@@ -826,8 +889,15 @@ async function exercise_surface(run) {
         .map(([, count, x, y, vx, vy, pairs, ms, parity], i) => {
           assert.equal(count, 100000);
           assert.ok(x >= 1 && x <= 1279 && y >= 1 && y <= 719 && Number.isFinite(vx + vy));
-          assert.ok(pairs > 0 && pairs <= 50000 && ms > 0);
-          assert.equal(parity, ticks[i] % 2);
+          assert.ok(
+            pairs > 0 && pairs <= 50000 && ms > 0,
+            JSON.stringify({ i, tick: ticks[i], pairs, ms })
+          );
+          // Restoration initializes physical bank zero at the saved logical tick.
+          if ((continuous || process.env.HUSHC_PASS_TRIAL) && i > 0)
+            assert.equal(parity, (probes[0][8] + ticks[i] - ticks[0]) % 2);
+          else if (!continuous && !process.env.HUSHC_PASS_TRIAL)
+            assert.equal(parity, (ticks[i] - restoredTick) % 2);
           impulses += pairs;
           return ms;
         })
@@ -835,6 +905,34 @@ async function exercise_surface(run) {
       stats.simulationMedianMs = times[Math.floor(times.length / 2)];
       stats.simulationP95Ms = times[Math.floor(times.length * 0.95)];
       stats.observedImpulses = impulses;
+      if (continuous) {
+        stats.contactsPerParticle = Array.from(
+          { length: Math.floor(probes.length / 60) },
+          (_, i) => probes.slice(i * 60, i * 60 + 60).reduce((sum, p) => sum + p[6], 0) / 6000000
+        );
+        const session = gateway.compiler_sessions.get(root);
+        stats.trigger = session.gpuTrigger;
+        console.log("Live optimization", stats.trigger, session.performance);
+        if (existsSync(path.join(root, ".hush", "optimization.json"))) {
+          const decision = JSON.parse(readFileSync(path.join(root, ".hush", "optimization.json")));
+          assert.equal(decision.measurements.length, metalCompetitors());
+          if (decision.simulation_processor) {
+            const selected = decision.winner ?? decision.measurements[0].name;
+            assert.equal(
+              decision.simulation_processor,
+              selected.includes("-cpu-simulation-")
+                ? "cpu"
+                : selected.includes("-cpu-passes-")
+                  ? "mixed"
+                  : "gpu"
+            );
+          }
+          copyFileSync(
+            path.join(root, ".hush", "optimization.json"),
+            path.join(process.env.HUSHC_SCREEN, "optimization.json")
+          );
+        }
+      }
       if (forces) {
         assert.ok(probes.every((p) => p[9] > 0));
         stats.directedPairContributions = probes.reduce((n, p) => n + p[9], 0);
@@ -864,14 +962,19 @@ async function exercise_surface(run) {
       first: probes[0],
       last: probes.at(-1),
     });
-    console.log("GPU timings and last vertex", JSON.stringify(stats));
+    console.log("GPU timings and last vertex", JSON.stringify({ ...stats, pacing: undefined }));
     assert.deepEqual(stats.size, collisions ? [1280, 720] : [960, 540]);
     assert.equal(stats.transport, "metal");
     const sample = () =>
       run(
         "Array.from(document.querySelector('canvas').getContext('2d').getImageData(0,0,document.querySelector('canvas').width,document.querySelector('canvas').height).data).reduce((s,v,i)=>s+Number(i%4===0 && v>5),0)"
       );
-    const n = await sample();
+    const shot = await measureDisplay(panel, stats, stats.draws, stats.lastSerial, "Metal");
+    let n = 0;
+    if (shot) {
+      const pixels = shot.toBitmap();
+      for (let i = 2; i < pixels.length; i += 4) if (pixels[i] > 5) n++;
+    } else n = await sample();
     assert.ok(
       collisions ? n > 250000 && n <= 400000 : n > 45000 && n <= 100000,
       "lit pixels: " + n
@@ -880,16 +983,34 @@ async function exercise_surface(run) {
     if (process.env.HUSHC_SCREEN) {
       writeFileSync(
         path.join(process.env.HUSHC_SCREEN, "running.png"),
-        (await panel.webContents.capturePage()).toPNG()
+        (shot ?? (await panel.webContents.capturePage())).toPNG()
       );
       writeFileSync(
         path.join(process.env.HUSHC_SCREEN, "stats.json"),
         JSON.stringify({ ...stats, lit: n, arch: process.arch, model }, null, 2)
       );
     }
+    if (continuous) {
+      assert.equal(stats.trigger?.reason, "contacts");
+      assert.ok(stats.contactsPerParticle.at(-1) < stats.contactsPerParticle[0] * 0.5);
+      assert.ok(stats.changes.length > 0);
+      if (process.env.HUSHC_SWITCH_BUDGET)
+        for (const { gap, following } of stats.changes)
+          assert.ok(
+            gap <= 16.67 && following <= 16.67,
+            `Switch ${gap} ms, following ${following} ms`
+          );
+      for (const { index } of stats.changes)
+        assert.equal(ticks[index], ticks[index - 1] + 1, "handoff skipped a tick");
+    }
     assert.equal(stats.uniqueTicks, stats.draws);
     assert.equal(stats.hidden, false, "preview was hidden during the measurement");
-    assert.ok(stats.windowFps >= 59 && stats.fps >= 59 && stats.ticksPerSecond >= 59);
+    // Record a timing failure without skipping the independent paused
+    // surface, restart and live reload checks.
+    if (!(stats.windowFps >= 59 && stats.fps >= 59 && stats.ticksPerSecond >= 59)) {
+      console.error("FAIL preview throughput", stats.windowFps, stats.fps, stats.ticksPerSecond);
+      process.exitCode = 1;
+    }
     return;
   }
   assert.deepEqual(stats.size, [640, 360]);
@@ -948,6 +1069,21 @@ async function exercise_input(run, panel) {
 async function test() {
   tray = new Tray(path.resolve("desktop/icons/robotTemplate.png"));
   const fixture = process.env.HUSHC_PREVIEW_FIXTURE || "compiler/examples/migration/initial";
+  const screen = process.env.HUSHC_SCREEN;
+  if (screen) {
+    const prior = path.join(screen, "Canvas.md");
+    if (
+      existsSync(prior) &&
+      !readFileSync(prior).equals(readFileSync(path.join(fixture, "Canvas.md")))
+    )
+      throw Error(
+        "The preview output folder contains a different project. Use a fresh HUSHC_SCREEN."
+      );
+    if (process.env.HUSHC_FRAME_BUDGET && existsSync(path.join(screen, "stats.json")))
+      throw Error(
+        "The preview output folder already contains a timing run. Use a fresh HUSHC_SCREEN."
+      );
+  }
   for (const file of model ? ["Canvas.md"] : ["Canvas.md", "hushc.lock"])
     copyFileSync(path.join(fixture, file), path.join(root, file));
   if (!model) execFileSync(process.env.HUSHC_BIN, ["build", root]);
@@ -960,8 +1096,53 @@ async function test() {
   );
   assert.equal(await run('document.querySelector("canvas").dataset.transport'), transport);
   if (particles) {
+    if (process.env.HUSHC_PASS_TRIAL) {
+      await delay(600);
+      await select("Pause");
+      await until(run, 'document.querySelector("#state").textContent==="Paused"');
+      await select("Optimize in background");
+      await gateway.compiler_daemon.optimizing;
+      const result = await select("Optimization status");
+      assert.match(result, /^(Promoted|Retained)/);
+      const file = path.join(root, ".hush", "optimization.json");
+      const report = JSON.parse(readFileSync(file));
+      assert.equal(report.measurements.length, metalCompetitors());
+      assert.ok(report.measurements.some((m) => m.name.startsWith("metal-cpu-passes-")));
+      for (const m of report.measurements) {
+        assert.notEqual(m.rejected, "checkpoint", m.name + " changed the probe checkpoint");
+      }
+      copyFileSync(file, path.join(process.env.HUSHC_SCREEN, "optimization.json"));
+      await select("Resume");
+      await until(run, 'document.querySelector("#state").textContent==="Running"');
+      await delay(900);
+      await exercise_surface(run);
+      await select("Save and stop");
+      return;
+    }
+    if (continuous) {
+      if (process.env.HUSHC_NATIVE_PRESENT === "1") {
+        await select("Pause");
+        await until(run, 'document.querySelector("#state").textContent==="Paused"');
+        const before = await run('document.querySelector("#tick").textContent');
+        const [view] = BrowserWindow.getAllWindows();
+        view.setSize(910, 670);
+        await delay(180);
+        assert.equal(await run('document.querySelector("#tick").textContent'), before);
+        await select("Resume");
+        await until(run, 'document.querySelector("#state").textContent==="Running"');
+        await delay(150);
+        assert.notEqual(await run('document.querySelector("#tick").textContent'), before);
+        console.log("PASS native pause, resize and resume");
+      }
+      await run('document.querySelector("#adaptive").click()');
+      await until(run, 'document.querySelector("#adaptive").getAttribute("aria-pressed")==="true"');
+      await exercise_surface(run);
+      await select("Save and stop");
+      console.log("PASS continuous Metal state and throughput");
+      return;
+    }
     await delay(1200);
-    await exercise_surface(run);
+    if (!process.env.HUSHC_TUNE_FIRST) await exercise_surface(run);
   } else if (process.env.HUSHC_PREVIEW_FIXTURE) {
     await run(
       'document.querySelector("input").value="drop 310";document.querySelector("form").requestSubmit()'
@@ -1026,14 +1207,20 @@ async function test() {
     if (forces || mesh) assert.ok(energy > 0 && Number.isFinite(energy));
     else assert.ok(drift < 0.0001);
   }
+  // Native presentation bypasses the DOM canvas. Read the paused drawable
+  // in BGRA order and compare against the same CPU surface as the canvas path.
+  const nativePixels = () => presenter(BrowserWindow.getAllWindows()[0])?.pixels();
   let cpuImage;
   if (process.env.HUSHC_METAL_TEST) {
     const cpu = await gateway.compiler_sessions
       .get(root)
       .request(["surface"], gateway.controller.signal);
-    const gpu = await run(
-      'Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,document.querySelector("canvas").width,document.querySelector("canvas").height).data)'
-    );
+    const bgra = nativePixels();
+    const gpu = bgra
+      ? bgra.map((v, i) => (i % 2 === 0 ? bgra[i ^ 2] : v))
+      : await run(
+          'Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,document.querySelector("canvas").width,document.querySelector("canvas").height).data)'
+        );
     const tolerance = particles && !collisions ? 2 : 0;
     const mismatches = gpu.reduce(
       (sum, byte, i) => sum + Number(Math.abs(byte - cpu.rgba[i]) > tolerance),
@@ -1066,13 +1253,22 @@ async function test() {
     );
   }
   const image = 'document.querySelector("canvas").toDataURL()';
-  let frame = await run(image);
+  const pausedFrame = async () => nativePixels()?.toString("base64") ?? (await run(image));
+  let frame = await pausedFrame();
   const tick = await run('document.querySelector("#tick").textContent');
-  assert.ok(
-    await run(
-      '(()=>{const c=document.querySelector("canvas");return new Set(new Uint32Array(c.getContext("2d").getImageData(0,0,c.width,c.height).data.buffer)).size>1})()'
-    )
-  );
+  const pausedPixels = nativePixels();
+  if (pausedPixels)
+    assert.ok(
+      new Set(
+        new Uint32Array(pausedPixels.buffer, pausedPixels.byteOffset, pausedPixels.length / 4)
+      ).size > 1
+    );
+  else
+    assert.ok(
+      await run(
+        '(()=>{const c=document.querySelector("canvas");return new Set(new Uint32Array(c.getContext("2d").getImageData(0,0,c.width,c.height).data.buffer)).size>1})()'
+      )
+    );
   if (process.env.HUSHC_OPTIMIZE) {
     if (model) await select("Reload published build");
     const before = gateway.compiler_sessions.get(root);
@@ -1082,7 +1278,7 @@ async function test() {
     assert.ok(gateway.compiler_daemon.optimizing);
     assert.match(await select("Save checkpoint"), /paused true/);
     const pending = gateway.compiler_daemon.optimizing;
-    if (process.env.HUSHC_PREVIEW_FIXTURE) {
+    if (!particles && process.env.HUSHC_PREVIEW_FIXTURE) {
       await delay(350);
       await command("/hushc input drop 400");
       await until(run, image + "!==" + JSON.stringify(frame));
@@ -1092,18 +1288,33 @@ async function test() {
     }
     await pending;
     const result = await select("Optimization status");
+    console.log("Optimization decision", result);
     assert.match(result, /^(Promoted|Retained)/);
     if (model) assert.equal(gateway.compiler_daemon.pid, pid);
     const report = JSON.parse(readFileSync(path.join(root, ".hush", "optimization.json"), "utf8"));
+    if (collisions) {
+      assert.equal(report.specialized, report.measurements[6].name);
+      assert.ok(report.workload.count > 0);
+      assert.equal(report.synthesized, report.measurements[5].name);
+      assert.equal(report.pilot_ns.length, 5);
+      assert.ok(report.adapter && report.measurements.every((m) => m.name.startsWith("metal-")));
+      if (process.env.HUSHC_SCREEN)
+        writeFileSync(
+          path.join(process.env.HUSHC_SCREEN, "optimization.json"),
+          JSON.stringify(report, null, 2)
+        );
+    }
     console.log("Measurements", JSON.stringify(report));
-    assert.equal(report.measurements.length, 3);
+    if (process.env.HUSHC_REQUIRE_PROMOTION)
+      assert.ok(report.winner, "Expected a promoted artifact");
+    assert.equal(report.measurements.length, metalCompetitors());
     assert.equal(before.pid !== baseline, Boolean(report.winner));
     if (report.winner)
       await until(
         run,
         'document.querySelector("#id").textContent==="' + report.candidate.slice(0, 16) + '"'
       );
-    assert.equal(await run(image), frame);
+    assert.ok((await pausedFrame()) === frame, "Paused preview pixels changed");
     assert.equal(await run('document.querySelector("#tick").textContent'), tick);
     await command("/hushc verify");
     const info = await command("/hushc optimization");
@@ -1115,7 +1326,7 @@ async function test() {
   await gateway.stop();
   run = await launch();
   await until(run, 'document.querySelector("#state").textContent==="Paused"');
-  assert.equal(await run(image), frame);
+  assert.ok((await pausedFrame()) === frame, "Paused preview pixels changed");
   assert.equal(await run('document.querySelector("canvas").dataset.transport'), transport);
   assert.equal(await run('document.querySelector("#tick").textContent'), tick);
   if (collisions)
@@ -1147,11 +1358,73 @@ async function test() {
         'Array.from(document.querySelector("canvas").getContext("2d").getImageData(0,0,document.querySelector("canvas").width,document.querySelector("canvas").height).data)'
       );
       assert.ok(pixels.every((v, i) => v === cpuImage[i]));
-    } else assert.equal(await run(image), frame);
+    } else assert.ok((await pausedFrame()) === frame, "Paused preview pixels changed");
     console.log("PASS CPU fallback preserved paused pixels and PID", pid);
+  }
+  if (process.env.HUSHC_TUNE_FIRST) {
+    const [fallback] = BrowserWindow.getAllWindows();
+    fallback.close();
+    await check_window(() => fallback.isDestroyed());
+    await select("Open preview");
+    const [optimized] = BrowserWindow.getAllWindows();
+    optimized.setAlwaysOnTop(true);
+    run = (code) => optimized.webContents.executeJavaScript(code);
+    await until(run, 'document.querySelector("#state")?.textContent==="Paused"');
   }
   await select("Resume");
   await until(run, 'document.querySelector("#state").textContent==="Running"');
+  if (process.env.HUSHC_TUNE_FIRST) {
+    await delay(1200);
+    await exercise_surface(run, Number(tick.split(" ")[1]));
+  }
+  if (process.env.HUSHC_TEST_REGRESSION) {
+    const session = gateway.compiler_sessions.get(root);
+    const profile = session.gpuProfile;
+    assert.ok(profile?.monitor?.previousMs);
+    const oldPid = session.pid;
+    assert.match(await select("Pause"), /paused true/);
+    const state = await captureState();
+    // Inject timing only. The supervisor performs a real live replacement.
+    let action;
+    for (let i = 0; i < 240 && !action; i++)
+      action = await observeMetal(gateway, root, session, {
+        metal: true,
+        id: profile.id.slice(0, 16),
+        tick: 1e7 + i,
+        simulation: [0, 100],
+      });
+    assert.equal(action, "revertPlan");
+    assert.notEqual(session.pid, oldPid);
+    assert.ok(state.equals(await captureState()));
+    const report = JSON.parse(readFileSync(path.join(root, ".hush", "optimization.json")));
+    assert.ok(session.label.includes(report.parent.slice(0, 16)));
+    console.log("PASS injected Metal regression restored parent and exact state", session.label);
+    let retune;
+    // Skip the warmup and cooldown in wall-clock time only. A real daemon
+    // comparison must start when the new workload crosses the threshold.
+    // Allow a partially filled first window followed by three full ones.
+    for (let i = 0; i < 1900 + 4 * 60 && !retune; i++) {
+      retune = await observeMetal(gateway, root, session, {
+        metal: true,
+        id: report.parent.slice(0, 16),
+        tick: 2e7 + i,
+        instances: 100000,
+        simulation: [i < 1900 ? 1000 : 10000, 0.25],
+      });
+    }
+    assert.equal(retune, "tune");
+    assert.ok(gateway.compiler_daemon.optimizing);
+    await gateway.compiler_daemon.optimizing;
+    assert.match(session.performance, /^(Promoted|Retained)/);
+    assert.ok(state.equals(await captureState()));
+    const replay = JSON.parse(readFileSync(path.join(root, ".hush", "optimization.json")));
+    assert.ok(replay.tick > report.tick && replay.measurements.length === metalCompetitors());
+    writeFileSync(
+      path.join(process.env.HUSHC_SCREEN, "metal-retune.json"),
+      JSON.stringify(replay, null, 2)
+    );
+    console.log("PASS injected drift ran live comparison", replay.synthesized, replay.winner);
+  }
   await select("Save and stop");
   assert.equal(gateway.compiler_sessions.size, 0);
   await until(run, 'document.querySelector("#state").textContent==="Stopped"');

@@ -344,10 +344,83 @@ impl Plan {
                         stage.format.persistent()
                     );
                 }
-                kick = "kicked+=acceleration[i]/3600.f;";
+                kick = if pipeline.host_lowering().is_some() {
+                    "kicked=fma(acceleration[i],float2(1.f/3600.f),kicked);"
+                } else {
+                    "kicked+=acceleration[i]/3600.f;"
+                };
             }
+            let mut traversal = String::new();
+            if let Some(programs) = &pipeline.traversals {
+                programs.validate()?;
+                for (layout, batches) in [(3, &programs.compact), (4, &programs.wide)] {
+                    traversal += &format!("#if LAYOUT=={layout}\n");
+                    for batch in batches {
+                        traversal += "{ uint active; do { active=0;\n";
+                        for cell in batch {
+                            traversal += &format!("{{ constexpr uint k={cell};\n");
+                            traversal += include_str!("cursor.metal");
+                            traversal += "}\n";
+                        }
+                        traversal += "if(visits>512){atomic_store_explicit(stats+1,1,memory_order_relaxed);return;} }while(active); }\n";
+                    }
+                    traversal += "mate[i]=best; return;\n#endif\n";
+                }
+            }
+            let spatial = pipeline
+                .traversals
+                .as_ref()
+                .and_then(|p| p.spatial.as_ref());
             let metal = include_str!("particles.mm")
+                .replace(
+                    "/* tile width */",
+                    &spatial.map_or(1, |s| s.tile_width).to_string(),
+                )
+                .replace(
+                    "/* tile height */",
+                    &spatial.map_or(1, |s| s.tile_height).to_string(),
+                )
+                .replace(
+                    "/* tile order */",
+                    if spatial.is_some_and(|s| s.column_major) {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                )
+                .replace(
+                    "/* prepare width */",
+                    &spatial.map_or(128, |s| s.prepare_width).to_string(),
+                )
+                .replace(
+                    "/* host physics */",
+                    if pipeline.host_lowering().is_some() {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                )
+                .replace("/* candidate loops */", &traversal)
+                .replace(
+                    "/* maximum layout */",
+                    if spatial.is_some() {
+                        "7"
+                    } else if pipeline.traversals.is_some() {
+                        "4"
+                    } else {
+                        "2"
+                    },
+                )
+                .replace("/* cursor */", include_str!("cursor.metal"))
                 .replace("/* force kernels */", &shader)
+                .replace(
+                    "/* pair flag */",
+                    if pipeline.kernels.iter().any(|k| k.from.is_some()) {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                )
                 .replace("/* graph schedule */", &schedule)
                 .replace("/* graph kick */", kick);
             std::fs::write(dir.join("particles.mm"), metal)?;

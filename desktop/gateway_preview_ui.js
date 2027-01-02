@@ -53,6 +53,17 @@ async function action(command) {
   }
 }
 for (const name of ["pause", "checkpoint", "reload"]) find("#" + name).onclick = () => action(name);
+const adaptive = find("#adaptive");
+adaptive.onclick = async () => {
+  try {
+    const enabled = await window.preview.request(
+      adaptive.getAttribute("aria-pressed") === "true" ? "auto-off" : "auto-on"
+    );
+    message(enabled ? "Monitoring GPU workload" : "Automatic optimization off");
+  } catch (e) {
+    message(e.message, true);
+  }
+};
 find("#rollback").onclick = () => action("rollback " + history_list.value);
 find("#stop").onclick = () => action(stopped ? "live" : "stop");
 find("form").onsubmit = (event) => {
@@ -224,6 +235,11 @@ async function refresh() {
       find("#rate").textContent = "";
     } else count++;
     lastDraw = now;
+    adaptive.hidden = !(metal && frame.particles);
+    if (!adaptive.hidden && adaptive.getAttribute("aria-pressed") !== String(frame.automatic)) {
+      adaptive.setAttribute("aria-pressed", String(frame.automatic));
+      adaptive.textContent = frame.automatic ? "Auto on" : "Auto";
+    }
     if (metal && frame.particles) {
       const ms = frame.gpuMs + frame.simulation[1];
       gpuMean = gpuMean ? gpuMean * 0.9 + ms * 0.1 : ms;
@@ -244,6 +260,7 @@ async function refresh() {
       started = now;
     }
     if (find("#id").textContent !== id) find("#id").textContent = id;
+    if (frame.nativeFrame) canvas.dataset.nativeFrame = String(frame.nativeFrame);
     if (frame.synced) canvas.dataset.sync = String(Number(canvas.dataset.sync || 0) + 1);
     if (frame.particles) canvas.dataset.vertices = frame.sharedVertices ? "mapped" : "copy";
     if (frame.probe)

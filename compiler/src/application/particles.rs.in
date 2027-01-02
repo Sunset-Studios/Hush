@@ -1,4 +1,5 @@
 #[repr(C)]
+#[derive(Clone,Copy)]
 struct GasConfig {
     count: u32,
     cols: u32,
@@ -11,9 +12,100 @@ struct GasConfig {
     time: f32,
     probe: u32,
 }
+// Only --hush-measure sets this before creating a private world.
+static REPLAY_PLAN: std::sync::OnceLock<(u32,u32,u32)> = std::sync::OnceLock::new();
+fn particle_plan() -> (u32,u32,u32) {
+    REPLAY_PLAN.get().copied().unwrap_or((PARTICLE_PLAN.0, PARTICLE_PLAN.1, STREAM_GROUP))
+}
+fn mixed_mask()->u32{
+ let id=particle_plan().1;
+ if id<9{0}else{PASS_MASKS[(id-9) as usize]}
+}
+// Metal supplies shared buffers only for compiler-selected stages. The
+// pending bank is published by the existing GPU commit after all consumers.
+unsafe extern "C" fn mixed_step(src:*const [f32;4],prev:*const *const u32,dst:*const *mut u32,lens:*const usize,counters:*mut u32,time:f32,mask:u32)->bool{
+ unsafe{
+ use std::borrow::Cow;
+ let mut inputs:Vec<Cow<[u32]>>=vec![Cow::default();PASS_CODE.len()-1];
+ let reads=mixed::needed(PASS_CODE,mask);
+ let mut stats=[0;5];
+ let mut old=vec![vec![];PASS_CODE.len()-1];
+ for (i,b) in PASS_CODE[1..].iter().enumerate(){
+ if reads&(1<<i)!=0{
+ let bank=std::slice::from_raw_parts(*dst.add(i),*lens.add(i)/4);
+ if b.first().is_some_and(|h|h[0]==6){
+ let cap=b[0][2]as usize;
+ for &h in &bank[4*(cap+1)..][..DISKS]{
+ if h as usize>cap{return false}
+ let at=h as usize*4;inputs[i].to_mut().extend_from_slice(&bank[at..at+3]);
+ }
+ }else if PASS_CODE[1..].iter().enumerate().any(|(j,p)| mask&(1<<j)!=0&&p[0][0]==8&&p[0][3]as usize==i){
+ inputs[i]=Cow::Borrowed(&bank[4..]);
+ }else{
+ inputs[i]=Cow::Borrowed(bank);
+ if b.first().is_some_and(|h|h[0]==2){
+ let bins=1usize<<(2*b[0][2]);let scan=inputs[i].to_mut();scan.resize(bins+1,0);scan[bins]=DISKS as u32;
+ }
+ }
+ }
+ if mask&(1<<i)==0||b[0][0]!=6{continue}
+ let cap=b[0][2] as usize;
+ let base=4*(cap+1);
+ let bank=std::slice::from_raw_parts(*prev.add(i),base+DISKS);
+ for &h in &bank[base..]{
+ if h as usize>cap{return false}
+ let at=4*h as usize;old[i].extend_from_slice(&bank[at..at+3]);
+ }
+ }
+ let src=std::slice::from_raw_parts(src,DISKS);
+ let Ok(out)=mixed::execute::<true>(PASS_CODE,mask,src,SIZE.0.max(SIZE.1) as f32,time,&old,inputs,&mut stats)else{return false};
+ for (i,v) in out.iter().enumerate(){
+ if v.is_empty(){continue}
+ let buf=std::slice::from_raw_parts_mut(*dst.add(i),*lens.add(i)/4);
+ let head=PASS_CODE[1+i][0];
+ if head[0]==7{stats[0]+=v[..8].iter().sum::<u32>();}
+ if head[0]==6{
+ buf.fill(0);
+ let base=4*(head[2] as usize+1);
+ let mut h=0;
+ for (j,row) in v.chunks_exact(3).enumerate(){
+ if row[2]==0{continue}
+ h+=1;buf[base+j]=h as u32;buf[4*h..4*h+3].copy_from_slice(row);buf[4*h+3]=1f32.to_bits();
+ }
+ }else{
+ let len=if head[0]==2{v.len()-1}else{v.len()};
+ if len>buf.len(){return false}
+ buf[..len].copy_from_slice(&v[..len]);
+ }
+ }
+ for (i,c) in stats.into_iter().enumerate(){*counters.add(i)+=c;}
+ true
+ }
+}
+fn replay_plan(width:&str, layout:&str, stream:&str) -> Result<(), String> {
+    let parse = |s: &str| s.parse::<u32>().map_err(|_|"invalid replay configuration");
+    let plan = (parse(width)?,parse(layout)?,parse(stream)?);
+    if !matches!(plan, (64|128|256, 0..=33, 0|64|128|256)) || plan.1>8+PASS_MASKS.len() as u32 || (plan.1==8 && !CPU_DISKS) || ((5..=7).contains(&plan.1) && !SPATIAL_INDEX) || ((3..=7).contains(&plan.1) && !MODEL_TRAVERSALS) {
+        return Err("invalid replay configuration".into());
+    }
+    REPLAY_PLAN.set(plan).map_err(|_|"duplicate replay configuration")?;
+    if std::env::var_os("HUSHC_CUT_PROBE").is_some(){
+        let mut w=World::create()?;
+        restore_from(&mut w,io::stdin().lock(),true)?;
+        w.step()?;w.draw()?;
+        let mut out=io::BufWriter::new(io::stdout().lock());
+        full_checkpoint(&w,&mut out)?;
+        out.write_all(&w.pixels).and_then(|_|out.write_all(&((w.gas.ms as f64*1e6)as u64).to_le_bytes())).and_then(|_|out.flush()).map_err(|e|e.to_string())
+    }else{measure()}
+}
+const STREAM_GROUP:u32=0;
+const PARTICLE_PLAN: (u32,u32) = (128,0);
 unsafe extern "C" {
-    fn hc_particles_create(c: GasConfig) -> *mut std::ffi::c_void;
+    fn hc_particle_plan(s:*mut std::ffi::c_void,group:u32,stream:u32,label:*mut u8)->bool;
+    fn hc_particles_create(c: GasConfig, layout:u32,mask:u32) -> *mut std::ffi::c_void;
     fn hc_particles_heap(s:*mut std::ffi::c_void,slot:u32)->*mut [f32;4];
+    fn hc_particles_next(s:*mut std::ffi::c_void)->*mut [f32;4];
+    fn hc_particles_swap(s:*mut std::ffi::c_void);
     fn hc_particles_data(s: *mut std::ffi::c_void) -> *mut [f32; 4];
     fn hc_heap_capacity(s:*mut std::ffi::c_void,slot:u32)->u32;
     fn hc_heap_resize(s:*mut std::ffi::c_void,slot:u32,cap:u32,preserve:bool)->bool;
@@ -26,6 +118,7 @@ unsafe extern "C" {
         time: f32,
         interactions: *mut u32,
         tree: *mut u32,
+        mixed:unsafe extern "C" fn(*const [f32;4],*const *const u32,*const *mut u32,*const usize,*mut u32,f32,u32)->bool,
     ) -> bool;
     fn hc_particles_request(s:*mut std::ffi::c_void);
     fn hc_particles_publish(s:*mut std::ffi::c_void,pages:*mut u8,length:usize)->bool;
@@ -33,6 +126,7 @@ unsafe extern "C" {
 }
 const VERTEX_BYTES: usize = (16 * DISKS).div_ceil(16384)*16384;
 struct Gas {
+    cpu: Option<host_disks::Disks<true>>,
     probe: bool,
     len: usize,
     device: *mut std::ffi::c_void,
@@ -62,11 +156,12 @@ impl Gas {
             time: 0.,
             probe: 0,
         };
-        let device = unsafe { hc_particles_create(c) };
+        let device = unsafe { hc_particles_create(c,if particle_plan().1>=8{0}else{particle_plan().1},mixed_mask()) };
         if device.is_null() {
             return Err("Metal particle simulation unavailable".into());
         }
         let mut gas = Self {
+            cpu:(particle_plan().1==8).then(||host_disks::Disks::new(c.count as usize,c.width as u32,c.height as u32,c.radius,c.restitution).configure(HOST_BLOCKS)),
             probe:false,
             len: DISKS,
             device,
@@ -76,6 +171,9 @@ impl Gas {
             interactions: 0,
             tree: [0; 15],
         };
+        if !unsafe {hc_particle_plan(device,particle_plan().0,particle_plan().2,std::ptr::null_mut())} {
+            return Err("Unsupported Metal particle workgroup".into());
+        }
         let rows_max = SIZE.1 / (2 * RADIUS as usize);
         let cols = ((DISKS as f32 * w as f32 / h as f32).sqrt().ceil() as usize)
             .clamp(DISKS.div_ceil(rows_max), SIZE.0 / (2 * RADIUS as usize));
@@ -108,14 +206,26 @@ impl Gas {
         unsafe { std::slice::from_raw_parts_mut(hc_particles_data(self.device), self.len) }
     }
     fn advance(&mut self, tick: u64) -> Result<(), String> {
-        if !unsafe {
+        if let Some(cpu)=&mut self.cpu {
+            let start=std::time::Instant::now();
+            // The CPU owns both disjoint shared banks until the completed
+            // step is published. Keep the committed bank on failure.
+            unsafe {
+                let src=std::slice::from_raw_parts(hc_particles_data(self.device),self.len);
+                let dst=std::slice::from_raw_parts_mut(hc_particles_next(self.device),self.len);
+                self.pairs=cpu.step(src,dst,self.probe,tick)?;
+                self.interactions=cpu.interactions;
+                hc_particles_swap(self.device);
+            }
+            self.ms=start.elapsed().as_secs_f32()*1000.;
+        } else if !unsafe {
             hc_particles_step(
                 self.device,
                 &mut self.pairs,
                 &mut self.ms,
                 tick as f32 / 60.,
                 &mut self.interactions,
-                self.tree.as_mut_ptr(),
+                self.tree.as_mut_ptr(),mixed_step,
             )
         } {
             return Err("Metal update failed, invalid GPU address, conflicting write, invalid edge, arithmetic overflow or heap/spatial limit exceeded".into());
@@ -431,11 +541,12 @@ impl Gas {
             time: 0.,
             probe: 1,
         };
-        let device = unsafe { hc_particles_create(c) };
+        let device = unsafe { hc_particles_create(c,if particle_plan().1>=8{0}else{particle_plan().1},mixed_mask()) };
         if device.is_null() {
             return Err("Metal unavailable for collision check".into());
         }
         let mut probe = Self {
+            cpu:(particle_plan().1==8).then(||host_disks::Disks::new(c.count as usize,c.width as u32,c.height as u32,c.radius,c.restitution)),
             probe:true,
             len: 2,
             device,

@@ -1,8 +1,20 @@
+import { particleImage } from "../compiler/portable/palette.mjs";
+import { openDisplay, sourceDepth } from "./gateway_display.js";
 import { app, BrowserWindow, ipcMain, sharedTexture } from "electron";
+import {
+  benchmark,
+  specialize,
+  checkpoints,
+  planCount,
+  isWalk,
+  passGroups,
+  checkDevice,
+  validate_report,
+} from "../compiler/portable/tuning.mjs";
 import { capture, restore, expand } from "../compiler/portable/checkpoint.mjs";
 import { open, writeFile, rename, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, existsSync, closeSync } from "node:fs";
+import { constants, existsSync, closeSync, readFileSync } from "node:fs";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -16,6 +28,7 @@ import {
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import path from "node:path";
+import { planStore } from "../compiler/portable/plan-store.mjs";
 import { lower } from "../compiler/portable/lower.mjs";
 
 const root = app.isPackaged ? process.resourcesPath : path.resolve(import.meta.dirname, "..");
@@ -69,6 +82,17 @@ async function ensure_binary() {
   return build;
 }
 
+function previewTimer() {
+  if (process.platform !== "darwin") return;
+  const file = path.join(root, app.isPackaged ? "" : "out", "metal_preview.node");
+  if (!existsSync(file)) return;
+  try {
+    return createRequire(import.meta.url)(file).waitFrame;
+  } catch (error) {
+    console.warn("Native frame timer unavailable", error.message);
+  }
+}
+
 function surface_pool(plan) {
   if (
     process.platform !== "darwin" ||
@@ -82,10 +106,15 @@ function surface_pool(plan) {
   if (!native.channel) return null;
   const name = "com.hush.gpu." + randomUUID(),
     channel = native.channel(name);
-  const slots = Array.from({ length: 3 }, (_, index) => ({ index }));
+  const depth =
+    native.openPanel && plan.radius && process.env.HUSHC_NATIVE_PRESENT !== "0"
+      ? sourceDepth(plan.width, plan.height)
+      : 3;
+  const slots = Array.from({ length: depth }, (_, index) => ({ index }));
   const queued = [];
   return {
     name,
+    depth,
     async acquire() {
       if (queued.length >= 2) throw Error("Vulkan frame queue full");
       if (slots.every((s) => s.busy || queued.includes(s))) {
@@ -108,12 +137,12 @@ function surface_pool(plan) {
     ready(pid) {
       if (!slots[0].ioSurface)
         for (const s of slots)
-          s.ioSurface = native.receive(channel, pid, s.index, plan.width, plan.height);
+          s.ioSurface = native.receive(channel, pid, s.index, plan.width, plan.height, depth);
     },
     discard() {
       queued.pop();
     },
-    async present(frame) {
+    async present(frame, display, started) {
       const slot = queued.shift();
       if (!slot?.ioSurface) throw Error("Missing Vulkan surface");
 
@@ -121,6 +150,18 @@ function surface_pool(plan) {
       const { promise, resolve } = Promise.withResolvers();
       slot.release = promise;
       slot.busy = true;
+      if (display) {
+        const nativeFrame = await display.submit(
+          slot.ioSurface,
+          false,
+          () => {
+            slot.busy = false;
+            resolve();
+          },
+          started
+        );
+        return { nativeFrame, displaySample: display.health(nativeFrame) };
+      }
       const importedSharedTexture = sharedTexture.importSharedTexture({
         textureInfo: {
           pixelFormat: "bgra",
@@ -222,7 +263,14 @@ export async function vulkan({ plan, initial, heap }) {
     }
   });
   let profile;
-  const header = Buffer.from(JSON.stringify({ ...plan, channel: pool?.name, shared: fd !== null })),
+  const header = Buffer.from(
+      JSON.stringify({
+        ...plan,
+        channel: pool?.name,
+        surface_count: pool?.depth,
+        shared: fd !== null,
+      })
+    ),
     length = Buffer.alloc(4);
   length.writeUInt32LE(header.length);
   child.stdin.write(length);
@@ -234,6 +282,11 @@ export async function vulkan({ plan, initial, heap }) {
       return profile;
     },
     pool,
+    get capabilities() {
+      const match = /^dispatch (\d+) (\d+) (\d+)$/m.exec(log);
+      if (!match) throw Error("Vulkan dispatch limits unavailable");
+      return { minLanes: +match[1], maxLanes: +match[2], maxThreads: +match[3] };
+    },
     get adapter() {
       return log.trim().split("\n")[0];
     },
@@ -243,6 +296,12 @@ export async function vulkan({ plan, initial, heap }) {
       const timer = setTimeout(() => child.kill(), 2000);
       timer.unref();
       child.once("close", () => clearTimeout(timer));
+    },
+    async rebase(tick, raw) {
+      if (raw.length !== plan.count * 16 + plan.extra) throw Error("Incompatible Vulkan state");
+      const stamp = Buffer.alloc(4);
+      stamp.writeUInt32LE(tick);
+      await this.frame(false, Buffer.concat([stamp, raw]), 9);
     },
     async checkpoint() {
       return (await this.frame(false, null, 3)).subarray(16);
@@ -254,11 +313,12 @@ export async function vulkan({ plan, initial, heap }) {
       const direct = pool && (frame || command === 4);
       if (direct) {
         const index = await pool.acquire();
-        command = frame ? 5 + index : 8;
+        // 8 and 9 are reserved for reversible trials and rebasing.
+        command = frame ? (index < 3 ? 5 + index : 10 + index - 3) : 8;
       }
       const bytes = frame
         ? rgba
-        : direct
+        : direct || command === 9
           ? Buffer.alloc(16)
           : Buffer.alloc(
               16 +
@@ -294,7 +354,15 @@ async function inspect(project, signal) {
   );
   return JSON.parse(stdout);
 }
+// Only the bundled module reaches workers. Project files supply numeric
+// registers, never executable WebAssembly.
+let gravityWasm;
 function init(owner) {
+  const { plan } = owner.program;
+  if (owner.backend === "webgpu" && plan.passProgram?.some((b) => b[0]?.[0] === 9)) {
+    gravityWasm ??= readFileSync(new URL("../compiler/portable/gravity.wasm", import.meta.url));
+    return { backend: owner.backend, ...owner.program, plan: { ...plan, gravityWasm } };
+  }
   return owner.backend === "webgpu"
     ? { backend: owner.backend, ...owner.program }
     : { backend: owner.backend, plan: owner.program.plan };
@@ -302,6 +370,132 @@ function init(owner) {
 async function migrate(owner, op, payload, frame) {
   const { project, backend } = owner;
   const file = path.join(project, ".hush", "particles.snapshot");
+  const digest = (bytes, tick, probe) => {
+    const pending = owner.pending;
+    if (!pending?.tuning) throw Error("No pending benchmark");
+    if (owner.closed) throw Error("Preview closed during benchmark");
+    const plan = pending.program.plan;
+    const total = planCount(plan);
+    if (probe) {
+      const { index, group, ms } = probe;
+      if (pending.checked || tick !== plan.tick + 1 || !Number.isFinite(ms) || ms <= 0)
+        throw Error("Invalid walk probe");
+      const hash = createHash("sha256")
+        .update(capture(plan, pending.schema, tick, bytes))
+        .digest("hex");
+      if (index === 0 && !pending.control) {
+        pending.control = { hash, ms };
+        return {};
+      }
+      const ids = passGroups(plan.passProgram);
+      if (
+        !pending.control ||
+        !isWalk(plan.passProgram, group) ||
+        index !== total - ids.length + ids.indexOf(group) ||
+        pending.rejected.has(index)
+      )
+        throw Error("Unexpected walk probe");
+      const rejected =
+        hash !== pending.control.hash
+          ? "checkpoint"
+          : ms > Math.max(1000 / 60, 4 * pending.control.ms)
+            ? "frame budget"
+            : null;
+      if (rejected) pending.rejected.set(index, rejected);
+      return { rejected };
+    }
+    const count = total - pending.rejected.size;
+    const round = Math.floor(pending.checked / count);
+    if (tick !== pending.program.plan.tick + checkpoints[round])
+      throw Error("Unexpected replay tick");
+    const saved = capture(pending.program.plan, pending.schema, tick, bytes);
+    if (pending.checked % count === 0) restore(pending.graphics, pending.schema, saved);
+    const hash = createHash("sha256").update(saved).digest("hex");
+    if (pending.checked % count === 0) pending.reference = hash;
+    if (pending.reference !== hash)
+      throw Error(
+        `GPU plan changed checkpoint state at tick ${tick}, candidate ${pending.checked % count}`
+      );
+    pending.checked++;
+    return hash;
+  };
+  if (op === "digest") return digest(payload.bytes, payload.tick, payload.probe);
+  if (op === "race") {
+    const next = owner.pending;
+    if (!next?.tuning || backend !== "vulkan" || next.report)
+      throw Error("No pending Vulkan replay");
+    next.report = await benchmark(
+      next.program,
+      owner.program.plan.group ?? 128,
+      vulkan,
+      digest,
+      () => owner.closed || next.cancelled,
+      next.background ? () => owner.lastLive : null,
+      false,
+      owner.display?.lastDisplay
+    );
+    if (next.report.adapter !== owner.device.adapter) throw Error("Vulkan device changed");
+    return next.report;
+  }
+  if (op === "select") {
+    const next = owner.pending;
+    if (!next?.tuning) throw Error("No pending benchmark");
+    const report = backend === "vulkan" ? next.report : payload;
+    if (
+      next.checked !== (planCount(next.program.plan) - next.rejected.size) * checkpoints.length ||
+      report?.results?.some((r, i) => r.rejected !== next.rejected.get(i)) ||
+      !report?.winner ||
+      report.adapter !== payload.adapter
+    )
+      throw Error("Invalid GPU plan decision");
+    validate_report(
+      report,
+      owner.program.plan.group ?? 128,
+      false,
+      next.program.plan.traversals,
+      next.program.plan.cpuDisks,
+      next.program.plan.passProgram
+    );
+    next.report = report;
+    next.program = specialize(next.program, report.winner);
+    if (backend === "vulkan") {
+      next.device = await vulkan(next.program);
+      if (next.background) {
+        if (!!next.device.pool !== !!owner.device.pool)
+          throw Error("Vulkan presentation transport changed");
+        const warm = await next.device.frame(false, null, 4);
+        next.device.pool?.discard();
+        if (warm.readBigUInt64LE(8)) throw Error("Plan needs capacity growth");
+      }
+    }
+    if (owner.closed) {
+      next.device?.close();
+      throw Error("Preview closed");
+    }
+    return init(next);
+  }
+  if (op === "rebase") {
+    const next = owner.pending;
+    if (!next?.background || !next.report?.winner || next.rebased) throw Error("Missing live plan");
+    const { tick } = payload,
+      plan = owner.program.plan,
+      target = next.program.plan;
+    if (
+      !Number.isSafeInteger(tick) ||
+      tick < target.tick ||
+      tick > 0xffffffff ||
+      plan.extra !== target.extra ||
+      JSON.stringify(plan.layout) !== JSON.stringify(target.layout)
+    )
+      throw Error("Live GPU layout changed");
+    const raw = owner.device ? await owner.device.checkpoint() : payload.bytes;
+    next.bytes = capture(plan, owner.schema, tick, raw, next.reverting);
+    target.seconds = (plan.seconds ?? 0) + (tick - (plan.tick ?? 0)) / 60;
+    target.tick = tick;
+    if (next.device) await next.device.rebase(tick, raw);
+    next.rebased = true;
+    return { tick, seconds: target.seconds };
+  }
   if (op === "abort") {
     owner.pending?.device?.close();
     owner.pending = null;
@@ -309,20 +503,79 @@ async function migrate(owner, op, payload, frame) {
   }
   if (op === "commit") {
     const candidate = owner.pending;
+    if (candidate?.tuning || candidate?.resuming) {
+      if (
+        (candidate.background && !candidate.rebased) ||
+        candidate.cancelled ||
+        !candidate.program.plan.group ||
+        (candidate.tuning &&
+          candidate.checked !==
+            (planCount(candidate.program.plan) - candidate.rejected.size) * checkpoints.length)
+      )
+        throw Error("Unverified plan");
+      const raw = candidate.device ? await candidate.device.checkpoint() : payload.bytes;
+      const restored = capture(
+        candidate.program.plan,
+        candidate.schema,
+        candidate.program.plan.tick,
+        raw,
+        candidate.reverting && candidate.background
+      );
+      if (!restored.equals(candidate.bytes)) throw Error("Plan trial changed the live checkpoint");
+    }
     if (!candidate?.program) throw Error("No candidate");
-    if (candidate.device?.pool) await candidate.device.pool.present(frame);
+    if (owner.display && backend === "vulkan" && !candidate.device?.pool)
+      throw Error("Native Vulkan presentation requires an IOSurface");
+    // A paced switch presents the validated trial surface at the normal
+    // deadline. Keep it queued until the renderer requests presentation.
+    if (candidate.device?.pool && !(candidate.background && payload?.defer))
+      await candidate.device.pool.present(frame, owner.display);
+    const current = owner.program.plan.group ?? 128;
+    owner.standby =
+      backend === "webgpu" &&
+      (candidate.tuning || candidate.resuming) &&
+      !candidate.reverting &&
+      candidate.report.results[0].group === current
+        ? { ...owner.program, plan: { ...owner.program.plan, group: current } }
+        : null;
     owner.device?.close();
     Object.assign(owner, {
+      decision:
+        candidate.tuning || candidate.resuming
+          ? candidate.reverting || candidate.report.reverted
+            ? null
+            : candidate.report
+          : candidate.store.key === owner.store.key
+            ? owner.decision
+            : null,
+      store: candidate.store,
       device: candidate.device,
       program: candidate.program,
       graphics: candidate.graphics,
       schema: candidate.schema,
       pending: null,
     });
+    if (candidate.tuning || candidate.reverting) {
+      try {
+        await owner.store.save(
+          candidate.report,
+          candidate.reverting ? candidate.group : current,
+          !!candidate.reverting
+        );
+      } catch (error) {
+        console.warn("Could not save GPU plan", error);
+        return { persisted: false };
+      }
+      return { persisted: true };
+    }
     return;
   }
   if (op === "trial") {
     const trial = await owner.pending.device.frame(false, null, 4);
+    if (owner.pending.report?.workload)
+      checkDevice(owner.pending.report.workload, owner.pending.device.capabilities);
+    if (owner.pending.report && owner.pending.device.adapter !== owner.pending.report.adapter)
+      throw Error("Vulkan device changed");
     return {
       requests: [trial.readUInt32LE(8), trial.readUInt32LE(12)],
       pixels: owner.pending.device.pool ? null : trial.subarray(16),
@@ -339,6 +592,34 @@ async function migrate(owner, op, payload, frame) {
       graphics.target.height !== plan.height
     )
       throw Error("Incompatible GPU layout");
+    if (op === "revertPlan" && payload.reuse) {
+      const report = owner.decision;
+      if (
+        backend !== "webgpu" ||
+        !payload.background ||
+        !owner.standby ||
+        !report ||
+        report.winner !== plan.group ||
+        report.adapter !== payload.adapter ||
+        owner.standby.plan.group !== report.results[0].group
+      )
+        throw Error("Stale GPU rollback");
+      // No state from the old device is trusted. Commit requires a
+      // fresh rebase, a reversible trial and a matching checkpoint.
+      owner.pending = {
+        backend,
+        graphics,
+        schema,
+        store: owner.store,
+        program: owner.standby,
+        group: owner.standby.plan.group,
+        report,
+        reverting: true,
+        resuming: true,
+        background: true,
+      };
+      return;
+    }
     let bytes;
     if (op === "restore") {
       const input = await open(
@@ -354,7 +635,13 @@ async function migrate(owner, op, payload, frame) {
       }
     } else {
       const raw = owner.device ? await owner.device.checkpoint() : payload.bytes;
-      bytes = capture(plan, schema, payload.tick, raw);
+      bytes = capture(
+        plan,
+        schema,
+        payload.tick,
+        raw,
+        backend === "webgpu" && op === "revertPlan" && payload.background
+      );
     }
     if (op === "save") {
       restore(graphics, schema, bytes);
@@ -367,7 +654,38 @@ async function migrate(owner, op, payload, frame) {
       }
       return;
     }
-    owner.pending = { backend, graphics, schema, bytes, sizes: new Map() };
+    const store =
+      op === "reload"
+        ? planStore(project, backend, graphics, schema, lower(graphics).plan.shader)
+        : owner.store;
+    owner.pending = { backend, graphics, schema, bytes, sizes: new Map(), store };
+    if (op === "revertPlan") {
+      const report = owner.decision;
+      if (
+        !report ||
+        report.winner !== plan.group ||
+        report.adapter !== (owner.device?.adapter ?? payload.adapter)
+      )
+        throw Error("Stale GPU regression");
+      Object.assign(owner.pending, {
+        resuming: true,
+        reverting: true,
+        background: backend === "webgpu" && !!payload.background,
+        report,
+        group: report.results[0].group,
+      });
+    }
+    if (op === "resumePlan") {
+      const report = owner.saved;
+      owner.saved = null;
+      if (
+        !report ||
+        payload.tick !== 0 ||
+        (owner.device?.adapter ?? payload.adapter) !== report.adapter
+      )
+        throw Error("Saved GPU adapter changed");
+      Object.assign(owner.pending, { resuming: true, report, group: report.winner });
+    }
   }
   const next = owner.pending;
   if (op === "grow" || op === "retry")
@@ -375,6 +693,16 @@ async function migrate(owner, op, payload, frame) {
   next.device?.close();
   next.device = null;
   next.program = restore(next.graphics, next.schema, next.bytes, next.sizes);
+  if (op === "tune") {
+    next.tuning = true;
+    next.checked = 0;
+    next.rejected = new Map();
+    next.control = null;
+    next.background = !!payload.background;
+    return init(next);
+  }
+  if (!next.group && next.store.key === owner.store.key) next.group = owner.program.plan.group;
+  if (next.group) next.program = specialize(next.program, next.group);
   if (backend === "vulkan") next.device = await vulkan(next.program);
   if (owner.closed) {
     next.device?.close();
@@ -385,11 +713,91 @@ async function migrate(owner, op, payload, frame) {
 ipcMain.handle("hush:gpu", async (event, op, payload) => {
   const owner = owners.get(event.sender);
   if (!owner || event.senderFrame !== event.sender.mainFrame) throw Error("Invalid GPU window");
-  if (op === "init") return init(owner);
-  if (op === "present" && owner.device?.pool) return owner.device.pool.present(event.senderFrame);
+  if (op === "cancel" && owner.pending?.tuning) {
+    owner.pending.cancelled = true;
+    return;
+  }
+  if (op === "init")
+    return {
+      ...init(owner),
+      nativeTimer: !!owner.timer,
+      nativeDisplay: !!owner.display,
+      pacedUploads: !!owner.display?.pacedUploads,
+      savedAdapter: owner.saved?.adapter,
+      savedProfile: owner.saved?.workload,
+      previousGroup: owner.saved?.results?.[0]?.group,
+      previousMs: owner.saved && !owner.saved.reverted ? owner.saved.results[0].meanMs : null,
+    };
+  if (op === "wait" && owner.timer) {
+    if (owner.waiting || !Number.isFinite(payload)) throw Error("Invalid presentation deadline");
+    const ms = payload - performance.timeOrigin - performance.now();
+    if (ms <= 0) return;
+    owner.waiting = true;
+    try {
+      await owner.timer(Math.min(ms, 50));
+    } finally {
+      owner.waiting = false;
+    }
+    return;
+  }
+  if (op === "pixels" && owner.display && owner.backend === "webgpu") {
+    let bytes = payload?.bytes ?? payload;
+    if (!(bytes instanceof Uint8Array) || owner.uploading) throw Error("Invalid WebGPU upload");
+    owner.uploading = true;
+    try {
+      const display = owner.display;
+      const { plan } = owner.program;
+      if (plan.radius && !plan.additive) {
+        if (owner.palette?.graphics !== owner.graphics) {
+          const { clear, draws } = owner.graphics;
+          owner.palette = {
+            graphics: owner.graphics,
+            expand: particleImage(
+              plan.width,
+              plan.height,
+              clear,
+              draws[0].Particles.velocity_colors
+            ),
+          };
+        }
+        bytes = owner.palette.expand(bytes);
+      }
+      const nativeFrame = await display.submit(
+        Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        true,
+        undefined,
+        payload.started
+      );
+      return {
+        nativeFrame,
+        displaySample: display.health(nativeFrame),
+        deadline: display.uploadDeadline(),
+      };
+    } finally {
+      owner.uploading = false;
+    }
+  }
+  if (op === "present" && owner.device?.pool)
+    return owner.device.pool.present(event.senderFrame, owner.display, payload);
   if (
     owner.program.plan.radius &&
-    ["save", "restore", "reload", "grow", "retry", "commit", "trial", "abort"].includes(op)
+    [
+      "resumePlan",
+      "revertPlan",
+      "tune",
+      "race",
+      "rebase",
+      "digest",
+      "select",
+      "save",
+      "restore",
+      "reload",
+      "grow",
+      "retry",
+      "commit",
+      "trial",
+      "abort",
+    ].includes(op)
   ) {
     if (owner.busy) throw Error("Busy");
     owner.busy = true;
@@ -418,6 +826,7 @@ ipcMain.handle("hush:gpu", async (event, op, payload) => {
   if (!owner.device || !["frame", "snapshot"].includes(op)) throw Error("Invalid GPU operation");
   try {
     const bytes = await owner.device.frame(op === "snapshot", draws);
+    if (op === "frame") owner.lastLive = performance.now();
     return {
       bytes,
       adapter: owner.device.adapter,
@@ -451,6 +860,9 @@ export async function open_gpu(project, backend, graphics, verify = false, comma
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (e) => e.preventDefault());
   const owner = {
+    // Vulkan already crosses the main process for presentation. Keep
+    // WebGPU on the renderer clock to avoid an extra round trip.
+    timer: backend === "vulkan" ? previewTimer() : undefined,
     backend,
     program,
     device,
@@ -463,6 +875,16 @@ export async function open_gpu(project, backend, graphics, verify = false, comma
         ? createHash("sha256").update(JSON.stringify(graphics)).digest("hex")
         : null),
   };
+  if (program.plan.radius && owner.schema) {
+    owner.store = planStore(project, backend, graphics, owner.schema, program.plan.shader);
+    owner.saved = await owner.store.load();
+  }
+  if (
+    program.plan.radius &&
+    (device?.pool || backend === "webgpu") &&
+    (!verify || process.env.HUSHC_NATIVE_PRESENT === "1")
+  )
+    owner.display = openDisplay(panel, program.plan.width, program.plan.height);
   owners.set(contents, owner);
   const notify = (folder) => {
     if (folder === project && !contents.isDestroyed()) contents.send("hush:gpu-build");

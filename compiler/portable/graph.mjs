@@ -37,6 +37,24 @@ export function graph_plan(plan, graph, sizes) {
     return base;
   };
   let source = `
+ // Match the CPU register boundary before a dependent add. In
+ // particular, prevent contraction of history + velocity * 60.
+ fn pass_round(a:f32)->f32{return bitcast<f32>(min(bitcast<u32>(a),0xff7fffffu));}
+ fn pass_product(a:f32,b:f32)->f32{return pass_round(a*b);}
+ // Same seed and three rounded Newton steps as tree.metal and both host walks.
+ fn gravity_dot(a:vec2f,b:vec2f)->f32{
+   return pass_round(pass_product(a.x,b.x)+pass_product(a.y,b.y));
+ }
+ fn gravity_inv(s:f32)->f32{
+   var y=bitcast<f32>(0x5f375a86u-(bitcast<u32>(s)>>1u));
+   for(var k=0u;k<3u;k++){
+     y=pass_product(y,1.5-pass_product(pass_product(pass_product(0.5,s),y),y));
+   }
+   return y;
+ }
+ fn gravity_axis(d:f32,sd:f32,mass:f32,inv2:f32,c:f32)->f32{
+   return pass_product(mass,d)+pass_product(inv2,pass_product(c,d)-pass_product(3.0,sd));
+ }
  fn word(at:u32)->u32{return atomicLoad(&heap[at]);}
  fn put(at:u32,v:u32){atomicStore(&heap[at],v);}
  fn val(at:u32)->f32{return bitcast<f32>(word(at));}
@@ -85,7 +103,9 @@ export function graph_plan(plan, graph, sizes) {
       } else if (ops.has(t)) {
         const b = pop(),
           a = pop();
-        stack.push(`(${a} ${ops.get(t)} ${b})`);
+        stack.push(
+          t === "mul" && env.precisePass ? `pass_product(${a},${b})` : `(${a} ${ops.get(t)} ${b})`
+        );
       } else if (typeof t === "string" && typeof env.resolve === "function")
         stack.push(env.resolve(t));
       else throw Error("Unknown graph operand " + t);
@@ -115,6 +135,7 @@ export function graph_plan(plan, graph, sizes) {
   let last;
   for (const p of graph.passes) {
     const input = nodes.get(p.input);
+    const start = plan.stages.length;
     const result = { p, input };
     if (
       !spatial(api, p, result, graph.spacing) &&
@@ -122,6 +143,15 @@ export function graph_plan(plan, graph, sizes) {
       !worklist(api, p, result)
     )
       throw Error("Unsupported GPU operation " + p.op);
+    if (plan.passProgram) {
+      plan.passStages ??= [];
+      plan.passStages.push({
+        start,
+        end: plan.stages.length,
+        limit: words,
+        offset: result.out ?? result.base ?? 0,
+      });
+    }
     nodes.set(p.name, result);
     last = result;
   }

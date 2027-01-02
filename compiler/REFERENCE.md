@@ -867,7 +867,169 @@ project's tray submenu or send `/hushc optimize`. This opts into one comparison
 and automatic promotion. The daemon runs one benchmark job at a time. Older
 artifacts need a rebuild and reload to retain the linker inputs.
 
-The daemon compiles two renderer variants from the verified runtime, object
+For particle canvases the daemon compares seven standard Metal plans. Recent
+workers accept validated dispatch parameters in isolated measurement
+mode. The daemon builds only the winner and checks the resulting
+executable with its default parameters against the same state, RGB and
+adapter reference before publication. The saved cases must also pass.
+Older workers still require separate builds. Three plans use
+linked cell lists with 64, 128 or 256 threads. Two use 128 threads with
+a padded grid or a two-entry bucket and overflow chain. When forces do
+not require pair interactions, the latter two fuse velocity updates into
+partitioning. The padded grid can subdivide cells for contact queries.
+A pilot replay of each of the five seeds profiles GPU command buffer
+time. The compiler pairs the faster spatial layout with the better of
+the two alternative linked widths (64 or 256) and benchmarks that sixth
+worker alongside the others. The seventh uses the Metal SIMD width,
+threadgroup limit and live particle distribution to choose a spatial
+algorithm and separate widths for neighbor and streaming kernels.
+The [selection policy](portable/README.md#hardware-and-occupancy) also
+applies to portable previews. The pilot does not count toward promotion.
+Rebuild older six-plan workers to enable split dispatch.
+
+To compete with model-generated algorithms, add this final section to a
+standalone disk simulation in `Canvas.md` and build in Hush with a model.
+
+```md
+## GPU candidates
+
+Generate competing collision searches. Group nearby cells for one
+implementation and overlap more independent reads for another.
+```
+
+Hush asks the model for two [traversal schedules](portable/README.md#model-generated-collision-searches)
+at build time. The typed IR and lock retain the compiled batches. The
+[example](examples/competition/Canvas.md) ships with a Qwen lock for offline
+builds. Use `/hushc rebuild` with a model to propose new implementations.
+The optimizer compares nine plans on the active backend. Choosing **Auto**
+or **Optimize** replays the saved programs without another model call.
+The model can change cell order and parallelism within the search.
+The compiler controls distance calculations, tie breaking and memory access.
+These traversal schedules require independent neighbor searches. Pair forces use the standard search plans.
+
+To compare spatial layouts and CPU/GPU placement, append this section
+after **GPU candidates** as in [the spatial example](examples/placement/Canvas.md).
+
+```md
+## Spatial plans
+
+Design a tiled grid for local collisions. Compare fused and split kernels
+and select where to build the index.
+```
+
+The model supplies tile dimensions, cell order and the dispatch width for
+velocity preparation. **Auto** and **Optimize** compare thirteen plans for
+standalone equal-mass disks. Three use the same tiled grid with fused
+or split GPU kernels or CPU indexing. The fourth new plan builds a
+padded grid on the CPU, finds mutual neighbors, resolves contacts, then
+integrates positions and reflects disks at the walls. All plans keep GPU
+rendering. No extra model request is needed to benchmark CPU simulation.
+
+Read `index_processor` and `simulation_processor` in the report. Both
+are `cpu` for the full CPU plan. A CPU index with GPU simulation is the
+hybrid plan. Rebuild existing artifacts to include the CPU comparison.
+See [portable placement](portable/README.md#spatial-plans) for timing
+and checkpoint rules.
+
+### Variable masses, forces and compute passes
+
+Open [Cooling gas with variable masses](examples/weighted/Canvas.md) and
+enable **Auto**. This project compares seven GPU plans, three mixed plans and one full CPU plan
+without requiring the optional traversal sections. To request both forces
+and graph passes in one project, include **stateful GPU compute graph**
+and **force kernels** in the brief. Describe the collections, their mass
+ranges, the forces and each graph pass. The final pass returns acceleration,
+which is added after the force divided by mass.
+
+The CPU comparison supports constant or linearly interpolated collection
+masses, body and directed pair forces with arithmetic, min, max, fract
+and square root, and graphs of indexed `kernel` passes. Each pass can
+add, subtract, multiply, load positions, velocities or earlier outputs,
+and store to a checked index. Inputs include mass, index and time.
+Duplicate writes or invalid addresses fail the step. Scratch buffers are private to each
+candidate and are rebuilt after restore. The `host_program` field in
+`hushc inspect PROJECT --graphics` describes full CPU simulation.
+
+### Per-pass CPU and GPU placement
+
+Run **Optimize** on [Persistent graph gravity](examples/heap/Canvas.md).
+The compiler derives `pass_program` from the typed graph. A CPU pass can
+read results produced earlier in the same frame by either processor.
+The scheduler submits preceding GPU work, waits for completion and checks
+for faults before exposing the pending buffers to the CPU. It uploads
+changed outputs before the next GPU segment. Adjacent CPU passes share
+inputs. Metal uses shared buffers. Vulkan reads the necessary ranges.
+WebGPU reads the current particle bank and graph arena.
+
+The tuner compares each eligible pass individually, producer groups and
+a combined placement. This bounded search adds at most 25 plans for
+twelve passes. It can cross the processor boundary repeatedly in a frame.
+No model-provided placement code is executed.
+
+CPU operations include indexed kernels, fixed-point `atomic_add`, Morton
+histograms, exclusive histogram scans, stable scatter, `build_tree`,
+`heap`, sparse `traverse` and `iterate`. The walk evaluates the model's
+prune, acceptance, leaf and aggregate expressions. Sparse gravity uses a shared
+binary32 reciprocal-square-root seed and three Newton steps. Products
+round before dependent sums in the distance and quadrupole terms.
+Rust workers claim blocks of 256 Morton-ordered targets, with at most
+16 workers and at most one per 2,048 targets (rounded up). Each worker
+visits sources in order and writes private results. On WebGPU, up to
+eight reusable workers partition a standalone walk by target range.
+A span with other dependent CPU work stays on one WebGPU worker.
+Both paths publish the combined field only after all workers succeed.
+For a walk with no pruning, a size-squared test against scaled squared
+distance and direct or constant-scaled gravity components, the arm64 and
+WebGPU CPU workers visit four neighboring Morton targets together.
+Each target independently accepts or opens each node. The remaining
+targets and other register programs use the scalar evaluator.
+This aligns CPU and GPU walks over the same tree. It does not guarantee
+identical tree construction across graphics APIs. A private single-frame
+probe rejects a changed checkpoint or an excessively slow walk before
+full replay. Rejected probes cannot win. Aggregation, edge generation,
+typed record maintenance, dense `barnes_hut` and `solve` remain GPU work.
+
+Queue entries are deduplicated per round. Each update reads the preceding
+round's heap. After the round, the CPU applies the updates to the pending
+owner rows. Publication still waits for the final GPU step. A trial
+cannot publish pending changes.
+
+A reported `passes-N` or `metal-cpu-passes-N` uses a decimal mask.
+Bit zero names the first pass in `graph.passes`. In the heap example,
+`32` selects CPU traversal and `256` selects CPU queue execution.
+`335` runs the first four passes on CPU, aggregation and traversal on GPU,
+history on CPU, edges on GPU and iteration on CPU. Collision response,
+integration and rendering stay on GPU. Timings include synchronization
+and transfers. Every promoted plan must pass full replay.
+
+New Metal particle builds also report the 95th percentile time from
+step start to simulation completion in each replay round. This includes
+CPU work and device waits, excluding private pixel verification, sleeps
+and the display queue. The median of those five percentiles must fit
+one 60 Hz frame and may exceed the control by at most 0.25 ms.
+Rebuild older artifacts to include these measurements. The native
+presenter supplies separate live timing for the adaptive controller.
+
+Enable **Auto** in the Metal particle preview to monitor GPU time and
+collision impulses using the [portable review policy](portable/README.md#runtime-adaptation).
+A sustained workload change or a scheduled review starts a background
+comparison. Try [Cooling gas](examples/cooling/Canvas.md) to see the contact
+rate fall as disks lose energy. The supervisor warms a winning worker
+while the original keeps drawing. At handoff it checks the current session
+and transfers the latest state, including the tick and buffer parity.
+A failed replacement leaves the original worker available. Compilation
+and the handoff can still lengthen individual frame intervals. On sustained regression, the supervisor
+checks the worker PID, active artifact and publication under lock. It
+reinstalls the archived parent through the exact-state replacement path.
+Try [Kinetic gas with coarse cells](examples/coarse/Canvas.md).
+The active build runs as the control. Scratch layout changes leave the
+persistent particle ABI and graph dispatch contracts intact. Metal checks
+the pipeline limits and SIMD width. The report records the adapter and
+GPU command buffer time. The state and RGB checks still run outside the
+timed GPU commands. The [portable preview](portable/README.md#gpu-plan-selection)
+runs its own comparison per backend.
+
+For ordinary canvases the daemon compiles two renderer variants from the verified runtime, object
 files and static libraries. One paints disks and rectangles as horizontal
 spans. The other also clears only the region touched on each row in the
 previous frame. Both rerun the saved checks in private directories. A
@@ -981,7 +1143,10 @@ Optimization is on by default. The shared pass folds integer constants,
 removes overwritten values and replaces short stack round trips with copies
 when safe. A control-flow graph and integer static single assignment (SSA)
 analysis propagate constants through branches and loops when incoming values
-agree. The x86-64 backend uses liveness to share registers among scratch slots,
+agree. The shared optimizer can combine adjacent wrapping integer multiplies
+and adds or subtracts when the second operation overwrites the product.
+ARM64 uses `madd` or `msub` for these operations. Checked arithmetic and
+floating-point operations retain their original semantics. The x86-64 backend uses liveness to share registers among scratch slots,
 spills excess values and tracks when comparisons need saving across branches. ARM64 keeps its existing register mapping.
 
 Use `--no-opt` with `build`, `test`, `run` or `emit` to disable these passes.

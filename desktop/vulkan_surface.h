@@ -33,14 +33,15 @@ static napi_value channel(napi_env env,napi_callback_info info){
 }
 
 static napi_value receive(napi_env env,napi_callback_info info){
-    size_t n=5;
-    napi_value args[5],result;
+    size_t n=6;
+    napi_value args[6],result;
     void *p;
-    uint32_t pid,index,width,height;
+    uint32_t pid,index,width,height,count;
     napi_get_cb_info(env,info,&n,args,nullptr,nullptr);
-    if(n!=5 || napi_get_value_external(env,args[0],&p)!=napi_ok ||
+    if(n!=6 || napi_get_value_uint32(env,args[5],&count)!=napi_ok || (count!=3 && count!=5) ||
+       napi_get_value_external(env,args[0],&p)!=napi_ok ||
        napi_get_value_uint32(env,args[1],&pid)!=napi_ok ||
-       napi_get_value_uint32(env,args[2],&index)!=napi_ok ||index>=3||
+       napi_get_value_uint32(env,args[2],&index)!=napi_ok ||index>=count||
        napi_get_value_uint32(env,args[3],&width)!=napi_ok ||
        napi_get_value_uint32(env,args[4],&height)!=napi_ok)
         return fail(env,"Invalid surface request");
@@ -59,7 +60,7 @@ static napi_value receive(napi_env env,napi_callback_info info){
        data.trailer.msgh_audit.val[5]==pid)
         surface=IOSurfaceLookupFromMachPort(m.handle.name);
     mach_msg_destroy(&m.header);
-    if(index==2)c->close();
+    if(index+1==count)c->close();
     if(!surface||IOSurfaceGetWidth(surface)!=width||IOSurfaceGetHeight(surface)!=height||
        IOSurfaceGetPixelFormat(surface)!='BGRA'||IOSurfaceGetBytesPerElement(surface)!=4||
        napi_create_buffer_copy(env,sizeof(surface),&surface,nullptr,&result)!=napi_ok||

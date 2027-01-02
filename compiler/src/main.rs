@@ -149,6 +149,8 @@ impl Compiler {
             && [
                 prose::CASES,
                 application::PROMPT,
+                application::TRAVERSALS,
+                application::SPATIAL_INDEX,
                 application::BINDINGS.as_str(),
                 application::DISCOVER,
                 application::FOREIGN,
@@ -157,6 +159,7 @@ impl Compiler {
                 include_str!("../prompts/compute.md"),
                 include_str!("../prompts/collisions.md"),
                 include_str!("../prompts/forces.md"),
+                include_str!("../prompts/force_graph.md"),
                 include_str!("../prompts/graph.md"),
                 include_str!("../prompts/tree.md"),
                 include_str!("../prompts/sparse.md"),

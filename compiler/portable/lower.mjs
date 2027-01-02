@@ -1,5 +1,6 @@
 // Lower the checked graphics pass to one WGSL module and an ordered dispatch list.
 // Only numeric constants and compiler-owned identifiers enter the source.
+import { checkTraversals, cpuEligible } from "./tuning.mjs";
 import { graph_plan } from "./graph.mjs";
 import { readFileSync } from "node:fs";
 const shader = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -19,7 +20,7 @@ function color(c) {
   return "vec3f(" + c.map((x) => f(integer(x, 0, 255))).join(",") + ")/255.0";
 }
 
-function registers(ops, args, results) {
+function registers(ops, args, results, strict = false) {
   check(ops.length <= 26);
   const code = [];
   const read = (v) => {
@@ -31,14 +32,14 @@ function registers(ops, args, results) {
       b = read(y);
     const expressions = new Map([
       ["add", a + "+" + b],
-      ["mul", a + "*" + b],
+      ["mul", strict ? `product(${a},${b})` : a + "*" + b],
       ["sub", a + "-(" + b + ")"],
       ["min", `min(${a},${b})`],
       ["max", `max(${a},${b})`],
       ["sin", `sin(${a})`],
       ["cos", `cos(${a})`],
       ["fract", `fract(${a})`],
-      ["sqrt", `sqrt(max(${a},0.0))`],
+      ["sqrt", `${strict ? "disk_sqrt" : "sqrt"}(max(${a},0.0))`],
     ]);
     check(expressions.has(op), "Unsupported register operation");
     const name = "reg" + args.length;
@@ -63,7 +64,9 @@ function forces(d, n) {
     const value =
       c.end_mass == null
         ? f(c.mass)
-        : `mix(${f(c.mass)},${f(c.end_mass)},f32(i-${start}u)/${f(c.count - 1)})`;
+        : d.host_program
+          ? `${f(c.mass)}+product(${f(c.end_mass)}-(${f(c.mass)}),disk_div(f32(i-${start}u),${f(c.count - 1)}))`
+          : `mix(${f(c.mass)},${f(c.end_mass)},f32(i-${start}u)/${f(c.count - 1)})`;
     mass += `if i<${end}u {return ${value};}\n`;
   }
   check(end === n || (!end && !kernels.length));
@@ -91,12 +94,12 @@ function forces(d, n) {
         args.push(
           "(b.x-a.x)",
           "(b.y-a.y)",
-          "length(b.xy-a.xy)",
+          d.host_program ? "disk_sqrt(dot2(b.xy-a.xy,b.xy-a.xy))" : "length(b.xy-a.xy)",
           "((b.z-a.z)*60.0)",
           "((b.w-a.w)*60.0)",
           "inertia(j)"
         );
-      const [body, out] = registers(k.instructions, args, k.force);
+      const [body, out] = registers(k.instructions, args, k.force, !!d.host_program);
       check(out.length === 2);
       code += `if ${condition(k.on, "i")} && ${pair ? condition(k.from, "j") : "true"} {
  ${body}
@@ -107,10 +110,10 @@ function forces(d, n) {
   return code;
 }
 
-function seed(d, width, height, n, radius) {
+function seed(d, width, height, n, radius, restoring) {
   let seed = integer(d.buffers.seed, 0, 4294967295);
   const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
-  const state = new Float32Array(4 * n);
+
   const cols = Math.min(
     Math.floor(width / (2 * radius)),
     Math.max(
@@ -122,6 +125,9 @@ function seed(d, width, height, n, radius) {
   check(rows * 2 * radius <= height);
   const speed = d.buffers.speed_per_second / 60;
   check(speed >= 0 && speed <= radius);
+  // Restore supplies every position and velocity. Still validate the seed contract.
+  if (restoring) return null;
+  const state = new Float32Array(4 * n);
   const fr = Math.fround;
   for (let i = 0; i < n; i++) {
     const theta = fr((fr(rand()) * fr(2 * Math.PI)) / 4294967296);
@@ -147,7 +153,7 @@ function seed(d, width, height, n, radius) {
   return state;
 }
 
-export function lower(pass, sizes = new Map()) {
+export function lower(pass, sizes = new Map(), restoring = false) {
   const width = integer(pass.target.width, 32, 4096),
     height = integer(pass.target.height, 32, 4096);
   check(pass.target.format === "Bgra8Unorm");
@@ -192,28 +198,59 @@ export function lower(pass, sizes = new Map()) {
     additive: false,
   };
   check(plan.clear.length === 3);
-  let initial = new Float32Array(4 * count);
+  let initial = d ? null : new Float32Array(4 * count);
   let code =
     `const N=${count}u;const SIZE=vec2f(${f(width)},${f(height)});\n` + shader("common.wgsl");
   let colors, diameter;
   if (d) {
     const r = integer(d.collisions.radius, 1, 4),
-      cell = integer(d.partition.cell_pixels, 2 * r, 8);
+      logical = integer(d.partition.cell_pixels, 2 * r, 8),
+      cell = d.host_program && !(d.kernels ?? []).some((k) => k.from != null) ? 2 * r : logical;
     check(d.collisions.restitution >= 0 && d.collisions.restitution <= 1);
     const cols = Math.ceil(width / cell),
       rows = Math.ceil(height / cell);
     plan.radius = r;
     plan.cells = cols * rows;
+    plan.cellPixels = cell;
+    plan.paddedCells = (cols + 2) * (rows + 2);
+    plan.fuseKick = !(d.kernels ?? []).some((k) => k.from != null);
+    if (d.traversals) {
+      check(plan.fuseKick && (!d.graph || d.host_program));
+      checkTraversals(d.traversals);
+      plan.traversals = d.traversals;
+    }
     check(plan.cells <= 5000000);
-    initial = seed(d, width, height, count, r);
+    initial = seed(d, width, height, count, r, restoring);
     colors = d.velocity_colors;
     diameter = 2 * r;
     code +=
       `const R=${f(r)};const CELL=${cell};const COLS=${cols};const ROWS=${rows};
  const REST=${f(d.collisions.restitution)};\n` + forces(d, count);
+    if (d.pass_program) plan.passProgram = d.pass_program;
+    plan.strictForces = !!d.host_program;
     code += d.graph
       ? graph_plan(plan, d.graph, sizes)
       : "fn acceleration(i:u32)->vec2f{return vec2f(0);}\n";
+    if (cpuEligible(d)) {
+      plan.cpuDisks = true;
+      plan.hostProgram = d.host_program;
+      plan.restitution = d.collisions.restitution;
+      code += shader("precise.wgsl");
+    } else {
+      code += `fn dot2(a:vec2f,b:vec2f)->f32{return dot(a,b);}
+        fn scale2(a:vec2f,b:f32)->vec2f{return a*b;}
+        fn disk_sqrt(a:f32)->f32{return sqrt(a);}
+        fn disk_div(a:f32,b:f32)->f32{return a/b;}`;
+    }
+    code += d.host_program
+      ? `fn apply_force(v:vec2f,force:vec2f,m:f32,acc:vec2f)->vec2f{
+        let d=product(3600.0,m);
+        let kicked=v+vec2f(disk_div(force.x,d),disk_div(force.y,d));
+        return kicked+vec2f(disk_div(acc.x,3600.0),disk_div(acc.y,3600.0));
+    }
+    fn mass_share(a:f32,b:f32)->f32{return disk_div(b,a+b);}`
+      : `fn apply_force(v:vec2f,force:vec2f,m:f32,acc:vec2f)->vec2f{return v+force/(3600.0*m)+acc/3600.0;}
+    fn mass_share(a:f32,b:f32)->f32{return b/(a+b);}`;
     code += shader("particles.wgsl");
     for (const entry of ["partition_cells", "neighbors", "collide"])
       plan.stages.push([entry, Math.ceil(count / 128)]);

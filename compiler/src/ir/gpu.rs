@@ -280,7 +280,7 @@ pub struct Schedule {
 }
 
 impl Pass {
-    fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         match self {
             Self::Records { name, .. }
             | Self::Links { name, .. }

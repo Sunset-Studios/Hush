@@ -529,6 +529,9 @@ impl Plan {
             });
         }
         let pipeline = ParticlePipeline {
+            pass_program: None,
+            host_program: None,
+            traversals: None,
             graph: s.graph,
             collections: s.collections,
             kernels,
@@ -914,7 +917,13 @@ impl Plan {
                 .dispatch
                 .clone()
                 .map(|d| vec![Draw::Dispatch(d)])
-                .or_else(|| self.particles.clone().map(|p| vec![Draw::Particles(p)]))
+                .or_else(|| {
+                    self.particles.clone().map(|mut p| {
+                        p.pass_program = p.pass_lowering();
+                        p.host_program = p.host_lowering();
+                        vec![Draw::Particles(p)]
+                    })
+                })
                 .unwrap_or(k.draws),
         };
         pass.validate()?;
@@ -1063,8 +1072,49 @@ impl Plan {
             let schema = p.checkpoint_schema()?;
             let slots = heaps.iter().map(|(_, slot)| *slot).collect::<Vec<_>>();
             let metadata = serde_json::to_string(&p.collections)?;
+            let passes = p.pass_lowering().unwrap_or_default();
+            let recipes = passes
+                .iter()
+                .map(|b| format!("&{b:?}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut masks = vec![];
+            let mut union = 0;
+            for (i, b) in passes.iter().skip(1).enumerate() {
+                let Some(header) = b.first() else { continue };
+                for m in [header[1], 1 << i] {
+                    if !masks.contains(&m) {
+                        masks.push(m)
+                    }
+                }
+                if header[0] != 9 {
+                    union |= 1 << i;
+                }
+            }
+            if union != 0 && !masks.contains(&union) {
+                masks.push(union);
+            }
+            let walks = passes
+                .iter()
+                .skip(1)
+                .enumerate()
+                .filter(|(_, b)| b.first().is_some_and(|h| h[0] == 9))
+                .fold(0u32, |v, (i, _)| v | 1 << i);
+            let host = p.host_lowering();
+            let blocks = host
+                .iter()
+                .flatten()
+                .map(|b| format!("&{b:?}"))
+                .collect::<Vec<_>>()
+                .join(",");
             let params = format!(
-                "const GC_INTERVAL:u64={interval};const GC_COMPACT:bool={compact};const ROOTS:&[Option<usize>]=&{roots:?};const POOLS:&[(u32,usize,&[u8],usize)]=&[{pool_params}];const REFS:&[(usize,usize,usize)]=&[{ref_params}];const LINKS:&[(u32,usize,usize,bool)]=&[{link_params}];const HEAPS:&[(u32,usize)]=&{slots:?};const SPECIES:&str={metadata:?};const MIXED:bool={};const DISKS:usize={};const RADIUS:f32={}.0;const CELL:u32={};const SEED:u32={};const SPEED:f32={:?}/60.;const RESTITUTION:f32={:?};const PALETTE:[[u8;3];2]={:?};",
+                "const WALK_MASK:u32={walks};const PASS_MASKS:&[u32]=&{masks:?};const PASS_CODE:&[&[[u32;4]]]=&[{recipes}];const HOST_BLOCKS:&[&[[u32;4]]]=&[{blocks}];const CPU_DISKS:bool={};const SPATIAL_INDEX:bool={};const MODEL_TRAVERSALS:bool={};const GC_INTERVAL:u64={interval};const GC_COMPACT:bool={compact};const ROOTS:&[Option<usize>]=&{roots:?};const POOLS:&[(u32,usize,&[u8],usize)]=&[{pool_params}];const REFS:&[(usize,usize,usize)]=&[{ref_params}];const LINKS:&[(u32,usize,usize,bool)]=&[{link_params}];const HEAPS:&[(u32,usize)]=&{slots:?};const SPECIES:&str={metadata:?};const MIXED:bool={};const DISKS:usize={};const RADIUS:f32={}.0;const CELL:u32={};const SEED:u32={};const SPEED:f32={:?}/60.;const RESTITUTION:f32={:?};const PALETTE:[[u8;3];2]={:?};",
+                host.is_some()
+                    || p.collections.is_empty()
+                        && p.kernels.is_empty()
+                        && p.traversals.as_ref().is_some_and(|t| t.spatial.is_some()),
+                p.traversals.as_ref().is_some_and(|t| t.spatial.is_some()),
+                p.traversals.is_some(),
                 !p.collections.is_empty(),
                 p.buffers.position_velocity.elements,
                 p.collisions.radius,
@@ -1078,7 +1128,13 @@ impl Plan {
                 .replace(
                     "/* compute program */",
                     &(params
-                        + "mod heap_runtime {"
+                        + "#[cfg(target_arch=\"aarch64\")]mod gravity {"
+                        + include_str!("../../portable/src/gravity.rs")
+                        + "}mod mixed {"
+                        + include_str!("../../portable/src/mixed.rs")
+                        + "}mod host_disks {"
+                        + include_str!("../../portable/src/disks.rs")
+                        + "}mod heap_runtime {"
                         + include_str!("heap_runtime.rs")
                         + "}\n"
                         + include_str!("particles.rs.in")),
@@ -1089,13 +1145,78 @@ impl Plan {
                     "/* device bytes */",
                     "let size=size.max(16384+VERTEX_BYTES);",
                 )
-                .replace("/* request vertices */", "if !paused && presented==Some(w.tick) {unsafe {hc_particles_request(w.gas.device);}}")
+                .replace("/* presentation lead */", "let mut primed = false;")
+                .replace("/* request vertices */", r#"
+                    if !paused && presented==Some(w.tick) {
+                        // Prime at most four buffered requests, including after
+                        // a warm swap. Each request still advances one tick.
+                        if !primed {
+                            elapsed += if std::env::var("HUSHC_NATIVE_PRESENT").as_deref()==Ok("1") {
+                                step * 4
+                            } else { step / 3 };
+                            primed = true;
+                        }
+                        elapsed = elapsed.min(step * 5);
+                        unsafe {hc_particles_request(w.gas.device);}
+                    }"#)
+                .replace("/* measure every draw */ true", "false")
                 .replace("/* device state */", "gas:Gas,")
                 .replace("/* create device */", "gas:Gas::create()?,")
                 .replace("/* device step */", "self.gas.advance(self.tick)?;")
+                .replace("/* measure step */ start.elapsed().as_nanos()", "(w.gas.ms as f64 * 1e6) as u128")
+                .replace("/* replay arguments */", r#"[flag, width, layout, stream] if flag == "--hush-measure" => replay_plan(width,layout,stream),"#)
+                .replace("/* replay budget */", r#"
+                    let mut ready_ns = Vec::with_capacity(120);
+                    let period = Duration::from_secs_f64(DT);
+                    let mut window = Instant::now();
+                    let mut spent = Duration::ZERO;
+                    let mut submissions = 0;
+                "#)
+                .replace("/* frame ready */", "if frame > 8 { ready_ns.push(start.elapsed().as_nanos() as u64); }")
+                .replace("/* yield replay */", r#"
+                    // Private worker, independent of the panel clock. Bound bursts
+                    // and leave most of each interval for the foreground queue.
+                    if frame > 0 {
+                        let cost = Duration::from_secs_f64((w.gas.ms as f64 * 0.001).clamp(0., DT));
+                        spent += cost;
+                        submissions += 1;
+                        if submissions >= 6 || spent + cost >= period / 4 {
+                            std::thread::sleep(period.saturating_sub(window.elapsed()));
+                            window = Instant::now();
+                            spent = Duration::ZERO;
+                            submissions = 0;
+                        } else {
+                            std::thread::sleep(Duration::from_micros(750));
+                        }
+                    }
+                "#)
+                .replace("/* measure adapter */", r#"
+                    let mut label=[0u8;128];
+                    if !unsafe {hc_particle_plan(w.gas.device,particle_plan().0,particle_plan().2,label.as_mut_ptr())} {
+                        return Err("Invalid GPU plan".into());
+                    }
+                    out.write_all(&label).map_err(|e|e.to_string())?;
+                    ready_ns.sort_unstable();
+                    out.write_all(&ready_ns[113].to_le_bytes()).map_err(|e|e.to_string())?;
+                "#)
                 .replace("/* device schema */", &format!("return {schema:?}.into();"))
                 .replace("/* save device */", "w.gas.save(&mut out)?;")
                 .replace("/* restore device */", "w.gas.restore(&mut input)?;")
+                .replace("/* handoff telemetry */",r#"
+                    let telemetry=if command=="__hush_freeze_plan"{
+                        format!(" {} {} {} {}",w.gas.pairs,w.gas.ms.to_bits(),w.gas.parity,w.gas.interactions)
+                    }else{telemetry};
+                "#)
+                .replace("/* receive telemetry */",r#"
+                    if let ["commit",pairs,ms,parity,links]=decision.split_whitespace().collect::<Vec<_>>().as_slice(){
+                        let parse=|s:&&str|s.parse::<u32>().map_err(|e|e.to_string());
+                        w.gas.pairs=parse(pairs)?;
+                        w.gas.ms=f32::from_bits(parse(ms)?);
+                        w.gas.parity=parse(parity)?;
+                        w.gas.interactions=parse(links)?;
+                        return Ok(paused);
+                    }
+                "#)
                 .replace("/* copy device state */", "probe.gas.copy_state(&w.gas)?;")
                 .replace("/* verify device */", "Gas::check_pair()?;")
                 .replace(
@@ -1195,6 +1316,58 @@ mod tests {
             *bad.pointer_mut(path).unwrap() = v;
             assert!(Plan::particles(&bad.to_string()).is_err(), "{path}");
         }
+    }
+    #[test]
+    fn host_plan_follows_typed_graph_and_force_scope() {
+        let spec = json!({"width":64,"height":64,"radius":1,"cell":4,"speed":12,"seed":7,"restitution":1,
+            "background":"000000","left":"00ffff","right":"ffff00",
+            "collections":[{"name":"a","count":2,"mass":1,"end_mass":3}],
+            "kernels":[{"on":"a","from":"a","steps":[],"force":["dx","dy"]}],
+            "graph":{"passes":[{"op":"kernel","name":"raw","steps":[["store","index","mass","time"]]},
+             {"op":"kernel","name":"out","steps":[["load","u","v","raw","index"],["mul","a","u",2],["store","index","a","v"]]}]}});
+        let mut p = Plan::particles(&spec.to_string())
+            .unwrap()
+            .particles
+            .unwrap();
+        let mut passes = p.pass_lowering().unwrap();
+        assert_eq!(passes[1][0], [3, 1, 0, 0]);
+        assert_eq!(passes[2][0], [3, 3, 0, 0]);
+        passes[2][0][1] = 2;
+        p.pass_program = Some(passes);
+        assert!(p.validate(64, 64).is_err());
+        p.pass_program = None;
+        let mut blocks = p.host_lowering().unwrap();
+        assert_eq!(
+            blocks.iter().map(|b| b[0][0]).collect::<Vec<_>>(),
+            [0, 2, 3, 3]
+        );
+        assert_eq!(blocks[3][1], [10, 13, 2, 6]);
+        blocks[3][1][2] = 9;
+        p.host_program = Some(blocks);
+        assert!(p.validate(64, 64).is_err());
+        p.host_program = None;
+        p.kernels[0].instructions.push((
+            crate::ir::compute::Op::Sin,
+            Scalar::Reg(5),
+            Scalar::Reg(5),
+        ));
+        assert!(p.host_lowering().is_none());
+    }
+
+    #[test]
+    fn atomic_pass_feeds_indexed_consumer() {
+        let spec = json!({"width":64,"height":64,"count":128,"radius":1,"cell":4,"speed":12,"seed":7,"restitution":1,
+            "background":"000000","left":"00ffff","right":"ffff00",
+            "graph":{"passes":[{"op":"kernel","name":"total","steps":[["atomic_add",0,"vx","vy"]]},
+             {"op":"kernel","name":"out","steps":[["load","u","v","total",0],["store","index","u","v"]]}]}});
+        let p = Plan::particles(&spec.to_string())
+            .unwrap()
+            .particles
+            .unwrap();
+        let passes = p.pass_lowering().unwrap();
+        assert_eq!(passes[1][0], [4, 1, 0, 0]);
+        assert_eq!(passes[2][0], [3, 3, 0, 0]);
+        assert!(p.host_lowering().is_none());
     }
     #[test]
     fn stateful_compute_validates_resources() {

@@ -1,5 +1,6 @@
 // canvas1 particle ABI. Only committed state crosses devices. Slot numbers,
 // dispatch scratch, free space and the inactive ping-pong bank are private.
+import { checkpointSpan } from "./mixed.mjs";
 import { lower } from "./lower.mjs";
 function check(ok) {
   if (!ok) throw Error("Invalid or incompatible particle checkpoint");
@@ -11,14 +12,15 @@ const bank = (p, tick) => p.start + ((tick + 1) % 2) * p.size;
 const extent = (r, n) => n * (r.op === "heap" ? 4 : r.op === "records" ? r.stride : 2 * r.capacity);
 const header = (schema, tick) => `canvas1 ${tick} 1 seconds${schema}\n`;
 
-export function capture(plan, schema, tick, raw) {
+export function capture(plan, schema, tick, raw, compact = false) {
+  const span = checkpointSpan(plan, compact);
   const n = plan.count;
   check(
     schema &&
       Number.isInteger(tick) &&
       tick >= 0 &&
       tick <= 0xffffffff &&
-      raw.byteLength === 16 * n + plan.extra
+      raw.byteLength === 16 * n + span.size
   );
   const data = new Uint32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
   const heap = data.subarray(n * 4);
@@ -33,9 +35,11 @@ export function capture(plan, schema, tick, raw) {
     const words = new Uint32Array(extent(r, n));
     if (r.op === "heap") {
       for (let i = 0; i < n; i++) {
-        const k = r.base + i * 3;
+        const k = r.base - span.offset / 4 + i * 3;
         if (heap[k + 2]) {
-          words.set(heap.subarray(k, k + 3), 4 * i);
+          words[4 * i] = heap[k];
+          words[4 * i + 1] = heap[k + 1];
+          words[4 * i + 2] = heap[k + 2];
           words[4 * i + 3] = 0x3f800000;
         }
       }
@@ -67,7 +71,7 @@ export function restore(graphics, schema, bytes, growth = new Map()) {
   );
   const seconds = bytes.readDoubleLE(line);
   check(Number.isFinite(seconds) && Math.abs(seconds - tick / 60) < 1e-4);
-  const { plan: seed } = lower(graphics);
+  const { plan: seed } = lower(graphics, undefined, true);
   const n = seed.count;
   const sizes = new Map(),
     chunks = new Map();
@@ -89,7 +93,9 @@ export function restore(graphics, schema, bytes, growth = new Map()) {
     offset = end;
   }
   check(offset + n * 16 === bytes.length);
-  const { plan, initial } = lower(graphics, sizes);
+  // Reuse the checked layout unless restoration changes a dynamic extent.
+  const plan = sizes.size ? lower(graphics, sizes, true).plan : seed;
+  const initial = new Float32Array(n * 4);
   plan.tick = tick;
   plan.seconds = seconds;
   plan.restored = true;
@@ -132,7 +138,10 @@ export function restore(graphics, schema, bytes, growth = new Map()) {
             floats[k + 2] >= 1 &&
             floats[k + 2] <= 16777216
         );
-        heap.set(words.subarray(k, k + 3), r.base + (3 * k) / 4);
+        const at = r.base + (3 * k) / 4;
+        heap[at] = words[k];
+        heap[at + 1] = words[k + 1];
+        heap[at + 2] = words[k + 2];
       }
     } else if (r.op === "records") {
       const start = bank(r, tick);

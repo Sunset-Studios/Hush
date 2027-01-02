@@ -33,12 +33,21 @@ mod live {
 
     /// Run the first transition on scratch state. The real world starts at
     /// the exact checkpoint tick, even if the simulation was paused.
-    pub(super) fn prepare(w: &mut World, mode: &str) -> Result<bool, String> {
+    pub(super) fn prepare(w: &mut World, mode: &str, presented:&mut Option<u64>) -> Result<bool, String> {
+        // hush-warm-plan-v1
         if mode == "start" {
             return Ok(false);
         }
+        let mut next=String::new();
+        let mut scratch=None;
+        let mode=if mode=="warm"{
+            scratch=Some(World::create()?);
+            println!("warmed");
+            io::stdin().read_line(&mut next).map_err(|e|e.to_string())?;
+            next.trim()
+        }else{mode};
         let words = mode.split_whitespace().collect::<Vec<_>>();
-        let ["prepare" | "restart" | "promote", paused, size] = words.as_slice() else {
+        let ["prepare" | "restart" | "promote" | "promote-next", paused, size] = words.as_slice() else {
             return Err("invalid live session".into());
         };
         let paused = paused.parse::<bool>().map_err(|e| e.to_string())?;
@@ -48,7 +57,7 @@ mod live {
             .filter(|n| (1..=MAX_BYTES).contains(n))
             .ok_or("invalid checkpoint length")?;
         let mut input = io::stdin().lock().take(size as u64);
-        if words[0] == "promote" {
+        if matches!(words[0],"promote"|"promote-next") {
             // A renderer-only replacement must preserve every byte of the
             // current world, even if it changed since the timing run.
             let mut saved = Vec::with_capacity(size);
@@ -69,7 +78,7 @@ mod live {
         drop(input);
         w.draw()?;
         {
-            let mut probe = World::create()?;
+            let mut probe=match scratch{Some(w)=>w,None=>World::create()?};
             probe.tick = w.tick;
             probe.state = w.state;
             probe.rows.clone_from(&w.rows);
@@ -77,11 +86,13 @@ mod live {
             probe.step()?;
             probe.draw()?;
         }
+        if words[0]=="promote-next"{*presented=Some(w.tick);}
         println!("ready {}", w.tick);
         let mut decision = String::new();
         io::stdin()
             .read_line(&mut decision)
             .map_err(|e| e.to_string())?;
+        /* receive telemetry */
         if decision.trim() != "commit" {
             return Err("reload cancelled".into());
         }
@@ -105,7 +116,9 @@ mod live {
         }
         {
             let mut out = io::stdout().lock();
-            writeln!(out, "checkpoint {} {paused} {}", w.tick, bytes.len())
+            let telemetry=String::new();
+            /* handoff telemetry */
+            writeln!(out, "checkpoint {} {paused} {}{telemetry}", w.tick, bytes.len())
                 .and_then(|_| out.write_all(&bytes))
                 .and_then(|_| out.flush())
                 .map_err(|e| e.to_string())?;

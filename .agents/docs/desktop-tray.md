@@ -102,7 +102,7 @@ in Electron’s main process. A Metal completion handler resolves the frame prom
 `gateway_metal.js` imports the [process-local handle](https://www.electronjs.org/docs/latest/api/structures/shared-texture-handle)
 using Electron’s experimental [sharedTexture API](https://www.electronjs.org/docs/latest/api/shared-texture).
 The isolated preload draws the VideoFrame and releases both references.
-Each panel has up to three slots. Reuse requires the all-references-released
+The Electron presenter uses up to three slots. Reuse requires the all-references-released
 callback. Closing drains transfers before destroying the window. Set
 `HUSHC_CPU_PREVIEW=1` to bypass this path in normal desktop runs.
 
@@ -320,14 +320,125 @@ every component at ticks 1 and 10. It times 1,800 paced frames per
 backend. On macOS, the Vulkan test asserts IOSurface delivery unless
 `HUSHC_VULKAN_READBACK=1` explicitly selects RGBA. Run
 `npm run build:metal` first. The main process registers a random
-rendezvous name, checks the sending worker PID and validates three
-BGRA surface descriptors. Normal frames return 16 bytes of status
+rendezvous name, checks the sending worker PID and validates three or five
+BGRA surface descriptors. Native particle presentation uses five source slots
+at or below 1920 × 1080 pixels for Metal and Vulkan and three for WebGPU.
+Larger surfaces use three slots on every backend. Normal frames return 16 bytes of status
 and two f32 timestamp durations. The worker waits for its submission
 fence before the main process transfers a slot. The preload must
 acknowledge delivery. Browser release gates reuse independently.
 WebGPU includes a small status and timestamp readback after rendering. These are completed
 application frames, not a physical display scanout counter. Compare
 `stats.json`, `vulkan.json` and `webgpu.json` separately.
+
+The [coarse gas](../../compiler/examples/coarse/Canvas.md) exercises subcell
+contacts. Set `HUSHC_PREVIEW_FIXTURE=compiler/examples/coarse`,
+`HUSHC_COLLISIONS=1` and `HUSHC_CELL=8` with the Metal harness. To
+require a hardware winner, use `HUSHC_REQUIRE_PROMOTION=1` when running
+the optimizer. This adds an assertion and does not force a choice. The
+portable benchmark checks the active plan and compares a saved snapshot
+before and after tuning. Seven plans require seven private scratch devices. Use
+`compiler/examples/competition` as the Metal fixture for nine plans.
+Set `HUSHC_JSON_MODE=1` and allow 65 seconds for the live Metal measurement.
+Check the two schedules in the Qwen reply and the compiled batches in the
+graphics IR. After replay, compare `traversals` against the locked program.
+Check for nine distinct competitors even when the current winner is a model
+plan. A built-in winner is a valid result.
+
+For weighted placement, set `HUSHC_PREVIEW_FIXTURE=compiler/examples/weighted`,
+`HUSHC_WEIGHTED=1`, `HUSHC_COLLISIONS=1` and `HUSHC_CELL=8` in the
+continuous Metal harness. Check the two mass ranges, drag and dependent
+kernel passes in the model response. Expect eleven plans including
+`passes-1`, `passes-2`, `passes-3` and `cpu-simulation`. Replay the same lock and device snapshots on both
+portable backends. Check that the selected simulation processor survives
+an independent restart.
+
+For mixed graph placement use `HUSHC_PREVIEW_FIXTURE=compiler/examples/heap`,
+`HUSHC_CELL=3`, `HUSHC_COLLISIONS=1`, `HUSHC_HEAP=1` and `HUSHC_PASS_TRIAL=1`
+with native presentation and the Metal test flag. Leave `HUSHC_CONTINUOUS`
+unset. The nine-pass scene has elastic collisions and does not rely on
+a cooling trigger. Check the independent scan, scatter, split, walk and queue
+plans (2, 4, 8, 32 and 256) and combined plan 335. A rejected traversal
+probe must carry a reason and remain ineligible for promotion.
+For deterministic replays, set `HUSHC_REPLAY_RESPONSE` to a previously
+saved model response and keep the same model name and specification.
+On the portable harness use `HUSHC_OPTIMIZE=1` with the saved project.
+A retained control is valid when no challenger clears both timing gates.
+
+For thirteen plans, use `compiler/examples/placement` with the same flags.
+Check the third Qwen response against `traversals.spatial` in the graphics
+IR. Verify that the first race includes `tiled`, `split`, `cpu-index`
+and `cpu-simulation`. Check both `index_processor` and `simulation_processor`
+against the selected plan. Run Vulkan and
+WebGPU against the same output directory. Inspect the promotion history
+as well as the native display timestamps. A working preview can continue
+to present frames even if an individual background comparison fails.
+
+For continuous optimization use the [cooling gas](../../compiler/examples/cooling/Canvas.md)
+in a fresh output directory. Use the Metal settings above with
+`HUSHC_PREVIEW_FIXTURE=compiler/examples/cooling`, `HUSHC_MEASURE_MS=45000`,
+`HUSHC_CONTINUOUS=1` and `HUSHC_OPTIMIZE=1`. Run the portable harness on
+the resulting project with `HUSHC_CONTINUOUS=1` and `HUSHC_FRAMES=1800`,
+leaving `HUSHC_OPTIMIZE` unset. The live runs include the comparison and
+handoff in the measurement. Check the contact trigger, promotion tick,
+frame interval at the switch and worst interval across the full run.
+Set `HUSHC_SWITCH_BUDGET=1` alongside `HUSHC_CONTINUOUS=1` on both
+harnesses to require that every recorded promotion and its following
+frame each complete within 16.67 ms. Inspect `changes[].gap` and
+`changes[].following` in the JSON output. Run the backends serially.
+
+Run `npm run build:metal` before testing the native presentation thread.
+Set `HUSHC_NATIVE_PRESENT=1` on both continuous harnesses to require a
+native layer. The renderer supplies viewport coordinates only. Native
+window and IOSurface handles must stay in the main process. Use a fresh
+output directory and record at most 16,384 frames per trace. The PNG
+samples the native source texture. `native.stamps` stores each drawable's
+presented time in seconds. `native.missedRefreshes` estimates additional
+refreshes from gaps relative to the median. Missing, zero or unordered
+timestamps fail verification. `pacing` measures producer completion,
+including waits for queue capacity, and `native.pacing` measures drawable
+intervals. Both are checked independently. Keep the Mac unlocked and the
+preview visible. Each row in `native.stages` gives queue entry, drawable
+acquisition and GPU completion in seconds on the host clock. For each
+multi-refresh interval, `native.gaps` gives the same stages in milliseconds
+relative to the expected next refresh. Negative values indicate early work.
+The expected refresh uses the median interval and approximates the scanout
+time. The compositor can require submission earlier than that.
+For live Vulkan and WebGPU comparisons, inspect `history[].report.deferrals`
+for the number of waits requested by the replay budget. One submission
+can wait more than once. Metal uses a separate worker clock.
+
+Use `HUSHC_FRAME_BUDGET=1` for the stricter sustained check. A single
+interval over 16.67 ms sets a failing exit code while allowing the next
+backend to run. Reports include the unrounded completion intervals in
+`pacing.intervals`, the count over budget, the longest consecutive run
+and the worst tick. Metal measures between delivered frames. Portable
+runs include the first paced frame after warmup. The average FPS and
+switch assertions are independent of this check.
+
+For one-shot particle plan comparisons, use `HUSHC_OPTIMIZE=1` on both harnesses.
+Add `HUSHC_TUNE_FIRST=1` to the native particle run to measure after
+the daemon decision and restart. Keep the optimization report with the
+frame statistics. Check that `winner` agrees with the live worker or
+preview width. The portable test replays a captured tick on isolated
+devices. It must return to that tick before normal stepping resumes.
+The native comparison retains the supervisor's guarded artifact promotion.
+
+To test persistence, run `tools/tests/hushc_backends.mjs` under Electron
+twice with the same `HUSHC_SCREEN` directory containing the Metal outputs.
+Set `HUSHC_PLAN_PHASE=promote` and `HUSHC_OPTIMIZE=1` first. This creates
+a fresh `restart-project` under the evidence directory and requires saved
+winners. Then unset `HUSHC_OPTIMIZE` and set `HUSHC_PLAN_PHASE=restart`.
+The new process checks each plan at tick zero, restores and reloads at
+tick ten, and measures presentation without retuning. Set the phase to
+`fallback` for a third launch to test mismatched adapter records in a
+scratch copy of the project.
+
+With `HUSHC_TEST_REGRESSION=1` the native tuned preview and portable
+restart test inject slow timings after measurement. The workers and
+checkpoint swaps are real. After that portable run, use phase `retune`
+to reopen the rolled-back plans and inject a collision-rate change at tick ten with fixed GPU cost. This
+exercises a new hardware comparison and may replace the saved decisions.
 
 Portable benchmarks call the preview scheduler after warmup.
 During lookahead the test attributes submission-to-ready time and

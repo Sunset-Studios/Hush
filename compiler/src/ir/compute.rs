@@ -129,8 +129,69 @@ pub struct DiskCollisions {
     pub radius: u32,
     pub restitution: f32,
 }
+/// Ordered batches of concurrent linked-list cursors. No shader text,
+/// addresses or loop bounds are accepted from the planning model.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Traversals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialIndex>,
+    pub compact: Vec<Vec<u8>>,
+    pub wide: Vec<Vec<u8>>,
+}
+
+/// A blocked grid of linked-list heads. Edge tiles include unused padding.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialIndex {
+    pub tile_width: u32,
+    pub tile_height: u32,
+    pub column_major: bool,
+    pub prepare_width: u32,
+}
+
+impl SpatialIndex {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(self.tile_width, 2 | 4 | 8 | 16)
+                && matches!(self.tile_height, 2 | 4 | 8 | 16)
+                && matches!(self.prepare_width, 64 | 128 | 256),
+            "invalid tile dimensions or prepare dispatch"
+        );
+        Ok(())
+    }
+}
+
+impl Traversals {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(index) = &self.spatial {
+            index.validate()?;
+        }
+        for (batches, widths) in [(&self.compact, 1..=3), (&self.wide, 4..=8)] {
+            let mut cells: Vec<_> = batches.iter().flatten().copied().collect();
+            cells.sort_unstable();
+            ensure!(
+                cells == [0, 1, 2, 3, 4, 5, 6, 7, 8] && batches.iter().all(|b| !b.is_empty()),
+                "each traversal must cover cells 0 through 8 exactly once in nonempty batches"
+            );
+            ensure!(
+                widths.contains(&batches.iter().map(Vec::len).max().unwrap()),
+                "compact maximum batch size must be 1–3 and wide maximum must be 4–8"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ParticlePipeline {
+    // Derived only at graphics lowering. Never execute a model-supplied host plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_program: Option<Vec<Vec<[u32; 4]>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_program: Option<Vec<Vec<[u32; 4]>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traversals: Option<Traversals>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<super::gpu::Graph>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -142,9 +203,33 @@ pub struct ParticlePipeline {
     pub collisions: DiskCollisions,
     pub velocity_colors: [[u8; 3]; 2],
 }
+mod host;
 impl ParticlePipeline {
     pub fn validate(&self, width: usize, height: usize) -> Result<()> {
         self.force_source()?;
+        if self.pass_program.is_some() {
+            ensure!(
+                self.pass_program == self.pass_lowering(),
+                "stale pass placement"
+            );
+        }
+        if self.host_program.is_some() {
+            ensure!(
+                self.host_program == self.host_lowering(),
+                "stale host program"
+            );
+        }
+        if let Some(programs) = &self.traversals {
+            programs.validate()?;
+            ensure!(
+                self.graph.is_none() || self.host_lowering().is_some(),
+                "graph traversal plans require indexed kernel passes"
+            );
+            ensure!(
+                !self.kernels.iter().any(|k| k.from.is_some()),
+                "batched traversal requires independent collision search"
+            );
+        }
         let r = self.collisions.radius;
         let cell = self.partition.cell_pixels;
         let count = self.buffers.position_velocity.elements;
@@ -253,9 +338,10 @@ impl ParticlePipeline {
                 let start: u32 = self.collections[..i].iter().map(|c| c.count).sum();
                 writeln!(
                     s,
-                    "if(group=={i}u) return mix({:?}f,{end:?}f,float(id-{start}u)/{}.f);",
+                    "if(group=={i}u) return fma({end:?}f-{:?}f,float(id-{start}u)/{}.f,{:?}f);",
                     c.mass,
-                    c.count - 1
+                    c.count - 1,
+                    c.mass
                 )?;
             } else {
                 writeln!(s, "if(group=={i}u) return {:?}f;", c.mass)?;
