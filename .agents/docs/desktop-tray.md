@@ -532,11 +532,16 @@ project runs. `running` and `ready` show an amber clock and a green checkmark
 at the upper right. macOS selects `Light` and `Dark` variants via `nativeTheme`
 because template rendering strips badge colors.
 Showing or hiding the panel clears only the ready state.
-When the panel is unfocused, Electron sends a silent native notification for a
+The main process sends notifications directly from session execution, independent
+of panel status IPC. Replaying saved results does not notify again. Regardless of panel focus,
+Electron sends a silent native notification for a
 reply, task completion, new question, blocker, pause, failure or unresolved Git
 index conflict at project turn end. Clicking opens the panel. Snapshots and
 repeated question IDs do not trigger new prompts. Verify with OS notifications
-enabled on macOS, Windows and Linux; check that focused turns stay banner-free.
+enabled on macOS, Windows and Linux. On macOS devtop signs a local Electron
+copy as Hush Dev; allow banners for that app under System Settings > Notifications.
+Notifications preview the turn summary or reply, or a pending question. Transient
+sessions omit the preview.
 Verify a hidden successful turn chimes once and shows the check,
 then verify Stop clears the clock without a chime.
 
@@ -676,7 +681,7 @@ requesting another completion. `answerTask` requires the owning panel, session I
 current question ID. It saves the answer as user input in the same activity before waking
 the agent. Check Stop and stale answers as well as recovery. Transient tasks still skip disk.
 The tray's `waiting` state takes priority over running sessions, reuses the check badge
-and persists until answered or stopped. Unfocused notifications contain no project text.
+and persists until answered or stopped. Notification previews can include project text.
 
 **Settings → Task budgets** persists defaults in `hush.taskLimits`; the gateway validates
 and snapshots them for each new task. `TaskBudget` counts model attempts, including retries,

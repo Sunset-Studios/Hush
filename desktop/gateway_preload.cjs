@@ -31,7 +31,7 @@ contextBridge.exposeInMainWorld("hush", {
     ipcRenderer.on("hush:session", (_, update) => callback(update));
     return invoke("readSession");
   },
-  sessionStatus: (status, event) => ipcRenderer.send("hush:session-status", status, event),
+  sessionStatus: (status) => ipcRenderer.send("hush:session-status", status),
   panelSections: (sessions, actions) => ipcRenderer.send("hush:panel-sections", sessions, actions),
   hidePanel: () => ipcRenderer.send("hush:hide-panel"),
   openWorkbench: (model) => invoke("openWorkbench", model),

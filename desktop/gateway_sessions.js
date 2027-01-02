@@ -1,5 +1,5 @@
 import { task_limits } from "./task_limits.js";
-import { apply_progress } from "./gateway_progress.js";
+import { apply_progress, new_question } from "./gateway_progress.js";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { has_conflicts, validate_worktree } from "./gateway_git.js";
@@ -117,7 +117,8 @@ class SessionCheckpoint {
 }
 
 export class GatewaySessions {
-  constructor(gateway, directory, restart) {
+  constructor(gateway, directory, restart, notify) {
+    this.notify = notify;
     this.restart = restart;
     this.gateway = gateway;
     this.directory = directory;
@@ -228,7 +229,21 @@ export class GatewaySessions {
     }
     if (!checkpoint.execution) {
       checkpoint.run_id = `${sender.id}:${id}`;
-      checkpoint.execution = this.execute(checkpoint, restoring, projects);
+      const replay = checkpoint.data.completed;
+      checkpoint.execution = this.execute(checkpoint, restoring, projects).then((result) => {
+        if (result && !replay && !checkpoint.removed) {
+          let outcome = checkpoint.task?.status ?? "reply";
+          if (result.paused) outcome = "paused";
+          else if (result.conflict) outcome = "conflict";
+          else if (result.interruption) outcome = "failed";
+          const { request, entry } = checkpoint.data;
+          const previous = request.summary?.previous?.slice(-240);
+          let preview = result.summary;
+          if (previous && preview?.startsWith(`${previous} `)) preview = preview.slice(previous.length);
+          this.notify?.({ outcome, preview: request.transient ? undefined : preview?.trim() || result.choices?.[0]?.message?.content || entry.turns.at(-1)?.text });
+        }
+        return result;
+      });
     }
     try {
       const result = await checkpoint.execution;
@@ -327,7 +342,9 @@ export class GatewaySessions {
   }
 
   progress(checkpoint, progress) {
+    const waiting = new_question(checkpoint.task, progress);
     checkpoint.progress(progress);
+    if (waiting && !checkpoint.removed) this.notify?.({ outcome: "waiting", preview: checkpoint.data.request.transient ? undefined : checkpoint.task.question });
     checkpoint.notify(progress);
   }
 }

@@ -446,21 +446,28 @@ test("a replacement panel joins the same live request and can stop it", async (t
 test("a detached request finishes once and waits for history acknowledgement", async (t) => {
   const { gateway, project } = await setup(t);
   const directory = path.join(project, "pending");
-  const sessions = new GatewaySessions(gateway, directory);
+  const alerts = [];
+  const notify = (notification) => alerts.push(notification);
+  const sessions = new GatewaySessions(gateway, directory, undefined, notify);
   const sender = panel();
   const request = session_request({ model: "test", messages: [] });
   const pending = Promise.withResolvers();
+  const reply = "Launcher changes. ".repeat(40);
   gateway.request = t.mock.fn(() => pending.promise);
+  gateway.request.mock.mockImplementationOnce(() => Promise.resolve(done), 1);
   const running = sessions.run(sender, "chat", request);
   sender.emit("destroyed");
-  pending.resolve(done);
+  pending.resolve({ choices: [{ message: { role: "assistant", content: reply } }] });
   assert.equal(await running, null);
-  assert.equal(new GatewaySessions(gateway, directory).pending().length, 1);
+  assert.deepEqual(alerts, [{ outcome: "reply", preview: "Done" }]);
+  const recovered = new GatewaySessions(gateway, directory, undefined, notify);
+  assert.equal(recovered.pending().length, 1);
   const next = panel();
-  const result = await sessions.run(next, "resumeSession", request.run_id);
-  assert.equal(result.choices[0].message.content, "Done");
-  assert.equal(gateway.request.mock.callCount(), 1);
-  sessions.finish(next, request.run_id);
+  const result = await recovered.run(next, "resumeSession", request.run_id);
+  assert.equal(result.choices[0].message.content, reply);
+  assert.equal(gateway.request.mock.callCount(), 2);
+  assert.deepEqual(alerts, [{ outcome: "reply", preview: "Done" }]);
+  recovered.finish(next, request.run_id);
   assert.equal(next.listenerCount("destroyed"), 0);
 });
 
@@ -1201,7 +1208,9 @@ test("a project decision survives restart, accepts only the current owner and re
   const { gateway, project, input } = await setup(t);
   const projects = [{ folder: project }];
   const dir = path.join(project, "pending");
-  const sessions = new GatewaySessions(gateway, dir);
+  const alerts = [];
+  const notify = (notification) => alerts.push(notification);
+  const sessions = new GatewaySessions(gateway, dir, undefined, notify);
   const request = session_request({ ...input, limits: { tokens: 100 } });
   const id = request.run_id;
   const responses = [
@@ -1217,11 +1226,12 @@ test("a project decision survives restart, accepts only the current owner and re
   assert.equal(task.limits.tokens, 100);
   assert.equal(task.objective, "Work here");
   assert.equal(task.status, "waiting_for_user");
+  assert.deepEqual(alerts, [{ outcome: "waiting", preview: "Which format?" }]);
   gateway.controller.abort();
   assert.equal(await original, null);
   const next = new Gateway(project);
   next.state = "ready";
-  const restored = new GatewaySessions(next, dir);
+  const restored = new GatewaySessions(next, dir, undefined, notify);
   const owner = panel();
   const events = [];
   owner.send = (_, event) => events.push(structuredClone(event));
@@ -1232,6 +1242,7 @@ test("a project decision survives restart, accepts only the current owner and re
   });
   const resumed = restored.run(owner, "resumeSession", id, projects);
   assert.deepEqual(await wait_for_question(restored, id), task);
+  assert.deepEqual(alerts, [{ outcome: "waiting", preview: "Which format?" }]);
   assert.equal(next.request.mock.callCount(), 0);
   const answer = { id, question_id: task.question_id, text: "JSON" };
   assert.throws(() => restored.answer(panel(), answer), /pending/);
