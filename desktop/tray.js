@@ -66,35 +66,10 @@ async function open_panel(state, hidden = false) {
     panel.on("blur", state.acknowledge);
     panel.webContents.on("did-start-loading", () => state.set_status("idle"));
     panel.webContents.on("render-process-gone", () => state.set_status("idle"));
-    panel.webContents.ipc.on("hush:session-status", (event, status, outcome) => {
+    panel.webContents.ipc.on("hush:session-status", (event, status) => {
       if (event.senderFrame !== panel.webContents.mainFrame) return;
       if (!["running", "ready", "idle", "waiting"].includes(status)) return;
       state.set_status(status);
-      if (panel.isFocused() || !Notification.isSupported()) return;
-      const labels = {
-        waiting: "A task needs your input",
-        blocked: "A task is blocked",
-        completed: "Task completed",
-        reply: "Your reply is ready",
-        conflict: "Your project has unresolved Git conflicts",
-        paused: "A session paused and needs attention",
-        failed: "A task failed",
-      };
-      if (!Object.hasOwn(labels, outcome)) return;
-      try {
-        const notification = new Notification({
-          title: "Hush",
-          body: labels[outcome],
-          silent: true,
-        });
-        notification.on("click", () => request_open_panel(state));
-        notification.on("failed", (_, error) =>
-          console.warn("Session notification failed:", error)
-        );
-        notification.show();
-      } catch (error) {
-        console.warn("Session notification unavailable:", error);
-      }
     });
     panel.on("blur", () => panel.hide());
     panel.webContents.ipc.on("hush:hide-panel", () => panel.hide());
@@ -282,6 +257,38 @@ export function start_tray(app_url, config, recover = false, applications, workb
     loading: false,
   };
   const open = request_open_panel.bind(null, state, false);
+  const notifications = new Set();
+  tray.on("session-notification", ({ outcome, preview }) => {
+    if (!Notification.isSupported())
+      return;
+    const labels = {
+      waiting: "A task needs your input",
+      blocked: "A task is blocked",
+      completed: "Task completed",
+      reply: "Your reply is ready",
+      conflict: "Your project has unresolved Git conflicts",
+      paused: "A session paused and needs attention",
+      failed: "A task failed",
+    };
+    if (!Object.hasOwn(labels, outcome)) return;
+    try {
+      const text = Array.from(preview?.trim().replace(/\s+/g, " ") || "");
+      const notification = new Notification({
+        title: `Hush — ${labels[outcome]}`,
+        body: text.length > 180 ? `${text.slice(0, 179).join("")}…` : text.join(""),
+        silent: true,
+      });
+      notifications.add(notification);
+      const release = () => notifications.delete(notification);
+      notification.once("close", release);
+      notification.once("failed", release);
+      notification.once("click", open);
+      notification.on("failed", (_, error) => console.warn("Session notification failed:", error));
+      notification.show();
+    } catch (error) {
+      console.warn("Session notification unavailable:", error);
+    }
+  });
   if (recover) request_open_panel(state, true);
   const menu = () =>
     Menu.buildFromTemplate([

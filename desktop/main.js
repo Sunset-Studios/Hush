@@ -519,7 +519,8 @@ function start_gateway() {
   sessions = new GatewaySessions(
     gateway,
     path.join(app.getPath("userData"), development ? "pending-dev" : "pending"),
-    restart
+    restart,
+    (notification) => tray?.emit("session-notification", notification)
   );
   ipcMain.handle("hush:gateway", async (event, action, input) => {
     const frame = event.senderFrame;

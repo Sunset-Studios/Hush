@@ -4,7 +4,7 @@ import {
   expanded_actions_height,
 } from "../desktop/tray_bounds.js";
 import { task_limits } from "../desktop/task_limits.js";
-import { apply_progress, new_question } from "../desktop/gateway_progress.js";
+import { apply_progress } from "../desktop/gateway_progress.js";
 import { create_build_run } from "./build_run.js";
 import { create_file_picker } from "./file_picker.js";
 import { create_quick_actions } from "./quick_actions.js";
@@ -159,23 +159,19 @@ export function mount_hush() {
     if (viewing?.id === id) transcript?.update(update);
   }
 
-  function tray_status(completed = false, event) {
+  function tray_status(completed = false) {
     const waiting = Array.from(runs.values()).some(
       (run) => run.entry.turns.at(-1).task?.status === "waiting_for_user"
     );
-    api.sessionStatus(
-      waiting ? "waiting" : runs.size ? "running" : completed ? "ready" : "idle",
-      event
-    );
+    api.sessionStatus(waiting ? "waiting" : runs.size ? "running" : completed ? "ready" : "idle");
   }
 
   api?.onActivity(({ id, ...event }) => {
     const run = runs.get(id);
     if (!run) return;
-    const previous = run.entry.turns.at(-1).task;
     apply_progress(run.entry.turns.at(-1), event);
     if (event.state === "task" || event.state === "snapshot") {
-      tray_status(false, new_question(previous, event) ? "waiting" : undefined);
+      tray_status();
     }
     publish_turn(run.entry);
     redraw();
@@ -957,7 +953,7 @@ export function mount_hush() {
       runs.delete(entry.id);
       update_rows();
       if (completed) outcome ??= turn.task?.status ?? "reply";
-      tray_status(completed || outcome === "failed", outcome);
+      tray_status(completed || outcome === "failed");
       redraw();
     }
     if (outcome === "completed" || outcome === "reply") {

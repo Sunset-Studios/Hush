@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import { once } from "node:events";
-import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -97,6 +97,31 @@ let stopping = false;
 let pending = launch;
 let interrupt;
 
+// macOS notifications need a signed app identity, even in development.
+function development_binary(binary) {
+  if (process.platform !== "darwin" || !binary.endsWith("/Electron.app/Contents/MacOS/Electron")) return binary;
+  const source = path.resolve(binary, "../../..");
+  const bundle = path.join(path.dirname(source), "Hush Dev.app");
+  const executable = path.join(bundle, "Contents/MacOS/Electron");
+  if (!existsSync(executable)) {
+    const temporary = `${bundle}.${randomUUID()}.app`;
+    try {
+      execFileSync("ditto", [source, temporary]);
+      const plist = path.join(temporary, "Contents/Info.plist");
+      for (const [key, value] of Object.entries({
+        CFBundleIdentifier: "com.ajadr.hush.dev",
+        CFBundleName: "Hush Dev",
+        CFBundleDisplayName: "Hush Dev",
+      })) execFileSync("plutil", ["-replace", key, "-string", value, plist]);
+      execFileSync("codesign", ["--force", "--deep", "--sign", "-", temporary]);
+      renameSync(temporary, bundle);
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  }
+  return executable;
+}
+
 async function run({ root, electron, args }) {
   const interrupted = new Promise((resolve) => {
     interrupt = () => resolve(0);
@@ -117,7 +142,7 @@ async function run({ root, electron, args }) {
     if (result !== "ready") return result;
     const environment = { ...process.env };
     delete environment.ELECTRON_RUN_AS_NODE;
-    desktop = start(electron, [".", "--development", ...args], root, environment);
+    desktop = start(development_binary(electron), [".", "--development", ...args], root, environment);
     return await Promise.race([desktop.exited, server_failed, interrupted]);
   } finally {
     if (desktop?.child.pid && desktop.child.exitCode === null && !desktop.child.signalCode) {
