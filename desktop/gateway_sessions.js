@@ -2,7 +2,7 @@ import { task_limits } from "./task_limits.js";
 import { apply_progress } from "./gateway_progress.js";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { validate_worktree } from "./gateway_git.js";
+import { has_conflicts, validate_worktree } from "./gateway_git.js";
 
 class SessionCheckpoint {
   constructor(directory, data) {
@@ -320,6 +320,8 @@ export class GatewaySessions {
         : (checkpoint.data.task_status ?? "completed");
       this.progress(checkpoint, { state: "task", task: { ...checkpoint.task, status } });
     }
+    if (project && !checkpoint.validating && !checkpoint.removed && (await has_conflicts(project)))
+      checkpoint.data.completed.conflict = true;
     checkpoint.save();
     return checkpoint.data.completed;
   }

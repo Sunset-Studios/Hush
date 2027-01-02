@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } from "electron";
 import path from "node:path";
+import { prune_projects } from "./gateway_projects.js";
 import { open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import {
   current_branch,
@@ -70,6 +71,20 @@ async function load_projects() {
   }
   if (!has_home) entries.push({ folder: home_folder });
   return entries;
+}
+
+async function refresh_projects() {
+  projects ??= await load_projects();
+  const snapshot = projects;
+  const remaining = await prune_projects(snapshot, home_folder);
+  // A selection or registration may have replaced the list during stat calls.
+  if (remaining === snapshot || projects !== snapshot || switching_project) return;
+  switching_project = true;
+  try {
+    await save_projects(remaining);
+  } finally {
+    switching_project = false;
+  }
 }
 
 async function describe_workspace(paths) {
@@ -443,7 +458,7 @@ async function open_workbench(model) {
     gateway: () => gateway,
     model,
     folders: async () => {
-      projects ??= await load_projects();
+      await refresh_projects();
       return projects.map((p) => p.selected || p.folder);
     },
     register: async (folder) => {
@@ -522,7 +537,7 @@ function start_gateway() {
     }
 
     if (action === "workspace") {
-      projects ??= await load_projects();
+      await refresh_projects();
       return describe_workspace(projects);
     }
     if (event.sender === action_editor?.webContents)
@@ -725,6 +740,8 @@ async function create_window() {
   await main_window.loadURL(app_url);
 }
 
+if (process.platform === "win32") app.setAppUserModelId("com.ajadr.hush");
+
 app
   .whenReady()
   .then(async () => {
@@ -746,7 +763,7 @@ app
 
     if (tray_mode) {
       try {
-        projects ??= await load_projects();
+        await refresh_projects();
       } catch (error) {
         console.error("Unable to load tray projects", error);
       }

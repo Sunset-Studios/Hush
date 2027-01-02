@@ -16,6 +16,15 @@ export async function git(cwd, args, timeout = 3000, environment) {
   return stdout.replace(/\r?\n$/, "");
 }
 
+export async function has_conflicts(root) {
+  try {
+    return Boolean(await git(root, ["ls-files", "--unmerged", "-z"]));
+  } catch {
+    // Projects may not use Git. A notification check must not fail the turn.
+    return false;
+  }
+}
+
 export async function checkout_changes(root) {
   const prefix = await git(root, ["rev-parse", "--show-prefix"]);
   const status = await git(

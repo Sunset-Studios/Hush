@@ -19,7 +19,7 @@ export function* transcript_entries(turns) {
       else if (step.state === "answer") yield { role: "You", text: step.label };
       else if (step.state === "response") yield { role: "Hush", text: step.label, update: true };
       else if (step.state === "status") yield { role: "Status", text: step.label };
-      else yield { role: "Tool", text: format_step(step), failed: step.state === "failed" };
+      else yield { role: "Tool", step, text: format_step(step), failed: step.state === "failed" };
     }
     const task = turn.task;
     if (task?.milestones) for (const text of task.milestones) yield { role: "Status", text };

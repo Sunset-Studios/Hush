@@ -4,7 +4,7 @@ import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { apply_progress } from "../../desktop/gateway_progress.js";
+import { apply_progress, new_question } from "../../desktop/gateway_progress.js";
 import { render_transcript, render_turn_usage } from "../../app/session_markdown.js";
 import { transcript_entries } from "../../app/transcript.js";
 import { EventEmitter } from "node:events";
@@ -256,11 +256,11 @@ test("live transcript includes pending prompts and trailing tools before a final
   const html = render_transcript(turns);
   assert.match(
     html,
-    /<strong>Checking<\/strong>.*1 tool call.*running · Read &lt;file&gt;.*<\/details>.*Read &lt;file&gt;/s
+    /<strong>Checking<\/strong>.*1 tool call.*running<.*Read &lt;file&gt;.*<\/details>.*Read &lt;file&gt;/s
   );
   turn.steps.at(-1).state = "done";
   turn.reply = "**Finished**";
-  assert.match(render_transcript(turns), /done · Read.*<strong>Finished<\/strong>.*Summarizing…/s);
+  assert.match(render_transcript(turns), /done<.*Read.*<strong>Finished<\/strong>.*Summarizing…/s);
   turn.running = false;
   assert.doesNotMatch(render_transcript(turns), /role="status"/);
 });
@@ -285,7 +285,7 @@ test("session formats assistant Markdown but keeps prompts, tools and untrusted 
   ]);
   assert.match(html, /\*\*literal\*\* &lt;img/);
   assert.match(html, /<h2>Checking<\/h2>[\s\S]*<li><strong>tests<\/strong>/);
-  assert.match(html, /failed · `literal` &lt;script&gt;/);
+  assert.match(html, /failed<.*`literal` &lt;script&gt;/);
   assert.match(html, /Use <code>npm test<\/code>/);
   assert.match(html, /<pre><code class="language-js">a &lt; b/);
   assert.doesNotMatch(html, /<(img|script)\b/);
@@ -313,6 +313,20 @@ test("transcript links web destinations only in assistant responses outside code
     Array.from(html.matchAll(/<a href="([^"]+)"/g), (match) => match[1]),
     ["https://example.org/path", "https://example.org/docs?a=1&amp;b=2#intro", "http://example.org"]
   );
+});
+
+test("tool rows separate metrics, multiline arguments and escaped failures", () => {
+  const step = {
+    state: "failed",
+    label: "run_command · echo <x>\nnext",
+    duration_ms: 1200,
+    bytes: 42,
+    reason: "bad <script>",
+  };
+  const html = render_transcript([{ text: "Run", steps: [step], reply: "Stopped" }]);
+  assert.match(html, /<b>run_command<\/b>.*1.2 s · 42 B/s);
+  assert.match(html, /tool-detail">echo &lt;x&gt;\nnext/);
+  assert.match(html, /tool-reason">bad &lt;script&gt;/);
 });
 
 test("full session collapses consecutive tools without hiding intermediate replies", () => {
@@ -571,7 +585,7 @@ test("timeouts and dropped connections retry the model, not completed tools", as
   }
   assert.match(phases[0], /Waiting for model response.*data-start="\d+"/);
   assert.match(phases[1], /Running · write_file.*data-start="\d+"/);
-  assert.match(phases[2], /done · write_file · sample · .*13 B.*Waiting for model response/s);
+  assert.match(phases[2], /done<.*write_file<.*13 B.*sample.*Waiting for model response/s);
   assert.match(phases[3], /Retrying \(1\/3\) in 0.5s.*Waiting to retry/s);
   assert.match(phases[4], /Waiting for model response · retry 1/);
   assert.equal(turn.operation, undefined);
@@ -1316,4 +1330,13 @@ test("retries and summaries count requests without enforcing legacy caps", async
   assert.equal(result.choices[0].message.content, long_reply);
   assert.equal(result.turn_usage.requests, 3);
   assert.equal(result.summary_error, undefined);
+});
+
+test("notify only for fresh questions, not snapshots or repeated progress", () => {
+  const task = { status: "waiting_for_user", question_id: "one" };
+  const event = { state: "task", task };
+  assert.equal(new_question(undefined, event), true);
+  assert.equal(new_question(task, event), false);
+  assert.equal(new_question({ ...task, question_id: "two" }, event), true);
+  assert.equal(new_question(undefined, { state: "snapshot", task }), false);
 });

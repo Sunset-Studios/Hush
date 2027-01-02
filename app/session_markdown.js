@@ -11,14 +11,28 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
   return renderer.renderToken(tokens, index, options);
 };
 
+function render_tool(step) {
+  const [name, ...args] = step.label.split(" · ");
+  const detail = args.join(" · ");
+  const metrics = [];
+  if (Number.isFinite(step.duration_ms)) metrics.push(duration_text(step.duration_ms));
+  if (Number.isFinite(step.bytes)) metrics.push(`${step.bytes.toLocaleString()} B`);
+  const state = ["done", "failed", "running"].includes(step.state) ? step.state : "status";
+  return `<div class="tool ${state}">
+    <div class="tool-heading"><span>${escape_text(step.state)}</span><b>${escape_text(name)}</b><small>${metrics.join(" · ")}</small></div>
+    ${detail ? `<div class="tool-detail">${escape_text(detail)}</div>` : ""}
+    ${step.reason ? `<div class="tool-reason">${escape_text(step.reason)}</div>` : ""}
+  </div>`;
+}
+
 export function render_transcript(turns) {
   let html = "";
   const tools = [];
   let failures = 0;
-  for (const { role, text, failed, started_at, update } of transcript_entries(turns)) {
+  for (const { role, text, failed, step, started_at, update } of transcript_entries(turns)) {
     if (role === "Tool") {
       if (failed) failures++;
-      tools.push(`<div class="tool${failed ? " failed" : ""}">${escape_text(text)}</div>`);
+      tools.push(render_tool(step));
       continue;
     }
     if (tools.length) {

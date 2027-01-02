@@ -4,7 +4,7 @@ import {
   expanded_actions_height,
 } from "../desktop/tray_bounds.js";
 import { task_limits } from "../desktop/task_limits.js";
-import { apply_progress } from "../desktop/gateway_progress.js";
+import { apply_progress, new_question } from "../desktop/gateway_progress.js";
 import { create_build_run } from "./build_run.js";
 import { create_file_picker } from "./file_picker.js";
 import { create_quick_actions } from "./quick_actions.js";
@@ -172,13 +172,10 @@ export function mount_hush() {
   api?.onActivity(({ id, ...event }) => {
     const run = runs.get(id);
     if (!run) return;
+    const previous = run.entry.turns.at(-1).task;
     apply_progress(run.entry.turns.at(-1), event);
     if (event.state === "task" || event.state === "snapshot") {
-      const state = run.entry.turns.at(-1).task?.status;
-      tray_status(
-        false,
-        event.state === "task" && state === "waiting_for_user" ? "waiting" : undefined
-      );
+      tray_status(false, new_question(previous, event) ? "waiting" : undefined);
     }
     publish_turn(run.entry);
     redraw();
@@ -866,6 +863,7 @@ export function mount_hush() {
     const { text, steps } = turn;
     const { action, previous, revision, submitted_attachments = [] } = draft;
     let completed = false;
+    let outcome;
     try {
       const result = !request
         ? await api.resumeSession(entry.id)
@@ -874,6 +872,7 @@ export function mount_hush() {
           : await api.chat(request);
       if (result === null) return;
       if (result.paused) {
+        outcome = "paused";
         status = "failed";
         error =
           result.paused + (task.transient ? "" : " Relaunch Hush to resume from the checkpoint.");
@@ -888,6 +887,7 @@ export function mount_hush() {
         return;
       }
       if (result.stopped) throw new DOMException("Stopped by you.", "AbortError");
+      if (result.conflict) outcome = "conflict";
       if (result.interruption) {
         turn.turn_usage = result.turn_usage;
         throw new Error(result.interruption);
@@ -902,6 +902,7 @@ export function mount_hush() {
         ""
       );
       const stopped = reason.name === "AbortError";
+      if (!stopped) outcome ??= "failed";
       if (turn.task) {
         turn.task.status = stopped ? "cancelled" : "failed";
         if (turn.task.question) steps.push({ state: "question", label: turn.task.question });
@@ -955,16 +956,11 @@ export function mount_hush() {
       if (submitted_attachments !== attachments) close_attachments(submitted_attachments);
       runs.delete(entry.id);
       update_rows();
-      const outcome = turn.task?.status;
-      tray_status(
-        completed || outcome === "failed",
-        outcome === "completed" || outcome === "blocked" || outcome === "failed"
-          ? outcome
-          : undefined
-      );
+      if (completed) outcome ??= turn.task?.status ?? "reply";
+      tray_status(completed || outcome === "failed", outcome);
       redraw();
     }
-    if (completed && turn.task?.status !== "blocked") {
+    if (outcome === "completed" || outcome === "reply") {
       play_ready_chime().catch((error) => console.warn("Could not play session chime:", error));
     }
     if (steps.length && workspace.path === project) {

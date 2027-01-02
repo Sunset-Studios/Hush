@@ -62,8 +62,7 @@
   height: 20px;
   background: url("../desktop/icons/robot.svg?no-inline") center / contain no-repeat;
 }
-.transcript .prompt div,
-.transcript .tool {
+.transcript .prompt div {
   white-space: pre-wrap;
 }
 .transcript [role="status"] {
@@ -113,12 +112,55 @@
   border-bottom: 1px solid var(--line);
 }
 .transcript .tool {
-  padding: 4px 0 4px 10px;
-  border-left: 2px solid var(--line);
-  font:
-    12px/1.6 ui-monospace,
-    monospace;
+  --state: var(--blue);
+  padding: 9px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.transcript .tool + .tool {
+  border-top: 1px solid var(--line);
+}
+.transcript .tool.done {
+  --state: var(--mint);
+}
+.transcript .tool.failed {
+  --state: #ffada6;
+}
+.transcript .tool-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.transcript .tool-heading span {
+  color: var(--state);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.transcript .tool-heading small {
+  margin-left: auto;
   color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.transcript .tool-detail,
+.transcript .tool-reason {
+  margin-top: 5px;
+  white-space: pre-wrap;
+}
+.transcript .tool-detail {
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: #11161d;
+  color: #c7d1df;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+}
+.transcript .tool-reason {
+  color: var(--state);
 }
 .transcript .failed {
   color: #ffada6;

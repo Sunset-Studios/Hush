@@ -532,6 +532,11 @@ project runs. `running` and `ready` show an amber clock and a green checkmark
 at the upper right. macOS selects `Light` and `Dark` variants via `nativeTheme`
 because template rendering strips badge colors.
 Showing or hiding the panel clears only the ready state.
+When the panel is unfocused, Electron sends a silent native notification for a
+reply, task completion, new question, blocker, pause, failure or unresolved Git
+index conflict at project turn end. Clicking opens the panel. Snapshots and
+repeated question IDs do not trigger new prompts. Verify with OS notifications
+enabled on macOS, Windows and Linux; check that focused turns stay banner-free.
 Verify a hidden successful turn chimes once and shows the check,
 then verify Stop clears the clock without a chime.
 
@@ -540,7 +545,10 @@ then folders from `projects.json` in Electron's user data directory, most recent
 first. Home is the initial selection and never switches worktrees. The first
 entry in the main process list remains the active project regardless of display order. Only **Add project** opens a native dialog.
 Saved entries contain `folder` and optional `selected` worktree paths. The loader
-also accepts legacy strings. `workspace.folder` identifies the project while
+also accepts legacy strings. On startup and project-list refresh, Hush removes missing
+or non-directory roots from the registry, retaining Home and entries with permission
+or I/O errors. A missing selected checkout resets to its project root; removing the
+active root puts Home first in the registry. No session history is deleted. `workspace.folder` identifies the project while
 `workspace.path` scopes sessions, file suggestions and agent tools to the checkout.
 Starting a session uses the active checkout. The branch dropdown lists local
 branches and live remote heads (cached refs when unreachable). Selecting a
@@ -622,7 +630,8 @@ Both views use the selectable HTML transcript in `app/transcript_view.js` below 
 HTML and embedded images disabled. HTTP(S) links open in the default browser
 without navigating the session window. Prompts and tool activity are
 escaped plain text. Consecutive tool calls are grouped in a collapsed disclosure
-between messages. Expand a group for tool durations, UTF-8 result sizes and failure reasons.
+between messages. Expand a group for color-coded states, tool names,
+durations and UTF-8 result sizes. Arguments and failure reasons appear on separate lines.
 `desktop/gateway_progress.js` applies the same events to checkpoint and panel turns.
 Live timers use wall-clock start times locally, without polling the gateway.
 The gateway still records attempt durations, including retries and summaries. Headers measure
