@@ -528,6 +528,7 @@ fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
             (active, worker)
         }
     };
+    let mut staging = None;
     let mut autosave = Autosave::default();
     let mut last_save = std::time::Instant::now();
     reply(Ok(format!(
@@ -603,10 +604,43 @@ fn live(root: &Path, cache: &Path, fresh: bool) -> Result<()> {
                 checkpoint(cache, &active, &mut worker)?;
                 Ok(format!("{} {}", active.id, worker.pid()))
             }
-            ["promote", parent, pid, id] => {
-                tuning::promote(root, cache, &mut active, &mut worker, parent, pid, id)
+            ["gpu-profile"] => {
+                let report = active
+                    .files
+                    .get("performance.json")
+                    .map(|data| serde_json::from_slice::<serde_json::Value>(data))
+                    .transpose()?;
+                Ok(serde_json::json!({"id":active.id,"pid":worker.pid().to_string(),"report":report}).to_string())
             }
+            ["revert-plan", id, pid] => {
+                tuning::revert(root, cache, &mut active, &mut worker, id, pid)
+            }
+            ["discard-plan"] => {
+                staging = None;
+                Ok("cancelled".into())
+            }
+            ["stage-plan", parent, pid, id] => {
+                ensure!(
+                    active.id == *parent
+                        && worker.pid().to_string() == *pid
+                        && published(cache)? == *parent,
+                    "stale benchmark"
+                );
+                staging = Some(tuning::WarmPlan::start(cache, id, parent)?);
+                Ok("staging".to_owned())
+            }
+            ["promote", parent, pid, id] => tuning::promote(
+                root,
+                cache,
+                &mut active,
+                &mut worker,
+                parent,
+                pid,
+                id,
+                &mut staging,
+            ),
             ["reload"] | ["rollback", _] => {
+                staging = None;
                 switch(root, cache, &mut worker, &mut active, words.get(1).copied())
             }
             ["input", name] | ["input", name, _]

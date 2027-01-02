@@ -1,3 +1,4 @@
+import { openDisplay, presenter, sourceDepth } from "./gateway_display.js";
 import { FramePacer } from "../compiler/portable/pacing.mjs";
 import { app, sharedTexture } from "electron";
 import { createRequire } from "node:module";
@@ -5,7 +6,7 @@ import path from "node:path";
 
 // Slots belong to this panel. A completed GPU submission is available to
 // Chromium, but may not be overwritten until Chromium releases all references.
-export function create_metal_presenter() {
+export function create_metal_presenter(panel) {
   if (
     process.platform !== "darwin" ||
     process.env.HUSHC_CPU_PREVIEW === "1" ||
@@ -23,16 +24,17 @@ export function create_metal_presenter() {
     return null;
   }
   const slots = [];
-  const pacer = new FramePacer();
-  let previous;
+  const pacer = new FramePacer(native.waitFrame);
+  let previous, previousId;
   const present = async (
     frame,
-    { width, height, draws, compute = false, particles = false, tick, paused },
+    { id, width, height, draws, compute = false, particles = false, tick, paused },
     fd = -1,
-    display
+    display,
+    started
   ) => {
     let slot = slots.find((s) => !s.busy);
-    if (!slot && slots.length === 3) {
+    if (!slot && slots.length >= (particles ? sourceDepth(width, height) : 3)) {
       let timer;
       try {
         await Promise.race([
@@ -59,30 +61,50 @@ export function create_metal_presenter() {
     const ioSurface = await native.render(slot.target, draws, compute, particles, fd);
     // The native fixed-step clock already limits production. Absorb
     // short variations in GPU completion before handing off the surface.
-    const paced = particles && !paused;
+    const displayLoop = particles ? openDisplay(panel, width, height) : null;
+    if (!particles) presenter(panel)?.close();
+    const paced = particles && !paused && !displayLoop;
     if (paced) {
       const now = performance.now();
       if (Number(tick) !== previous + 1 || Math.abs(pacer.target - now) > 24) pacer.reset(now - 5);
+      if (previousId && previousId !== id) pacer.switching();
       await pacer.wait({ compute: draws.readFloatLE(24), render: ioSurface.gpuMs }, display);
     }
+    previousId = paced ? id : undefined;
     previous = paced ? Number(tick) : undefined;
     const { promise, resolve } = Promise.withResolvers();
-    const importedSharedTexture = sharedTexture.importSharedTexture({
-      textureInfo: { pixelFormat: "bgra", codedSize: { width, height }, handle: { ioSurface } },
-      allReferencesReleased: () => {
-        slot.busy = false;
-        resolve();
-      },
-    });
     slot.released = promise;
-    try {
-      await sharedTexture.sendSharedTexture({ frame, importedSharedTexture }, width, height);
-      if (paced) pacer.finish();
-    } finally {
-      importedSharedTexture.release();
+    let nativeFrame;
+    if (displayLoop) {
+      nativeFrame = await displayLoop.submit(
+        ioSurface,
+        false,
+        () => {
+          slot.busy = false;
+          resolve();
+        },
+        started,
+        true
+      );
+    } else {
+      const importedSharedTexture = sharedTexture.importSharedTexture({
+        textureInfo: { pixelFormat: "bgra", codedSize: { width, height }, handle: { ioSurface } },
+        allReferencesReleased: () => {
+          slot.busy = false;
+          resolve();
+        },
+      });
+      try {
+        await sharedTexture.sendSharedTexture({ frame, importedSharedTexture }, width, height);
+        if (paced) pacer.finish();
+      } finally {
+        importedSharedTexture.release();
+      }
     }
     if (compute)
       return {
+        nativeFrame,
+        displaySample: nativeFrame ? displayLoop.health(nativeFrame) : undefined,
         synced: paced && pacer.synced,
         gpuMs: ioSurface.gpuMs,
         simulation: particles

@@ -108,6 +108,20 @@ struct Search<'a> {
     repairs: Vec<String>,
 }
 
+/// Accept one unambiguous fenced answer. The normal signature, dependency
+/// and typed-body checks still apply to every extracted function.
+fn function_answer(reply: &str) -> &str {
+    let mut parts = reply.split("```");
+    let _ = parts.next();
+    if let (Some(block), Some(_), None) = (parts.next(), parts.next(), parts.next())
+        && let Some((language, code)) = block.split_once('\n')
+        && matches!(language.trim(), "" | "c" | "C")
+    {
+        return code.trim();
+    }
+    reply
+}
+
 impl Search<'_> {
     fn request(&mut self, system: &str, query: String) -> Result<String> {
         ensure!(self.remaining > 0, "planning request limit");
@@ -117,6 +131,7 @@ impl Search<'_> {
 
     fn implement(&mut self, build: &mut Build, index: usize, children: &[usize]) -> Result<()> {
         let f = &build.plan.functions[index];
+        let signature = f.signature.clone();
         let name = f.name()?;
         let mut prompt = if children.is_empty() {
             self.details.unwrap_or(self.overview)
@@ -160,7 +175,10 @@ impl Search<'_> {
                 !idea.is_empty() && idea.len() <= 4096,
                 "invalid algorithm proposal"
             );
-            prompt += &format!("\nUse this algorithm: {idea}");
+            prompt += &format!(
+                "\nUse this algorithm: {idea}\nReturn only the definition of {}. Global input and length are already defined. Bit shifts are unavailable. Use arithmetic division. No explanation.",
+                f.signature
+            );
             if let Some(error) = build.repairs.last() {
                 prompt += &format!("\nCorrect the previous implementation failure: {error}");
             }
@@ -169,7 +187,8 @@ impl Search<'_> {
         let mut query = prompt.clone();
         let mut system = BODY;
         for attempt in 0..3 {
-            let body = self.request(system, query)?;
+            let answer = self.request(system, query)?;
+            let body = function_answer(&answer).to_owned();
             let result = build.plan.functions[index].check(&body).and_then(|_| {
                 build.bodies.insert(name.clone(), body.clone());
                 check_partial(build)
@@ -181,7 +200,20 @@ impl Search<'_> {
                     self.repairs.push(format!("{name}: {e:#}"));
                     system = BODY;
                     query = format!("{prompt}\nRejected: {body}\nCorrect: {e:#}");
-                    if self.discover && name == "run" && e.to_string() == "expected int run()" {
+                    if (body.contains(">>") || body.contains("<<"))
+                        && format!("{e:#}").contains("invalid identifier")
+                    {
+                        query = format!(
+                            "Rewrite {signature} without shifts. Use only arithmetic operators + - * / % for integer calculations. For nonnegative integers use division by the corresponding power of two for right shift. Preserve the signature and return only the function.\n{body}"
+                        );
+                    } else if children.is_empty() && e.to_string().starts_with("expected calls") {
+                        query = format!(
+                            "{prompt}\nUse only the builtins byte, min, max, sqrt, abs or alloc. Only if byte output was requested, write each byte with byte(value). No other calls are available. Return just the requested function."
+                        );
+                    } else if name == "run"
+                        && e.to_string() == "expected int run()"
+                        && children.is_empty()
+                    {
                         // Repeating the rejected declaration can anchor small models to the wrong ABI.
                         query = format!(
                             "{}\nRewrite this as int run() with zero parameters. input and length are already globals. Use scalar locals or fixed local arrays. Start with int run() {{.\n{body}",
@@ -338,4 +370,12 @@ pub(super) fn retry(compiler: &Compiler, brief: &str, build: &mut Build, name: &
     search.implement(build, index, &[])?;
     build.repairs.extend(search.repairs);
     Ok(())
+}
+
+#[test]
+fn accepts_a_single_c_block_without_commentary() {
+    let reply = "Function:\n```c\nint run(){return 5;}\n```\nExplanation.";
+    assert_eq!(function_answer(reply), "int run(){return 5;}");
+    let ambiguous = format!("{reply}{reply}");
+    assert_eq!(function_answer(&ambiguous), ambiguous);
 }

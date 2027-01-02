@@ -220,12 +220,102 @@ pub fn optimize(code: &[Inst]) -> Code {
     });
     out.reverse();
     crate::ssa::propagate(&mut out);
+    fuse_products(&mut out);
     out
+}
+
+/// Combine adjacent wrapping integer operations only when the consumer
+/// overwrites the product and its other operand still holds its old value.
+/// Checked math, flags, memory effects and floating-point rounding stay intact.
+fn fuse_products(code: &mut Code) {
+    let mut write = 0;
+    for read in 0..code.len() {
+        if write > 0
+            && let Binary(IntOp::Mul, tmp, a, Reg(b)) = code[write - 1]
+            && let Binary(op, dst, lhs, Reg(rhs)) = code[read]
+            && dst == tmp
+            && tmp != ZERO
+            && lhs != rhs
+        {
+            let fused = match op {
+                IntOp::Add if lhs == tmp => Some(MulAdd(dst, a, b, rhs)),
+                IntOp::Add if rhs == tmp => Some(MulAdd(dst, a, b, lhs)),
+                IntOp::Sub if rhs == tmp => Some(MulSub(dst, a, b, lhs)),
+                _ => None,
+            };
+            if let Some(inst) = fused {
+                code[write - 1] = inst;
+                continue;
+            }
+        }
+        code.swap(write, read);
+        write += 1;
+    }
+    code.truncate(write);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fused_products_preserve_registers_and_wrapping_arithmetic() {
+        use crate::target::Target;
+        let product = Binary(IntOp::Mul, 0, 1, Reg(2));
+        for (op, l, r, expected) in [
+            (IntOp::Add, 0, 3, MulAdd(0, 1, 2, 3)),
+            (IntOp::Add, 3, 0, MulAdd(0, 1, 2, 3)),
+            (IntOp::Sub, 3, 0, MulSub(0, 1, 2, 3)),
+        ] {
+            let code = optimize(&[product.clone(), Binary(op, 0, l, Reg(r))]);
+            assert_eq!(code, [expected]);
+            let name = if op == IntOp::Add { "madd" } else { "msub" };
+            assert!(Target::Arm64.lower(&code).unwrap().contains(name));
+            assert!(Target::X86_64.lower(&code).unwrap().contains("imul"));
+        }
+        for next in [
+            Binary(IntOp::Add, 0, 0, Reg(0)),
+            Binary(IntOp::Add, 1, 0, Reg(3)),
+            Binary(IntOp::Sub, 0, 0, Reg(3)),
+            Binary(IntOp::AddFlags, 0, 0, Reg(3)),
+            Binary(IntOp::SubFlags, 0, 3, Reg(0)),
+        ] {
+            let code = [product.clone(), next];
+            assert_eq!(optimize(&code), code);
+        }
+    }
+
+    #[test]
+    fn differential_product_aliases() {
+        fn run(code: &[Inst], mut s: [u64; 3]) -> [u64; 3] {
+            for inst in code {
+                match *inst {
+                    Binary(op, d, a, Reg(b)) => s[d] = fold(op, s[a], s[b]).unwrap(),
+                    MulAdd(d, a, b, c) => s[d] = s[c].wrapping_add(s[a].wrapping_mul(s[b])),
+                    MulSub(d, a, b, c) => s[d] = s[c].wrapping_sub(s[a].wrapping_mul(s[b])),
+                    _ => panic!("unexpected operation"),
+                }
+            }
+            s
+        }
+        let inputs = [
+            [0, 1, u64::MAX],
+            [u64::MAX, 2, 17],
+            [1 << 63, 1 << 32, 3],
+            [42, 99, 701],
+        ];
+        for n in 0..3usize.pow(6) {
+            let [d, a, b, t, l, r] = std::array::from_fn(|i| n / 3usize.pow(i as u32) % 3);
+            for op in [IntOp::Add, IntOp::Sub] {
+                let code = [Binary(IntOp::Mul, d, a, Reg(b)), Binary(op, t, l, Reg(r))];
+                let mut fused = code.to_vec();
+                fuse_products(&mut fused);
+                for s in inputs {
+                    assert_eq!(run(&code, s), run(&fused, s), "{code:?} {s:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn folds_wrapping_math_but_preserves_checked_operations() {

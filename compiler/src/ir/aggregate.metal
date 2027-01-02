@@ -21,7 +21,7 @@ for(uint j=0;j<n;j++){
     }else{
         uint id=@order[first+j];
         float4 p=src[id];
-        float x=p.x,y=p.y,vx=p.z*60,vy=p.w*60,mass=inertia(id),index=float(id);
+        float x=p.x,y=p.y,vx=gravity_product(p.z,60.f),vy=gravity_product(p.w,60.f),mass=inertia(id),index=float(id);
         weight=@weight;
         item=@value;
         if(!(weight>0) || !isfinite(weight) || !isfinite(item)){fault(stats);return;}

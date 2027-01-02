@@ -17,6 +17,8 @@ fn report(message: String) {
 pub(crate) struct Worker {
     child: Child,
     channel: BufReader<UnixStream>,
+    presented: Option<u64>,
+    telemetry: Option<[u32; 4]>,
 }
 
 impl Drop for Worker {
@@ -39,6 +41,8 @@ impl Worker {
         Ok(Self {
             child,
             channel: BufReader::new(parent),
+            presented: None,
+            telemetry: None,
         })
     }
 
@@ -101,13 +105,28 @@ impl Worker {
         paused: bool,
         bytes: &[u8],
     ) -> io::Result<Self> {
+        Self::spawn(path)?.activate(mode, tick, paused, bytes)
+    }
+
+    pub(crate) fn warm(path: &Path) -> io::Result<Self> {
         let mut candidate = Self::spawn(path)?;
+        candidate.send("warm")?;
+        candidate.expect("warmed")?;
+        Ok(candidate)
+    }
+
+    fn activate(mut self, mode: &str, tick: u64, paused: bool, bytes: &[u8]) -> io::Result<Self> {
+        let candidate = &mut self;
         candidate.send(&format!("{mode} {paused} {}", bytes.len()))?;
         candidate.channel.get_mut().write_all(bytes)?;
         candidate.expect(&format!("ready {tick}"))?;
-        candidate.send("commit")?;
+        if let Some([pairs, ms, parity, links]) = candidate.telemetry.take() {
+            candidate.send(&format!("commit {pairs} {ms} {parity} {links}"))?;
+        } else {
+            candidate.send("commit")?;
+        }
         candidate.expect(&format!("active {tick}"))?;
-        Ok(candidate)
+        Ok(self)
     }
 
     pub(crate) fn surface(&mut self, graphics: bool) -> io::Result<String> {
@@ -125,6 +144,10 @@ impl Worker {
         {
             return Err(io::Error::other(header));
         }
+        self.presented = header
+            .split_whitespace()
+            .nth(3)
+            .and_then(|s| s.parse().ok());
         Ok(header)
     }
 
@@ -165,8 +188,14 @@ impl Worker {
         self.send(command)?;
         let header = self.reply()?;
         let words = header.split_whitespace().collect::<Vec<_>>();
-        let ["checkpoint", tick, paused, size] = words.as_slice() else {
+        let ["checkpoint", tick, paused, size, stats @ ..] = words.as_slice() else {
             return Err(io::Error::other("invalid checkpoint header"));
+        };
+        self.telemetry = if let [a, b, c, d] = stats {
+            let value = |s: &&str| s.parse::<u32>().map_err(io::Error::other);
+            Some([value(a)?, value(b)?, value(c)?, value(d)?])
+        } else {
+            None
         };
         let tick = tick.parse::<u64>().map_err(io::Error::other)?;
         let paused = paused.parse::<bool>().map_err(io::Error::other)?;
@@ -193,7 +222,23 @@ impl Worker {
         exact: bool,
         publish: impl FnOnce(u64, bool, &[u8]) -> io::Result<()>,
     ) -> io::Result<(bool, String)> {
-        let (tick, paused, bytes) = self.capture(if exact { "__hush_freeze" } else { "reload" })?;
+        self.replace_ready(path, exact, None, publish)
+    }
+
+    pub(crate) fn replace_ready(
+        &mut self,
+        path: &Path,
+        exact: bool,
+        ready: Option<Self>,
+        publish: impl FnOnce(u64, bool, &[u8]) -> io::Result<()>,
+    ) -> io::Result<(bool, String)> {
+        let (tick, paused, bytes) = self.capture(if ready.is_some() {
+            "__hush_freeze_plan"
+        } else if exact {
+            "__hush_freeze"
+        } else {
+            "reload"
+        })?;
         let pid = self.child.id();
         report(format!(
             "Reload checkpoint pid {pid} tick {tick} paused {paused}"
@@ -201,13 +246,28 @@ impl Worker {
         let next = if bytes.is_empty() {
             Err(io::Error::other("could not capture checkpoint"))
         } else {
-            Self::prepare(
-                if exact { "promote" } else { "prepare" },
-                path,
-                tick,
-                paused,
-                &bytes,
-            )
+            match ready {
+                Some(mut warmed) => {
+                    warmed.telemetry = self.telemetry.take();
+                    warmed.activate(
+                        if !paused && self.presented == Some(tick) {
+                            "promote-next"
+                        } else {
+                            "promote"
+                        },
+                        tick,
+                        paused,
+                        &bytes,
+                    )
+                }
+                None => Self::prepare(
+                    if exact { "promote" } else { "prepare" },
+                    path,
+                    tick,
+                    paused,
+                    &bytes,
+                ),
+            }
             .and_then(|worker| {
                 publish(tick, paused, &bytes)?;
                 Ok(worker)
@@ -230,7 +290,14 @@ impl Worker {
             }
             Ok(candidate) => {
                 let mut old = std::mem::replace(self, candidate);
-                old.stop();
+                if exact {
+                    // This worker is frozen and cannot overwrite the shared surface.
+                    let _ = std::thread::Builder::new()
+                        .name("hushc-retire".into())
+                        .spawn(move || old.stop());
+                } else {
+                    old.stop();
+                }
                 (
                     true,
                     format!(

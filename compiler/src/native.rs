@@ -227,17 +227,49 @@ pub fn output_digest(dir: &Path, args: &str) -> Result<String> {
 }
 
 pub(crate) fn finish(mut child: std::process::Child, timeout: u64) -> Result<()> {
+    use std::io::Read;
+    // A shader diagnostic can exceed the OS pipe buffer. Drain while waiting,
+    // keeping only its prefix. A descendant may hold the write end after exit.
+    let stderr = child.stderr.take().map(|mut pipe| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut diagnostic = Vec::new();
+            let _ = pipe.by_ref().take(65536).read_to_end(&mut diagnostic);
+            let _ = tx.send(diagnostic);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        });
+        rx
+    });
     if child.wait_timeout(Duration::from_secs(timeout))?.is_none() {
         child.kill()?;
         child.wait()?;
         anyhow::bail!("native verification timed out")
     }
-    let out = child.wait_with_output()?;
-    ensure!(
-        out.status.success(),
-        "verification failed ({}): {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let status = child.wait()?;
+    if !status.success() {
+        let diagnostic = stderr
+            .and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok())
+            .unwrap_or_default();
+        anyhow::bail!(
+            "verification failed ({}): {}",
+            status,
+            String::from_utf8_lossy(&diagnostic)
+        );
+    }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn oversized_diagnostic_preserves_failure_instead_of_timing_out() {
+    let child = Command::new("sh")
+        .args([
+            "-c",
+            "echo shader_error >&2; head -c 1048576 /dev/zero >&2; exit 1",
+        ])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let message = finish(child, 5).unwrap_err().to_string();
+    assert!(message.contains("shader_error") && message.len() < 66000);
 }

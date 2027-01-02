@@ -38,12 +38,17 @@ function arena({ stage, n, alloc, nodes, expr }, p, r) {
   );
 }
 
-function kernel({ n, stage, nodes, alloc }, p, r) {
+function kernel({ n, stage, nodes, alloc, plan }, p, r) {
   const dispatch = p.op === "dispatch" ? r.input : null;
   const claims = alloc(n);
   r.out = alloc(2 * n);
   stage(n, `put(${claims}u+i,0u);write_pair(${r.out}u+2u*i,vec2f(0));`);
-  const registers = new Map([["index", "f32(owner)"]]);
+  const { index, x, y, vx, vy, mass, time } = particle("owner");
+  const registers = new Map(Object.entries({ index, x, y, vx, vy, mass, time }));
+  if (plan.passProgram) {
+    registers.set("vx", "pass_product(src[owner].z,60.0)");
+    registers.set("vy", "pass_product(src[owner].w,60.0)");
+  }
   let code = dispatch
     ? `if i>=word(${dispatch.cursor}u){return;}
  let row=${dispatch.items}u+i*${dispatch.stride}u;
@@ -62,7 +67,12 @@ function kernel({ n, stage, nodes, alloc }, p, r) {
   for (const step of p.steps) {
     const [[op, [x, y, a, b, c]]] = Object.entries(step);
     if (["add", "mul", "sub"].includes(op)) {
-      bind(x, `${read(y)} ${{ add: "+", mul: "*", sub: "-" }[op]} (${read(a)})`);
+      bind(
+        x,
+        op === "mul" && (plan.strictForces || plan.passProgram)
+          ? `pass_product(${read(y)},${read(a)})`
+          : `${read(y)} ${{ add: "+", mul: "*", sub: "-" }[op]} (${read(a)})`
+      );
     } else if (op === "load") {
       const s = nodes.get(a),
         i = `checked_index(${read(b)},${s?.count ?? n}u)`;
@@ -116,6 +126,11 @@ export function worklist(api, p, r) {
     api.plan.layout.push({ name: p.name, op: p.op, base, capacity: p.capacity ?? n });
     stage(1, `put(${cnt}u,0u);`);
     const env = { ...particle("i"), age: "age", hx: "old.x", hy: "old.y" };
+    if (api.plan.passProgram) {
+      env.precisePass = true;
+      env.vx = "pass_product(src[i].z,60.0)";
+      env.vy = "pass_product(src[i].w,60.0)";
+    }
     stage(
       n,
       `let at=${base}u+3u*i;let old=pair(at);let age=val(at+2u);
@@ -134,6 +149,9 @@ export function worklist(api, p, r) {
       hx: "old.x",
       hy: "old.y",
       age: "age",
+      precisePass: true,
+      vx: "pass_product(src[i].z,60.0)",
+      vy: "pass_product(src[i].w,60.0)",
       degree: "f32(len)",
       sx: "sum.x",
       sy: "sum.y",
@@ -161,7 +179,7 @@ export function worklist(api, p, r) {
         load +
           `if word(${current}u+i)==0u{return;}
  var sum=vec2f(0);var weights=0.0;
- ${loop(`let w=val(edge+3u);sum+=pair(${h}u+3u*other)*w;weights+=w;`)}
+ ${loop(`let w=val(edge+3u);let otherValue=pair(${h}u+3u*other);sum+=vec2f(pass_product(otherValue.x,w),pass_product(otherValue.y,w));weights+=w;`)}
  let next=vec2f(${p.update.map((t) => expr(t, env))});write_pair(${out}u+2u*i,next);
  if ${expr(p.keep, env, "true")}{
  ${p.enqueue === "neighbors" ? "" : `put(${dest}u+i,1u);`}

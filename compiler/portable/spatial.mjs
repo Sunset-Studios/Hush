@@ -51,8 +51,14 @@ function combine(api, p, out) {
   const order = out.input.order,
     offset = out.input.offset,
     depth = out.input.depth;
-  const weight = expr(p.weight, particle("id"), "inertia(id)");
-  const scalar = expr(p.value, particle("id"), "inertia(id)");
+  const leaf = {
+    ...particle("id"),
+    precisePass: true,
+    vx: "pass_product(src[id].z,60.0)",
+    vy: "pass_product(src[id].w,60.0)",
+  };
+  const weight = expr(p.weight, leaf, "inertia(id)");
+  const scalar = expr(p.value, leaf, "inertia(id)");
   const fold =
     p.combine === "min" ? "min(sum,item)" : p.combine === "max" ? "max(sum,item)" : "sum+item";
   const base = alloc((8 * (4 ** (depth + 1) - 1)) / 3);
@@ -94,14 +100,17 @@ function traverse(api, p, out) {
     ...particle("id"),
     dx: "d.x",
     dy: "d.y",
-    distance2: "dot(d,d)",
+    precisePass: true,
+    vx: "pass_product(src[id].z,60.0)",
+    vy: "pass_product(src[id].w,60.0)",
+    distance2: "gravity_dot(d,d)",
     weight: "weight",
     scalar: "scalar",
     population: "population",
     level: "f32(level)",
     size2: "(side*side)",
-    gx: "g.x",
-    gy: "g.y",
+    gx: "pass_round(g.x)",
+    gy: "pass_round(g.y)",
   };
   const accept =
     p.op === "barnes_hut" ? `side*side<${num(p.theta ** 2)}*dot(d,d)` : expr(p.accept, env);
@@ -150,10 +159,10 @@ function traverse(api, p, out) {
     if end>begin && !(${prune}){
       if (i<begin||i>=end) && (${accept}){
         let t=vec3f(velocity[k+2u],velocity[k+3u].x);
-        let inv=inverseSqrt(dot(d,d)+${num(p.softening ** 2)});let inv2=inv*inv;
-        let sd=vec2f(dot(t.xy,d),dot(t.yz,d));
-        let correction=7.5*dot(d,sd)*inv2-1.5*(t.x+t.z);
-        let g=inv*inv2*(weight*d+inv2*(correction*d-3.0*sd));
+        let inv=gravity_inv(gravity_dot(d,d)+${num(Math.fround(p.softening) ** 2)});let inv2=pass_product(inv,inv);
+        let sd=vec2f(gravity_dot(t.xy,d),gravity_dot(t.yz,d));
+        let correction=pass_product(pass_product(7.5,gravity_dot(d,sd)),inv2)-pass_product(1.5,t.x+t.z);
+        let g=pass_product(inv,inv2)*vec2f(gravity_axis(d.x,sd.x,weight,inv2,correction),gravity_axis(d.y,sd.y,weight,inv2,correction));
         acc+=${force};
       }else if child!=0u{
         cursor=child;continue;
@@ -164,8 +173,8 @@ function traverse(api, p, out) {
            let leaf=dst[j];
            weight=leaf.z;scalar=leaf.w;
            population=1.0;d=leaf.xy-xy;
-           let inv=inverseSqrt(dot(d,d)+${num(p.softening ** 2)});
-           let g=d*(weight*inv*inv*inv);
+           let inv=gravity_inv(gravity_dot(d,d)+${num(Math.fround(p.softening) ** 2)});
+           let g=d*(pass_product(pass_product(pass_product(weight,inv),inv),inv));
            acc+=${force};
         }
       }
@@ -241,6 +250,23 @@ export function spatial(api, p, out, s) {
     out.split =
       "end-begin>1u && " +
       expr(p.split, { level: "f32(level)", population: "population", size2: "(side*side)" });
+    const slot = api.nodes.size;
+    if (api.plan.passProgram?.[slot + 1]?.[0]?.[0] === 7) {
+      out.out = alloc((4 ** (depth + 1) - 1) / 3);
+      // Materialize topology so either processor can consume it later.
+      stage(
+        (4 ** (depth + 1) - 1) / 3,
+        `
+       let level=firstLeadingBit(3u*i+1u)/2u;
+       let key=i-((1u<<(level*2u))-1u)/3u;
+       let span=1u<<(2u*(${depth}u-level));
+       let begin=word(${offset}u+key*span);let end=word(${offset}u+(key+1u)*span);
+       let side=max(SIZE.x,SIZE.y)/f32(1u<<level);
+       let population=f32(end-begin);
+       put(${out.out}u+i,u32(level<${depth}u && (${out.split})));`
+      );
+      out.split = `word(${out.out}u+i)!=0u`;
+    }
   } else if (["reduce", "aggregate"].includes(p.op)) combine(api, p, out);
   else traverse(api, p, out);
   return true;

@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
+#include <mach/mach_time.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <cstring>
@@ -347,14 +348,55 @@ static napi_value render(napi_env env,napi_callback_info info) {
     return promise;
 }
 
+// Keep fractional presentation deadlines off Electron's main thread.
+// At most one sleep is outstanding per presenter. No busy polling.
+static void wake(napi_env env, napi_value, void *context, void *) {
+    if (!env) return;
+    napi_value value;
+    napi_get_undefined(env, &value);
+    napi_resolve_deferred(env, static_cast<napi_deferred>(context), value);
+}
+
+static napi_value waitFrame(napi_env env, napi_callback_info info) {
+    napi_value arg, label, promise;
+    size_t argc = 1;
+    double ms;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    if (!argc || napi_get_value_double(env, arg, &ms) != napi_ok || !(ms > 0 && ms <= 50))
+        return fail(env, "Invalid frame delay");
+    mach_timebase_info_data_t scale;
+    mach_timebase_info(&scale);
+    const uint64_t until = mach_absolute_time() + uint64_t(ms * 1e6 * scale.denom / scale.numer);
+    napi_deferred deferred;
+    napi_threadsafe_function callback;
+    napi_create_string_utf8(env, "Hush frame timer", NAPI_AUTO_LENGTH, &label);
+    if (napi_create_promise(env, &deferred, &promise) != napi_ok ||
+        napi_create_threadsafe_function(env, nullptr, nullptr, label, 1, 1, nullptr,
+                                        nullptr, deferred, wake, &callback) != napi_ok)
+        return fail(env, "Frame timer unavailable");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        mach_wait_until(until);
+        napi_call_threadsafe_function(callback, nullptr, napi_tsfn_nonblocking);
+        napi_release_threadsafe_function(callback, napi_tsfn_release);
+    });
+    return promise;
+}
+
 #include "vulkan_surface.h"
+#include "presentation.h"
 NAPI_MODULE_INIT() {
     napi_property_descriptor props[]={
+        {"openPanel",nullptr,presentation::open,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"panelBounds",nullptr,presentation::bounds,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"queueFrame",nullptr,presentation::push,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"uploadDelay",nullptr,presentation::uploadDelay,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"readPanel",nullptr,presentation::read,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"waitFrame",nullptr,waitFrame,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"channel",nullptr,channel,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"receive",nullptr,receive,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"allocate",nullptr,allocate,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"render",nullptr,render,nullptr,nullptr,nullptr,napi_default,nullptr}
     };
-    napi_define_properties(env,exports,4,props);
+    napi_define_properties(env,exports,sizeof(props)/sizeof(props[0]),props);
     return exports;
 }

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::path::{Path, PathBuf};
 
+pub const SPATIAL_INDEX: &str = include_str!("../prompts/spatial_index.md");
+pub const TRAVERSALS: &str = include_str!("../prompts/traversals.md");
 pub const EXCHANGE: &str = include_str!("../prompts/exchange.md");
 pub const PROMPT: &str = include_str!("../prompts/application.md");
 
@@ -224,6 +226,23 @@ impl Compiler {
         }
         let brief = brief.trim();
         ensure!(!brief.is_empty(), "describe the application in {name}");
+        let (brief, spatial_goal) = match brief.split_once("\n## Spatial plans\n") {
+            Some((app, goal)) if canvas => {
+                ensure!(
+                    !goal.trim().is_empty() && app.contains("\n## GPU candidates\n"),
+                    "Spatial plans require GPU candidates and a nonempty goal"
+                );
+                (app.trim(), Some(goal.trim()))
+            }
+            _ => (brief, None),
+        };
+        let (brief, competition) = match brief.split_once("\n## GPU candidates\n") {
+            Some((app, goal)) if canvas => {
+                ensure!(!goal.trim().is_empty(), "describe GPU candidates");
+                (app.trim(), Some(goal.trim()))
+            }
+            _ => (brief, None),
+        };
         let lower = brief.to_ascii_lowercase();
         let compute = canvas && !physics && lower.contains("gpu compute");
         let managed = compute
@@ -313,8 +332,9 @@ impl Compiler {
             || collective
             || compute && (lower.contains("gpu compute graph") || lower.contains("long-range"));
         let stateful = graph || compute && lower.contains("stateful gpu compute");
-        let forces = !graph
-            && stateful
+        let mass_only = stateful && lower.contains("variable mass") && !lower.contains("force");
+        let forces = stateful
+            && (!graph || lower.contains("force kernel") || mass_only)
             && ["force", "variable mass", "collections"]
                 .iter()
                 .any(|term| lower.contains(term));
@@ -353,6 +373,8 @@ impl Compiler {
                 include_str!("../prompts/tree.md")
             } else if collective {
                 include_str!("../prompts/collectives.md")
+            } else if graph && forces {
+                include_str!("../prompts/force_graph.md")
             } else if graph {
                 include_str!("../prompts/graph.md")
             } else if forces {
@@ -425,6 +447,20 @@ impl Compiler {
             hash((prompt, brief))?
         } else {
             hash((prompt, EXCHANGE, brief))?
+        };
+        let fingerprint = if let Some(goal) = competition {
+            ensure!(
+                stateful,
+                "GPU candidates require a stateful disk simulation"
+            );
+            hash((&fingerprint, TRAVERSALS, goal))?
+        } else {
+            fingerprint
+        };
+        let fingerprint = if let Some(goal) = spatial_goal {
+            hash((&fingerprint, SPATIAL_INDEX, goal))?
+        } else {
+            fingerprint
         };
         let fingerprint = match migration {
             Some(text) => hash((&fingerprint, evolution::PROMPT, text))?,
@@ -533,7 +569,7 @@ impl Compiler {
                                         plan.particles
                                             .as_ref()
                                             .is_some_and(|p| !p.collections.is_empty()
-                                                && !p.kernels.is_empty()),
+                                                && (mass_only || !p.kernels.is_empty())),
                                         "expected collections and force kernels"
                                     );
                                 }
@@ -579,6 +615,94 @@ impl Compiler {
                 },
             }
         };
+        if let Some(pipeline) = snapshot.plan.particles.as_mut() {
+            if let Some(goal) = competition
+                && pipeline.traversals.is_none()
+            {
+                self.event("Generating competing GPU traversals");
+                let input = format!(
+                    "{goal}\n{} disks, radius {}, cell width {}.",
+                    pipeline.buffers.position_velocity.elements,
+                    pipeline.collisions.radius,
+                    pipeline.partition.cell_pixels
+                );
+                let ranks = serde_json::json!({"type":"array","minItems":9,"maxItems":9,
+                    "items":{"type":"integer","minimum":0,"maximum":8}});
+                let schema = serde_json::json!({"type":"object","properties":{
+                    "compact":ranks,"wide":ranks,
+                    "compact_width":{"enum":[1,2,3]},"wide_width":{"enum":[4,5,6,7,8]}},
+                    "required":["compact","wide","compact_width","wide_width"],"additionalProperties":false});
+                let mut query = input.clone();
+                for attempt in 0..3 {
+                    let reply = self.request_schema(
+                        TRAVERSALS,
+                        Value::String(query.clone()),
+                        Some(&schema),
+                    )?;
+                    let checked = compile_traversals(&reply);
+                    match checked {
+                        Ok(plans) => {
+                            pipeline.traversals = Some(plans);
+                            break;
+                        }
+                        Err(error) if attempt < 2 => {
+                            let rejected = reply.chars().take(512).collect::<String>();
+                            query = format!(
+                                "{input}\nRejected {rejected}\nCorrect this error: {error:#}"
+                            );
+                        }
+                        Err(error) => return Err(error.context("invalid GPU candidates")),
+                    }
+                }
+            }
+            ensure!(
+                competition.is_some() == pipeline.traversals.is_some(),
+                "unexpected GPU candidates in lock"
+            );
+            if let Some(programs) = pipeline.traversals.as_mut() {
+                if let Some(goal) = spatial_goal
+                    && programs.spatial.is_none()
+                {
+                    self.event("Generating tiled spatial index and split kernel");
+                    let schema = serde_json::json!({"type":"object","properties":{
+                        "tile_width":{"enum":[2,4,8,16]},"tile_height":{"enum":[2,4,8,16]},
+                        "column_major":{"type":"boolean"},"prepare_width":{"enum":[64,128,256]}},
+                        "required":["tile_width","tile_height","column_major","prepare_width"],"additionalProperties":false});
+                    let question = format!(
+                        "{goal}\n{} disks, radius {}, cell width {}.",
+                        pipeline.buffers.position_velocity.elements,
+                        pipeline.collisions.radius,
+                        pipeline.partition.cell_pixels
+                    );
+                    let mut query = question.clone();
+                    for attempt in 0..3 {
+                        let reply = self.request_schema(
+                            SPATIAL_INDEX,
+                            Value::String(query.clone()),
+                            Some(&schema),
+                        )?;
+                        match structured::decode::<crate::ir::compute::SpatialIndex>(&reply)
+                            .and_then(|index| {
+                                index.validate()?;
+                                Ok(index)
+                            }) {
+                            Ok(index) => {
+                                programs.spatial = Some(index);
+                                break;
+                            }
+                            Err(e) if attempt < 2 => {
+                                query = format!("{question}\nCorrect this error: {e:#}")
+                            }
+                            Err(e) => return Err(e.context("invalid spatial plan")),
+                        }
+                    }
+                }
+                ensure!(
+                    spatial_goal.is_some() == programs.spatial.is_some(),
+                    "unexpected spatial index in lock"
+                );
+            }
+        }
         ensure!(
             physics == snapshot.physics().is_some(),
             "expected a matching Physics.md scene"
@@ -626,12 +750,9 @@ impl Compiler {
                     .is_some_and(|p| p.graph.is_some())
                     == graph
                 && (graph
-                    || snapshot
-                        .plan
-                        .particles
-                        .as_ref()
-                        .is_some_and(|p| !p.kernels.is_empty())
-                        == forces),
+                    || snapshot.plan.particles.as_ref().is_some_and(
+                        |p| !p.kernels.is_empty() || (mass_only && !p.collections.is_empty())
+                    ) == forces),
             "incompatible compute plan"
         );
         snapshot.discovery = if let Some(text) = library {
@@ -710,9 +831,84 @@ impl Compiler {
     }
 }
 
+/// Decode priorities against fixed cell identities. Stable ties use row-major
+/// order, so the model cannot omit a cell or visit a chain twice.
+fn compile_traversals(reply: &str) -> Result<crate::ir::compute::Traversals> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proposal {
+        compact: [u8; 9],
+        wide: [u8; 9],
+        compact_width: usize,
+        wide_width: usize,
+    }
+    let proposal: Proposal = structured::decode(reply)?;
+    let batches = |ranks: [u8; 9], width: usize| -> Result<Vec<Vec<u8>>> {
+        ensure!(
+            ranks.iter().all(|r| *r <= 8) && (1..=8).contains(&width),
+            "invalid ranks or batch width"
+        );
+        let mut cells = [0u8, 1, 2, 3, 4, 5, 6, 7, 8];
+        cells.sort_by_key(|&i| ranks[i as usize]);
+        Ok(cells.chunks(width).map(|b| b.to_vec()).collect())
+    };
+    let programs = crate::ir::compute::Traversals {
+        spatial: None,
+        compact: batches(proposal.compact, proposal.compact_width)?,
+        wide: batches(proposal.wide, proposal.wide_width)?,
+    };
+    programs.validate()?;
+    Ok(programs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_bounds_are_checked_after_deserialization() {
+        use crate::ir::compute::SpatialIndex;
+        let spec = serde_json::json!({"tile_width":2,"tile_height":16,"prepare_width":256,"column_major":false});
+        assert!(
+            serde_json::from_value::<SpatialIndex>(spec.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        for (key, value) in [
+            ("tile_width", 0),
+            ("tile_height", 3),
+            ("prepare_width", 512),
+            ("shader", 1),
+        ] {
+            let mut bad = spec.clone();
+            bad[key] = value.into();
+            assert!(
+                !serde_json::from_value::<SpatialIndex>(bad).is_ok_and(|p| p.validate().is_ok())
+            );
+        }
+    }
+
+    #[test]
+    fn competing_traversals_preserve_ties_and_reject_malformed_programs() {
+        let proposal = serde_json::json!({"compact":[3,2,1,0,0,6,7,4,5],"wide":[0,0,0,0,0,0,0,0,0],"compact_width":2,"wide_width":6});
+        let mut plans = compile_traversals(&proposal.to_string()).unwrap();
+        assert_eq!(plans.compact[0], [3, 4]);
+        assert_eq!(plans.wide[0], [0, 1, 2, 3, 4, 5]);
+        plans.wide[0][0] = 1;
+        assert!(plans.validate().is_err());
+        for (key, value) in [
+            ("compact_width", 0),
+            ("compact_width", 4),
+            ("wide_width", 3),
+            ("wide_width", 9),
+            ("shader", 1),
+        ] {
+            let mut bad = proposal.clone();
+            bad[key] = value.into();
+            assert!(compile_traversals(&bad.to_string()).is_err());
+        }
+    }
 
     #[test]
     fn input_is_limited_to_numeric_policy_expressions() {

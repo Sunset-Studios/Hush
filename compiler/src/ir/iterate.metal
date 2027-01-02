@@ -22,7 +22,7 @@ if(phase==0){
     }
 }
 float index=float(id),mass=inertia(id),time=c.time;
-float x=src[id].x,y=src[id].y,vx=src[id].z*60,vy=src[id].w*60;
+float x=src[id].x,y=src[id].y,vx=as_type<float>(min(as_type<uint>(src[id].z*60),0xff7fffffu)),vy=as_type<float>(min(as_type<uint>(src[id].w*60),0xff7fffffu));
 float hx=@heap[handles[id]].x,hy=@heap[handles[id]].y,age=@heap[handles[id]].z;
 uint start=@edges[4+2*id],length=@edges[5+2*id];
 float degree=float(length);
@@ -44,8 +44,8 @@ for(uint j=0;j<length;j++){
     float w=as_type<float>(list[4*j+3]);
     float4 node=@heap[handles[other]];
     if(node.z>0){
-        sx+=node.x*w;
-        sy+=node.y*w;
+        sx+=as_type<float>(min(as_type<uint>(node.x*w),0xff7fffffu));
+        sy+=as_type<float>(min(as_type<uint>(node.y*w),0xff7fffffu));
         weights+=w;
     }
 }

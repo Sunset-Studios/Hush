@@ -1,0 +1,83 @@
+{
+  "fingerprint": "3cbc544487b413fbd66e79211ed30d7610e020dafa36dda92d0ca33148bfa035",
+  "plan": {
+    "particles": {
+      "traversals": {
+        "compact": [
+          [
+            8,
+            5
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            4
+          ]
+        ],
+        "wide": [
+          [
+            8,
+            5,
+            6,
+            7,
+            0
+          ],
+          [
+            1,
+            2,
+            3,
+            4
+          ]
+        ]
+      },
+      "buffers": {
+        "position_velocity": {
+          "elements": 100000
+        },
+        "seed": 1977,
+        "speed_per_second": 36.0
+      },
+      "partition": {
+        "cell_pixels": 8
+      },
+      "collisions": {
+        "radius": 1,
+        "restitution": 0.92
+      },
+      "velocity_colors": [
+        [
+          33,
+          198,
+          230
+        ],
+        [
+          255,
+          115,
+          70
+        ]
+      ]
+    },
+    "width": 1280,
+    "height": 720,
+    "background": "050918",
+    "count": 1,
+    "init": {
+      "seconds": 0
+    },
+    "update": {
+      "seconds": "seconds+dt"
+    },
+    "actions": {},
+    "draw": []
+  }
+}

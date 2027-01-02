@@ -94,17 +94,35 @@ inline void reduce_nodes(uint i,uint phase,uint leaves,constant Config &c,
     nodes[stride+node]=float4(moments,0);
 }
 
+// Keep f32 products observable before adds on devices that contract MADs.
+// Traversal softening keeps the reciprocal-root input positive and normal.
+inline float gravity_product(float a,float b) {
+    return as_type<float>(min(as_type<uint>(a*b),0xff7fffffu));
+}
+inline float gravity_dot(float2 a,float2 b) {
+    return gravity_product(a.x,b.x)+gravity_product(a.y,b.y);
+}
+inline float gravity_inv(float s) {
+    float y=as_type<float>(0x5f375a86u-(as_type<uint>(s)>>1));
+    for(uint k=0;k<3;k++)
+        y=gravity_product(y,1.5f-gravity_product(gravity_product(0.5f*s,y),y));
+    return y;
+}
+inline float gravity_axis(float d,float sd,float mass,float inv2,float correction) {
+    return gravity_product(mass,d)+gravity_product(inv2,gravity_product(correction,d)-gravity_product(3.f,sd));
+}
+
 inline float2 attraction(float2 d,float mass,float eps2) {
-    float inv=rsqrt(dot(d,d)+eps2);
+    float inv=gravity_inv(gravity_dot(d,d)+eps2);
     return d*(mass*inv*inv*inv);
 }
 
 // Second-order expansion of d / (|d|^2 + eps^2)^(3/2) about the center of mass.
 inline float2 aggregate_force(float2 d,float mass,float eps2,float3 moments){
-    float inv=rsqrt(dot(d,d)+eps2),inv2=inv*inv;
-    float2 sd=float2(dot(moments.xy,d),dot(moments.yz,d));
-    float correction=7.5f*dot(d,sd)*inv2-1.5f*(moments.x+moments.z);
-    return (inv*inv2)*(mass*d+inv2*(correction*d-3.f*sd));
+    float inv=gravity_inv(gravity_dot(d,d)+eps2),inv2=inv*inv;
+    float2 sd=float2(gravity_dot(moments.xy,d),gravity_dot(moments.yz,d));
+    float correction=gravity_product(7.5f*gravity_dot(d,sd),inv2)-gravity_product(1.5f,moments.x+moments.z);
+    return (inv*inv2)*float2(gravity_axis(d.x,sd.x,mass,inv2,correction),gravity_axis(d.y,sd.y,mass,inv2,correction));
 }
 
 // Walk neighboring Morton lanes together. An ancestor of the target always

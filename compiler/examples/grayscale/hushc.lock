@@ -1,0 +1,24 @@
+{
+  "fingerprint": "4ab34b803375e95e6da0ee90e8b84859833f71deee8ef6e474d8a2b1debde288",
+  "plan": {
+    "records": [],
+    "functions": [
+      {
+        "signature": "int run()",
+        "purpose": "Implement the top-level operation.",
+        "calls": []
+      }
+    ]
+  },
+  "bodies": {
+    "run": "int run() {\n    int bytes_written = 0;\n    for (int i = 0; i < length / 3; i++) {\n        int red = input[i * 3];\n        int green = input[i * 3 + 1];\n        int blue = input[i * 3 + 2];\n        int grayscale = (77 * red + 150 * green + 29 * blue + 128) / 256;\n        byte(grayscale);\n        bytes_written++;\n    }\n    return bytes_written;\n}"
+  },
+  "repairs": [
+    "run: expected int run()"
+  ],
+  "algorithms": {
+    "run": [
+      "To convert a row of RGB pixels to grayscale, you can use the provided formula to calculate the grayscale value for each pixel. The formula is:\n\n\\[ \\text{grayscale} = \\left\\lfloor \\frac{77 \\times R + 150 \\times G + 29 \\times B + 128}{256} \\right\\rfloor \\]\n\nWhere:\n- \\( R \\) is the red component of the pixel.\n- \\( G \\) is the green component of the pixel.\n- \\( B \\) is the blue component of the pixel.\n\nThe loop should iterate over the indices of the pixels in steps of three, reading the red, green, and blue components for each pixel. The loop should continue until there are no more complete pixels left. The number of bytes written is the number of complete pixels processed.\n\nHere is the implementation of the `run` function:\n\n```python\ndef run(length):\n    bytes_written = 0\n    for i in range(length // 3):\n        red = input[i * 3]\n        green = input[i * 3 + 1]\n        blue = input[i * 3 + 2]\n        grayscale = (77 * red + 150 * green + 29 * blue + 128) // 256\n        bytes_written += 1\n    return bytes_written\n```\n\nThis function will convert the input RGB pixels to grayscale and return the number of bytes written."
+    ]
+  }
+}

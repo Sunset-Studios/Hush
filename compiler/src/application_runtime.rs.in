@@ -127,8 +127,9 @@ mod application {
         io::stdin()
             .read_line(&mut mode)
             .map_err(|e| e.to_string())?;
+        let mut presented=None;
         let mut paused = if managed {
-            let paused = match live::prepare(&mut w, mode.trim()) {
+            let paused = match live::prepare(&mut w, mode.trim(),&mut presented) {
                 Ok(paused) => paused,
                 Err(error) => {
                     let reason: String = error.chars().filter(|c| !c.is_control()).take(240).collect();
@@ -149,29 +150,32 @@ mod application {
         let mut display = Instant::now();
         let mut surface = None;
         let mut requested = None;
-        let mut presented = None;
         let mut last_frame = Instant::now();
         let terminal = !managed || std::env::var_os("HUSHC_SURFACE").is_none();
-        let mut elapsed = Duration::ZERO;
         let mut view = String::with_capacity(2300);
         let step = Duration::from_secs_f64(DT);
+        // A warmed replacement inherits an already presented tick. The
+        // display clock paces the next request. Do not wait a second
+        // full period after checkpoint transfer and publication.
+        let mut elapsed = if presented.is_some() && !paused { step } else { Duration::ZERO };
+        /* presentation lead */
         eprint!("\x1b[2J");
         loop {
             // Wake immediately on a preview or input command. Subtract time
             // spent on Metal work so the next fixed tick keeps its deadline.
-            // When a live preview is one tick behind, give its IPC request
-            // up to five periods to collect that tick. Bound the delay by
-            // accumulated time so a hidden or disconnected view never stalls
-            // the simulation. A request wakes the worker immediately.
-            let deadline = |tick| {
-                if presented.is_some() && presented != Some(tick) && last_frame.elapsed() < step * 6 {
-                    step * 6
-                } else { step }
-            };
+            // Give a visible client one lease per fixed tick even under
+            // compiler contention. Bound it by wall time since presentation,
+            // independent of accumulated simulation debt. Hidden clients
+            // automatically return to free running after the lease expires.
+            let lease=step*6;
+            let hold = |tick,waiting:bool| presented.is_some() &&
+                (presented!=Some(tick)||!waiting) && last_frame.elapsed()<lease;
             let wait = if paused {
                 Duration::from_millis(33)
+            } else if hold(w.tick,requested.is_some()){
+                lease.saturating_sub(last_frame.elapsed())
             } else {
-                deadline(w.tick).saturating_sub(elapsed + last.elapsed())
+                step.saturating_sub(elapsed+last.elapsed())
             };
             let mut pending = match rx.recv_timeout(wait) {
                 Ok(line) => Some(line),
@@ -216,7 +220,7 @@ mod application {
                             .and_then(|_| out.write_all(&pixels))
                             .and_then(|_| out.flush()).map_err(|e|e.to_string())?;
                     }
-                    "reload" | "__hush_save" | "__hush_freeze" if managed => {
+                    "reload" | "__hush_save" | "__hush_freeze_plan" | "__hush_freeze" if managed => {
                         if !live::freeze(&w, paused, &line, &rx)? {
                             return Ok(());
                         }
@@ -245,7 +249,7 @@ mod application {
             while !paused && elapsed >= step {
                 // Deliver a waiting frame before catching up. Remaining time
                 // gives the next pass a zero timeout without dropping ticks.
-                if elapsed < deadline(w.tick) ||
+                if hold(w.tick,requested.is_some()) ||
                     (requested.is_some() && presented.is_some() && presented != Some(w.tick)) {
                     break;
                 }
@@ -290,17 +294,25 @@ mod application {
         restore_from(&mut w,io::stdin().lock(),true)?;
         let mut out = io::BufWriter::new(io::stdout().lock());
         let mut times = Vec::with_capacity(120);
+        /* replay budget */
         for frame in 0..=128 {
             let start = Instant::now();
             if frame != 0 { w.step()?; }
-            w.draw()?;
-            std::hint::black_box(&w.pixels);
-            if frame > 8 { times.push(start.elapsed().as_nanos()); }
+            /* frame ready */
+            // GPU plans time device work and need CPU pixels only for
+            // equivalence checks. Raster candidates still draw every frame.
+            if /* measure every draw */ true || matches!(frame,0|1|8|128) {
+                w.draw()?;
+                std::hint::black_box(&w.pixels);
+            }
+            if frame > 8 { times.push(/* measure step */ start.elapsed().as_nanos()); }
+            /* yield replay */
             if matches!(frame,0|1|8|128) {
                 full_checkpoint(&w,&mut out)?;
                 out.write_all(&w.pixels).map_err(|e|e.to_string())?;
             }
         }
+        /* measure adapter */
         times.sort_unstable();
         let mean = times.iter().sum::<u128>() / times.len() as u128;
         out.write_all(&(mean as u64).to_le_bytes())
@@ -331,6 +343,7 @@ mod application {
             }
             [] => live::supervise().map_err(|e| e.to_string()),
             [flag] if flag == "--live" => live::supervise().map_err(|e| e.to_string()),
+            /* replay arguments */
             [flag] if flag == "--hush-measure" => measure(),
             [flag] if flag == "--live-worker" => session(true),
             [flag] if flag == "--session" => session(false),

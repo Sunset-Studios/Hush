@@ -1105,3 +1105,51 @@ fn named_collections_read_a_snapshot_by_object_index() {
     }
     assert!(invoke(root, "verify").status.success());
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn grayscale_matches_integer_reference_with_and_without_optimization() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Goal.md", "hushc.lock"] {
+        fs::copy(Path::new("examples/grayscale").join(file), root.join(file)).unwrap();
+    }
+    let mut row = Vec::new();
+    let mut expected = Vec::new();
+    for r in 0..256u32 {
+        let g = 255 - r;
+        let b = (r * 73) % 256;
+        row.extend([r, g, b]);
+        expected.push(((77 * r + 150 * g + 29 * b + 128) / 256) as u8);
+    }
+    row.extend([255, 1]);
+    for optimized in [false, true] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_hushc"));
+        build.arg("build").arg(root);
+        if !optimized {
+            build.arg("--no-opt");
+        }
+        let out = build.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let path = root.join(format!("{optimized}.raw"));
+        let out = Command::new(root.join("build/program"))
+            .arg("--out")
+            .arg(&path)
+            .arg(serde_json::to_string(&row).unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(fs::read(path).unwrap(), expected);
+    }
+}

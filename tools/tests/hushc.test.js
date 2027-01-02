@@ -1,10 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { capture, restore, expand } from "../../compiler/portable/checkpoint.mjs";
-import { DisplayClock, FramePacer } from "../../compiler/portable/pacing.mjs";
+import { frameBudget, drawableCadence, displayGaps } from "./hushc_pacing.mjs";
+import { particleImage } from "../../compiler/portable/palette.mjs";
+import {
+  DisplayClock,
+  FramePacer,
+  UploadPacer,
+  waitForUpload,
+} from "../../compiler/portable/pacing.mjs";
+import {
+  benchmark,
+  choose,
+  specialize,
+  validate_report,
+  checkDevice,
+  devicePlan,
+  occupancy,
+} from "../../compiler/portable/tuning.mjs";
+import { hostDisks } from "../../compiler/portable/disks.mjs";
+import { buildIndex } from "../../compiler/portable/device.mjs";
+import { ReplayBudget } from "../../compiler/portable/tuning.mjs";
+import { AdaptivePlans, displayWindow } from "../../compiler/portable/adaptive.mjs";
+import { planStore } from "../../compiler/portable/plan-store.mjs";
 import { lower } from "../../compiler/portable/lower.mjs";
 import { Gateway } from "../../desktop/gateway.js";
 import { compiler_command, compiler_installer } from "../../desktop/gateway_compiler.js";
@@ -1439,6 +1460,29 @@ test(
   }
 );
 
+test("compact WebGPU rollback preserves all heap rows and rejects truncated banks", () => {
+  const plan = {
+    count: 2,
+    extra: 96,
+    layout: [
+      { name: "z", op: "heap", base: 13 },
+      { name: "a", op: "heap", base: 3 },
+    ],
+  };
+  const full = new Uint32Array(8 + 24).fill(123);
+  full.set([42, 21, 1, 0, 0, 0], 11);
+  full.set([10, 20, 2, 1, 2, 3], 21);
+  const compact = new Uint32Array(8 + 16);
+  compact.set(full.subarray(0, 8));
+  compact.set(full.subarray(11, 27), 8);
+  const save = (data, short) => capture(plan, " gas:2", 91, data, short);
+  assert.deepEqual(save(full, false), save(compact, true));
+  assert.throws(() => save(compact, false));
+  assert.throws(() => save(compact.subarray(1), true));
+  compact[23]++;
+  assert.notDeepEqual(save(full, false), save(compact, true));
+});
+
 test("GPU checkpoint commands only operate on the current project", () => {
   for (const op of ["gpu-import", "gpu-export"]) {
     const parse = (text) => compiler_command([{ role: "user", content: "/hushc " + text }]);
@@ -1508,7 +1552,12 @@ test("portable heap growth preserves owner handles and link stride across both b
     heap.set([4, 0x3f800000], ring.base + 2);
     const schema = " gas1:4";
     const bytes = capture(plan, schema, tick, data);
+    assert.deepEqual(capture(plan, schema, tick, data, true), bytes);
     const grown = restore(graphics, schema, bytes, sizes);
+    assert.deepEqual(grown.initial, initial);
+    const invalidSeed = structuredClone(graphics);
+    invalidSeed.draws[0].Particles.buffers.seed = -1;
+    assert.throws(() => restore(invalidSeed, schema, bytes, sizes));
     const [p, r] = grown.plan.layout;
     assert.equal(p.capacity, 4);
     assert.equal(r.capacity, 2);
@@ -1527,6 +1576,91 @@ test("portable heap growth preserves owner handles and link stride across both b
       assert.throws(() => restore(graphics, schema, broken));
     }
   }
+});
+
+test("drawable cadence distinguishes 59.94 Hz from skipped refreshes", () => {
+  const frame = 1001 / 60000;
+  const full = drawableCadence(
+    [0, 1, 2, 3, 4].map((i) => 1 + i * frame),
+    50
+  );
+  assert.equal(full.missedRefreshes, 0);
+  assert.equal(full.pacing.overBudget, 4);
+  assert.equal(
+    drawableCadence(
+      [0, 1, 2, 4, 5].map((i) => 1 + i * frame),
+      1
+    ).missedRefreshes,
+    1
+  );
+  for (const stamps of [
+    [0, 1],
+    [1, 1],
+    [2, 1],
+    [1, NaN],
+  ])
+    assert.throws(() => drawableCadence(stamps, 1));
+});
+
+test("missed refresh diagnostics identify the late frame and preserve missing GPU timing", () => {
+  const stamps = [1, 1.016, 1.048, 1.064];
+  const stages = [[], [], [1.03, 1.034, 0], []];
+  const gaps = displayGaps({ ...drawableCadence(stamps, 52), first: 52, stamps, stages });
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0].serial, 54);
+  assert.ok(Math.abs(gaps[0].queued + 2) < 1e-6);
+  assert.ok(Math.abs(gaps[0].acquired - 2) < 1e-6);
+  assert.equal(gaps[0].gpuEnd, null);
+});
+
+test("frame budgets preserve fractional misses and consecutive spikes", () => {
+  const intervals = [16.67, 16.671, 20.5, 9, 18];
+  const trace = frameBudget(intervals, 10);
+  assert.equal(trace.overBudget, 3);
+  assert.equal(trace.over20, 1);
+  assert.equal(trace.longest, 2);
+  assert.equal(trace.worstTick, 12);
+  assert.deepEqual(trace.intervals, [16.67, 16.671, 20.5, 9, 18]);
+  for (const bad of [[], [0], [NaN], [-1], [Infinity]]) assert.throws(() => frameBudget(bad, 1));
+});
+
+test("upload headroom is bounded and resets on discontinuities", () => {
+  const pacer = new UploadPacer();
+  assert.equal(pacer.deadline(100, 8), 100);
+  assert.equal(pacer.deadline(100, 23), 97);
+  assert.equal(pacer.deadline(100, 7), 97.25);
+  assert.equal(pacer.deadline(undefined, 8), undefined);
+  assert.equal(pacer.deadline(100, 8), 100);
+});
+test("native upload pacing subtracts IPC time and never waits on stale samples", async () => {
+  const delays = [];
+  for (const deadline of [undefined, NaN, 100, 15, 32, 10])
+    await waitForUpload(deadline, 15, (ms) => delays.push(ms));
+  assert.deepEqual(delays, [16.7]);
+});
+
+test("particle index uploads preserve BGRA bytes and both row alignments", () => {
+  const expand = particleImage(
+    257,
+    2,
+    [5, 9, 24],
+    [
+      [33, 198, 230],
+      [255, 115, 70],
+    ]
+  );
+  const indices = new Uint8Array(512 * 2);
+  indices[256] = 1;
+  indices[512] = 2;
+  const output = expand(indices);
+  assert.equal(output.byteLength, 320 * 4 * 2);
+  assert.deepEqual([...output.slice(0, 4)], [24, 9, 5, 255]);
+  assert.deepEqual([...output.slice(1024, 1028)], [230, 198, 33, 255]);
+  assert.deepEqual([...output.slice(1280, 1284)], [70, 115, 255, 255]);
+  assert.throws(() => expand(indices.subarray(1)));
+  indices.fill(0);
+  assert.equal(expand(indices), output);
+  assert.deepEqual([...output.slice(1280, 1284)], [24, 9, 5, 255]);
 });
 
 test("Display deadlines follow refresh phase and discard stale callbacks", () => {
@@ -1553,6 +1687,26 @@ test("Display deadlines follow refresh phase and discard stale callbacks", () =>
   assert.equal(clock.sample(502), null);
   clock.update(517);
   assert.equal(clock.sample(518)[1], 16);
+});
+
+test("a plan switch reserves two deadlines without delaying the next frame", () => {
+  const p = new FramePacer();
+  const period = 1000 / 60;
+  p.reset(0);
+  p.paint = 15;
+  p.finish(16);
+  p.switching();
+  for (const completed of [16, 31]) {
+    const deadline = p.deadline();
+    assert.ok(deadline <= completed + period - 2);
+    p.paint = completed + 14;
+    p.finish(completed + 15);
+    assert.ok(Math.abs(p.target - deadline - period) < 1e-6);
+  }
+  assert.equal(p.deadline(), p.target);
+  p.switching();
+  p.reset(100);
+  assert.equal(p.deadline(), 100 + period);
 });
 
 test("GPU pacing tracks absolute deadlines and retires missed periods", () => {
@@ -1588,4 +1742,775 @@ test("GPU scheduler adapts to pressure without accumulating latency", () => {
   clock.reset();
   assert.equal(clock.gpuMs, 0);
   assert.equal(clock.reserve, 0);
+});
+
+test("GPU plan profiles distinguish sparse, paired and crowded live coordinates", () => {
+  const plan = { count: 6, width: 64, cellPixels: 4 };
+  const profile = (xs) => ({
+    ...occupancy({ plan, initial: Float32Array.from(xs.flatMap((x) => [x, 3, 0, 0])) }),
+    minLanes: 32,
+    maxLanes: 32,
+    maxThreads: 256,
+  });
+  const sparse = profile([1, 5, 9, 13, 17, 21]),
+    paired = profile([1, 2, 5, 6, 9, 10]),
+    dense = profile([1, 2, 3, 5, 6, 7]);
+  assert.equal(devicePlan(sparse, 128, "halo-64"), "linked-128x64");
+  assert.equal(devicePlan(paired, 128, "halo-64"), "bucket-128x64");
+  assert.equal(devicePlan(dense, 128, "halo-64"), "halo-64x256");
+  assert.equal(devicePlan({ ...dense, maxThreads: 128 }, 128, "halo-64"), "halo-64x128");
+  assert.equal(devicePlan({ ...dense, minLanes: 4 }, 128, "halo-256"), "halo-256x64");
+  assert.throws(() => checkDevice(dense, { ...dense, maxThreads: 128 }), /limits/);
+  assert.throws(() => devicePlan({ ...dense, maxThreads: 32 }, 128, "halo-64"));
+});
+test("presentation regressions trigger rollback even when compute stays fast", () => {
+  const stamps = new Float64Array(5 * 62);
+  for (let id = 1; id <= 61; id++) {
+    const seconds = 10 + id / 60;
+    stamps.set([id, seconds, seconds - 0.04], 5 * id);
+  }
+  const reference = displayWindow(stamps, 69);
+  assert.ok(Math.abs(reference.p95 - 40) < 1e-6);
+  assert.equal(reference.late, 0);
+  stamps[5 * 42 + 1] = 0;
+  assert.equal(displayWindow(stamps, 69), undefined);
+  const monitor = new AdaptivePlans(4, reference);
+  const bad = { late: 0, p95: 63 };
+  for (const sample of [bad, reference, bad, bad])
+    assert.equal(monitor.observe(2, 0.01, sample), undefined);
+  assert.equal(monitor.observe(2, 0.01, bad), "revertPlan");
+  assert.equal(monitor.trigger.reason, "presentation");
+  const cold = new AdaptivePlans();
+  for (let i = 0; i < 2; i++) assert.equal(cold.observe(2, 0.01, { late: 3, p95: 40 }), undefined);
+  assert.equal(cold.observe(2, 0.01, { late: 3, p95: 40 }), "tune");
+});
+test("Automatic GPU reviews recur on stable valid samples and ignore missing timestamps", () => {
+  const monitor = new AdaptivePlans();
+  const reviews = [];
+  for (let i = 1; i <= 4200; i++) {
+    assert.equal(monitor.observe(NaN), undefined);
+    if (monitor.observe(0.4, 0.01)) reviews.push([i, monitor.trigger.reason]);
+  }
+  assert.deepEqual(reviews, [
+    [600, "periodic"],
+    [4200, "periodic"],
+  ]);
+});
+test("native WebGPU reviews wait for spare producer time and resume within one window", () => {
+  const monitor = new AdaptivePlans();
+  monitor.cooldown = 1800;
+  monitor.reviewed();
+  for (let i = 0; i < 3660; i++) assert.equal(monitor.observe(5, 0.1, null, 13), undefined);
+  assert.equal(monitor.deferredReviews, 2);
+  for (let i = 0; i < 59; i++) assert.equal(monitor.observe(5, 0.1, null, 7), undefined);
+  assert.equal(monitor.observe(5, 0.1, null, 7), "tune");
+  assert.equal(monitor.trigger.reason, "periodic");
+});
+test("busy uploads defer drift searches, preserve their trigger and allow immediate rollback", () => {
+  for (const baseline of [null, 5]) {
+    const monitor = new AdaptivePlans(baseline);
+    for (let i = 0; i < 600; i++) monitor.observe(5, 0.1, null, 14);
+    for (let i = 0; i < 179; i++) assert.equal(monitor.observe(9, 0.1, null, 16), undefined);
+    assert.equal(monitor.observe(9, 0.1, null, 16), baseline ? "revertPlan" : undefined);
+    if (!baseline) {
+      assert.equal(monitor.pendingReview.reason, "tune");
+      for (let i = 0; i < 59; i++) assert.equal(monitor.observe(5, 0.1, null, 8), undefined);
+      assert.equal(monitor.observe(5, 0.1, null, 8), "tune");
+      assert.equal(monitor.trigger.reason, "tune");
+    }
+  }
+});
+test("retaining a measured plan resets periodic review without suppressing drift", () => {
+  const stable = new AdaptivePlans();
+  stable.reviewed();
+  for (let i = 1; i < 3600; i++) assert.equal(stable.observe(2, 0.01), undefined);
+  assert.equal(stable.observe(2, 0.01), "tune");
+  const drift = new AdaptivePlans();
+  drift.reviewed();
+  for (let i = 0; i < 60; i++) drift.observe(2, 0.01);
+  for (let i = 0; i < 179; i++) assert.equal(drift.observe(2, 0.2), undefined);
+  assert.equal(drift.observe(2, 0.2), "tune");
+  assert.equal(drift.trigger.reason, "contacts");
+});
+test("GPU plan monitoring can retune at constant GPU cost when contacts shift", () => {
+  const monitor = new AdaptivePlans();
+  for (let i = 0; i < 60; i++) assert.equal(monitor.observe(0.25, 0.01), undefined);
+  for (let i = 0; i < 179; i++) assert.equal(monitor.observe(0.25, 0.1), undefined);
+  assert.equal(monitor.observe(0.25, 0.1), "tune");
+});
+test("Adaptive GPU control ignores spikes, retunes on drift and rolls back sustained regressions", () => {
+  const feed = (monitor, value, n) =>
+    Array.from({ length: n }, () => monitor.observe(value)).filter(Boolean);
+  const monitor = new AdaptivePlans(8);
+  for (const value of [NaN, 0, Infinity, -1]) assert.deepEqual(feed(monitor, value, 180), []);
+  assert.deepEqual(feed(monitor, 2, 60), []);
+  assert.deepEqual(feed(monitor, 14, 120), []);
+  assert.deepEqual(feed(monitor, 2, 60), []);
+  assert.deepEqual(feed(monitor, 4, 180), ["tune"]);
+  assert.deepEqual(feed(monitor, 20, 1800), []);
+  assert.deepEqual(feed(monitor, 12, 180), ["revertPlan"]);
+  const basic = new AdaptivePlans();
+  assert.deepEqual(feed(basic, 1, 60), []);
+  assert.deepEqual(feed(basic, 20, 180), ["tune"]);
+});
+test("GPU plan storage isolates backends and rejects stale or invalid decisions", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "hush-plan-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".hush"));
+  const store = (
+    backend = "vulkan",
+    graphics = { width: 100 },
+    schema = "test",
+    shader = "kernel"
+  ) => planStore(root, backend, graphics, schema, shader);
+  const report = {
+    adapter: "GPU",
+    steps: 104,
+    winner: "halo",
+    results: [128, 64, 256, "halo", "bucket"].map((group) => ({
+      group,
+      rounds: Array(5).fill(group === "halo" ? 7 : 10),
+      tails: Array(5).fill(12),
+    })),
+  };
+  assert.equal(await store().load(), null);
+  await store().save(report, 128);
+  assert.deepEqual(await store().load(), report);
+  assert.equal(await store("webgpu").load(), null);
+  assert.equal(await store("vulkan", { width: 200 }).load(), null);
+  assert.equal(await store("vulkan", undefined, "changed").load(), null);
+  assert.equal(await store("vulkan", undefined, undefined, "changed").load(), null);
+  await assert.rejects(store().save({ ...report, winner: "bucket" }, 128));
+  assert.deepEqual(await store().load(), report);
+  const file = path.join(root, ".hush", "gpu-plan-vulkan.json");
+  const record = JSON.parse(await readFile(file));
+  record.report.results[3].rounds.fill(11);
+  for (const invalid of [JSON.stringify(record), "{", " ".repeat(17000)]) {
+    await writeFile(file, invalid);
+    assert.equal(await store().load(), null);
+  }
+});
+test("GPU plans preserve graph dispatch and reject unstable gains", () => {
+  const baseline = { group: 128, rounds: Array(5).fill(10), tails: Array(5).fill(12) };
+  const candidate = { group: 64, rounds: [8, 9, 9, 9, 11], tails: Array(5).fill(12) };
+  assert.equal(choose([baseline, candidate]), 64);
+  const ready = (r, cost) => ({ ...r, ready: Array(5).fill(cost) });
+  assert.equal(choose([ready(baseline, 13), ready(candidate, 13.1)]), 64);
+  assert.equal(choose([ready(baseline, 13), ready(candidate, 13.1)], { p95: 104, late: 0 }), null);
+  assert.equal(choose([ready(baseline, 13), ready(candidate, 12)], { p95: 70, late: 2 }), 64);
+  assert.equal(choose([ready(baseline, 13), ready(candidate, 13.5)]), null);
+  assert.equal(choose([ready(baseline, 20), ready(candidate, 17)]), null);
+  assert.throws(() => choose([ready(baseline, 13), candidate]), /latency/);
+  assert.equal(choose([baseline, { ...candidate, rounds: [8, 9, 9, 10, 11] }]), null);
+  assert.equal(choose([baseline, { ...candidate, tails: Array(5).fill(13) }]), null);
+  assert.throws(() => choose([baseline, { ...candidate, rounds: [0, 8, 8, 8, 8] }]), /timestamp/);
+});
+test("GPU spatial plans refine only independent compatible grids", () => {
+  const graphics = {
+    target: { width: 1280, height: 720, format: "Bgra8Unorm" },
+    instances: { rows: 1, stride_f64: 1 },
+    clear: [5, 9, 24],
+    draws: [
+      {
+        Particles: {
+          buffers: { position_velocity: { elements: 100000 }, seed: 1977, speed_per_second: 36 },
+          partition: { cell_pixels: 8 },
+          collisions: { radius: 1, restitution: 1 },
+          velocity_colors: [
+            [33, 198, 230],
+            [255, 115, 70],
+          ],
+        },
+      },
+    ],
+  };
+  const { plan } = lower(graphics);
+  const halo = specialize({ plan }, "halo").plan;
+  assert.equal(halo.cells, 642 * 362);
+  assert.ok(
+    halo.shader.includes("const CELL=2;") &&
+      halo.shader.includes("const FUSE=true;") &&
+      halo.shader.includes("activeLinks")
+  );
+  assert.equal(specialize({ plan }, "bucket").plan.cells, 2 * 162 * 92);
+  const paired = specialize({ plan: { ...plan, fuseKick: false } }, "halo").plan;
+  assert.equal(paired.cells, 162 * 92);
+  assert.ok(paired.shader.includes("const CELL=8;") && paired.shader.includes("const FUSE=false;"));
+  assert.throws(() => specialize({ plan }, "compact"), /traversal/);
+  const programs = {
+    compact: [[4, 2], [3, 5], [6, 7], [8, 0], [1]],
+    wide: [
+      [4, 1, 0, 2, 3],
+      [5, 6, 7, 8],
+    ],
+  };
+  graphics.draws[0].Particles.traversals = programs;
+  for (const group of ["compact", "wide"]) {
+    const candidate = specialize(lower(graphics), group).plan;
+    assert.equal(candidate.cells, halo.cells);
+    assert.equal(candidate.shader.match(/var activeLinks/g).length, programs[group].length);
+    assert.equal(candidate.shader.match(/var h[0-8]=atomicLoad/g).length, 9);
+    assert.throws(() =>
+      specialize({ plan: { ...plan, traversals: programs, fuseKick: false } }, group)
+    );
+  }
+  const spatial = { tile_width: 4, tile_height: 8, column_major: true, prepare_width: 64 };
+  assert.throws(() => specialize(lower(graphics), "split"), /spatial/);
+  for (const bad of [
+    { tile_width: 0 },
+    { tile_height: 17 },
+    { column_major: 1 },
+    { prepare_width: 32 },
+    { source: "code" },
+  ]) {
+    graphics.draws[0].Particles.traversals = { ...programs, spatial: { ...spatial, ...bad } };
+    assert.throws(() => lower(graphics), /spatial/);
+  }
+  graphics.draws[0].Particles.traversals = { ...programs, spatial };
+  const full = specialize(lower(graphics), "cpu-simulation").plan;
+  assert.deepEqual(full.stages, []);
+  assert.equal(full.cpu_simulation.radius, 1);
+  assert.throws(
+    () => specialize({ plan: { ...plan, cpuDisks: false } }, "cpu-simulation"),
+    /Unsupported/
+  );
+  for (const group of ["tiled", "split", "cpu-index"]) {
+    const candidate = specialize(lower(graphics), group).plan;
+    assert.equal(candidate.cells, 644 * 368);
+    assert.equal(candidate.shader.match(/&heads\[tiled_key/g).length, 10);
+    assert.equal(
+      candidate.stages.some(([k]) => k === "partition_cells"),
+      group !== "cpu-index"
+    );
+    if (group !== "tiled")
+      assert.deepEqual(candidate.stages[0], ["prepare_velocity", Math.ceil(candidate.count / 64)]);
+    if (group === "cpu-index") {
+      const heads = new Uint32Array(candidate.cells),
+        links = new Uint32Array(3);
+      const src = [2, 0, 0, 0, 2, 0, 0, 0, 1279, 719, 0, 0];
+      for (const column_major of [true, false]) {
+        candidate.cpu_index.column_major = column_major;
+        buildIndex({ ...candidate, count: 3 }, src, heads, links);
+        assert.equal(heads[column_major ? 17 : 6], 2);
+        assert.deepEqual([...links], [0, 1, 0]);
+        assert.equal(heads[(45 * 161 + 160) * 32], 3);
+      }
+      assert.throws(() => buildIndex(candidate, [NaN, 0], heads, links), /position/);
+    }
+  }
+  for (const bad of [
+    [],
+    [[0, 1, 2, 3, 4, 5, 6, 7, 8]],
+    [
+      [0, 1, 2],
+      [3, 4, 5],
+      [6, 7, 7],
+    ],
+    [
+      [0, 1, 2],
+      [3, 4, 5],
+      [6, 7, "8"],
+    ],
+  ]) {
+    graphics.draws[0].Particles.traversals = { ...programs, compact: bad };
+    assert.throws(() => lower(graphics), /traversal/);
+  }
+  delete graphics.draws[0].Particles.traversals;
+  graphics.draws[0].Particles.partition.cell_pixels = 3;
+  assert.equal(specialize(lower(graphics), "halo").plan.cells, 429 * 242);
+});
+test("CPU collisions preserve the trial bank, integrate, reflect and rebase", () => {
+  const plan = { count: 3, width: 32, height: 32, radius: 1, restitution: 1 };
+  const src = new Float32Array([15, 16, 0.5, 0.25, 17, 16, -0.5, 0, 1, 2, -1, 0]);
+  const cpu = hostDisks(plan, src);
+  const trial = cpu.step();
+  assert.equal(trial.impulses, 1);
+  const expected = [14.5, 16.25, -0.5, 0.25, 17.5, 16, 0.5, 0, 1, 2, 1, 0];
+  assert.deepEqual([...trial.state], expected);
+  assert.deepEqual([...cpu.step().state], expected);
+  cpu.commit();
+  assert.equal(cpu.step().impulses, 0);
+  cpu.rebase(new Uint8Array(src.buffer));
+  assert.deepEqual([...cpu.step().state], expected);
+  const dense = hostDisks({ ...plan, count: 513 }, new Float32Array(513 * 4).fill(1));
+  assert.throws(() => dense.step(), /visit limit/);
+});
+test("weighted host simulation preserves graph dependencies and pair cutoff", () => {
+  const config = [
+    [0, 4, 0, 0],
+    [2, 1065353216, 1077936128, 0],
+  ];
+  const pair = [
+    [2, 1, 1, 0],
+    [8, 0, 7, 8],
+  ];
+  const first = [
+    [3, 0, 0, 0],
+    [11, 6, 4, 5],
+  ];
+  const second = [
+    [3, 0, 0, 0],
+    [10, 13, 2, 6],
+    [11, 6, 13, 14],
+  ];
+  const src = new Float32Array([4, 6, 0, 0, 7, 6, 0, 0]);
+  const plan = {
+    hostProgram: [config, pair, first, second],
+    count: 2,
+    width: 32,
+    height: 32,
+    radius: 1,
+    restitution: 1,
+  };
+  const cpu = hostDisks(plan, src);
+  const { state } = cpu.step(60);
+  assert.ok(Math.abs(state[2] - 4 / 3600) < 1e-9);
+  assert.ok(Math.abs(state[6] - 2 / 3600) < 1e-9);
+  assert.equal(state[7], Math.fround(1 / 3600));
+  const conflict = [
+    [3, 0, 0, 0],
+    [0, 13, 0, 0],
+    [11, 13, 4, 5],
+  ];
+  assert.throws(() => hostDisks({ ...plan, hostProgram: [config, conflict] }, src).step(), /store/);
+  const outOfBounds = [
+    [3, 0, 0, 0],
+    [11, 0, 4, 5],
+  ];
+  assert.throws(
+    () => hostDisks({ ...plan, hostProgram: [config, outOfBounds] }, src).step(),
+    /address/
+  );
+});
+test("model traversal wins, persists and re-enters the comparison with a full control set", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "hushc-traversals-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".hush"));
+  for (const example of ["competition", "placement"]) {
+    const lock = JSON.parse(await readFile(`compiler/examples/${example}/hushc.lock`, "utf8"));
+    const spatial = example === "placement",
+      total = spatial ? 13 : 9;
+    const graphics = {
+      target: { width: 1280, height: 720, format: "Bgra8Unorm" },
+      instances: { rows: 1, stride_f64: 1 },
+      clear: [5, 9, 24],
+      draws: [{ Particles: lock.plan.particles }],
+    };
+    const program = lower(graphics);
+    const store = planStore(root, "vulkan", graphics, "gas", program.plan.shader);
+    for (const active of spatial
+      ? [128, "cpu-index", "split", "tiled", "cpu-simulation"]
+      : [128, "wide", "compact"]) {
+      const fastest =
+        spatial && active === 128
+          ? "cpu-simulation"
+          : spatial && active !== "cpu-index"
+            ? "cpu-index"
+            : active === "wide"
+              ? "compact"
+              : "wide";
+      let checks = 0,
+        closed = 0;
+      const report = await benchmark(
+        program,
+        active,
+        async ({ plan }) => ({
+          adapter: "test",
+          capabilities: { minLanes: 32, maxLanes: 32, maxThreads: 256 },
+          frame: async () => new ArrayBuffer(16),
+          profile: { compute: plan.group === fastest ? 1 : 3 },
+          checkpoint: async () => Uint8Array.of(7),
+          close: () => closed++,
+        }),
+        () => {
+          checks++;
+          return "same";
+        }
+      );
+      assert.equal(checks, 6 * total);
+      assert.equal(closed, total);
+      assert.equal(new Set(report.results.map((r) => r.group)).size, total);
+      if (spatial) {
+        assert.equal(report.index_processor, fastest.startsWith("cpu-") ? "cpu" : "gpu");
+        assert.equal(report.simulation_processor, fastest === "cpu-simulation" ? "cpu" : "gpu");
+        await assert.rejects(
+          store.save({ ...report, simulation_processor: "unknown" }, active),
+          /traversal/
+        );
+        const stale = structuredClone(report);
+        stale.traversals.spatial.column_major = !stale.traversals.spatial.column_major;
+        await assert.rejects(store.save(stale, active), /traversal/);
+      }
+      assert.equal(report.winner, fastest);
+      await store.save(report, active);
+      assert.equal((await store.load()).winner, fastest);
+      await assert.rejects(store.save({ ...report, traversals: {} }, active), /traversal/);
+      await assert.rejects(
+        store.save({ ...report, results: report.results.slice(0, 7) }, active),
+        /Unverified/
+      );
+    }
+  }
+});
+test("replay budget preserves frame headroom and recovers on a paused display", () => {
+  const budget = new ReplayBudget();
+  assert.equal(budget.delay(0, undefined), 0);
+  assert.equal(budget.delay(15, 0), 3);
+  assert.equal(budget.delay(18, 0), 0);
+  budget.charge(3);
+  assert.equal(budget.delay(19, 0), 16);
+  assert.equal(budget.delay(36, 0), 0);
+  const fast = new ReplayBudget();
+  assert.equal(fast.delay(0, undefined), 0);
+  for (let i = 0; i < 6; i++) fast.charge(0.05);
+  assert.ok(fast.delay(7, undefined) > 0);
+  assert.equal(fast.delay(17, undefined), 0);
+  fast.charge(NaN);
+  assert.ok(Number.isFinite(fast.spent));
+});
+
+test("GPU plan replay selects verified improvements and releases every scratch device on mismatch", async () => {
+  const names = ["scan", "partition_cells", "neighbors", "collide"];
+  const plan = {
+    count: 100001,
+    radius: 1,
+    tick: 17,
+    stages: names.map((n) => [n, 782]),
+    width: 1280,
+    cellPixels: 3,
+    paddedCells: 120,
+    fuseKick: true,
+    shader:
+      "const LAYOUT=0u;\nconst FUSE=false;\n" +
+      names.map((n) => "@workgroup_size(128)\nfn " + n + "(").join("\n"),
+  };
+  const program = { plan, initial: new Float32Array(plan.count * 4) };
+  const changed = specialize(program, 64);
+  assert.deepEqual(
+    changed.plan.stages.map((a) => a[1]),
+    [782, 1563, 1563, 1563]
+  );
+  assert.throws(() => specialize(program, 512));
+  assert.equal(specialize(program, "halo").plan.cells, 120);
+  const bucket = specialize(program, "bucket").plan;
+  assert.equal(bucket.cells, 240);
+  assert.match(bucket.shader, /const FUSE=true/);
+  assert.match(
+    specialize({ plan: { ...plan, fuseKick: false } }, "bucket").plan.shader,
+    /const FUSE=false/
+  );
+  let closed = 0,
+    bad = false;
+  const create = async ({ plan }) => ({
+    adapter: "test",
+    capabilities: { minLanes: 32, maxLanes: 32, maxThreads: 256 },
+    profile: { compute: plan.group === 64 ? 4 : 6 },
+    frame: async () => new ArrayBuffer(16),
+    checkpoint: async () => Uint8Array.of(bad && plan.group === 64 ? 2 : 1),
+    close: () => closed++,
+  });
+  const digest = (bytes, tick) => tick + "-" + bytes[0];
+  const report = await benchmark(program, 128, create, digest);
+  assert.equal(report.winner, 64);
+  validate_report(report, 128);
+  assert.throws(() => validate_report({ ...report, winner: 256 }, 128));
+  assert.throws(() => validate_report(report, 64));
+  assert.equal(report.synthesized, "halo-64");
+  const fused = specialize(program, report.synthesized);
+  assert.equal(fused.plan.stages[1][1], 1563);
+  assert.match(fused.plan.shader, /const LAYOUT=1u/);
+  assert.throws(() => validate_report({ ...report, synthesized: "bucket-256" }, 128));
+  assert.equal(report.specialized, "halo-64x256");
+  assert.deepEqual(
+    specialize(program, report.specialized).plan.stages.map((s) => s[1]),
+    [782, 391, 1563, 391]
+  );
+  assert.throws(() => validate_report({ ...report, specialized: "bucket-64x256" }, 128));
+  assert.equal(closed, 7);
+  bad = true;
+  await assert.rejects(benchmark(program, 128, create, digest), /changed checkpoint/);
+  assert.equal(closed, 14);
+  bad = false;
+  for (const current of ["linked-128x256", "halo-64x256", "bucket-128x64"]) {
+    const next = await benchmark(program, current, create, digest);
+    validate_report(next, current);
+    assert.equal(new Set(next.results.map((row) => row.group)).size, 7);
+  }
+  const previous = closed;
+  let samples = 0;
+  await assert.rejects(
+    benchmark(program, 128, create, digest, () => ++samples > 8),
+    /cancelled/
+  );
+  assert.equal(closed - previous, 5);
+  // Cancel during the first live Vulkan yield, before submitting GPU work.
+  let cancelled = false,
+    submitted = 0;
+  const scratch = async (args) => {
+    const device = await create(args);
+    device.frame = async () => {
+      submitted++;
+      return new ArrayBuffer(16);
+    };
+    setTimeout(() => {
+      cancelled = true;
+    }, 0);
+    return device;
+  };
+  await assert.rejects(
+    benchmark(
+      program,
+      128,
+      scratch,
+      digest,
+      () => cancelled,
+      () => undefined
+    ),
+    /cancelled/
+  );
+  assert.equal(submitted, 0);
+  assert.equal(closed - previous, 10);
+  assert.equal(plan.tick, 17);
+});
+
+test("mixed passes keep producer dependencies, atomic sums and private heap writes", async () => {
+  const { mixedPasses } = await import("../../compiler/portable/mixed.mjs");
+  const { passGroups } = await import("../../compiler/portable/tuning.mjs");
+  const code = [
+    [[0, 0, 0, 0]],
+    [
+      [4, 1, 0, 0],
+      [0, 13, 0, 0],
+      [12, 13, 0, 1],
+    ],
+    [
+      [3, 3, 0, 0],
+      [0, 13, 0, 0],
+      [10, 14, 2, 13],
+      [11, 6, 14, 15],
+    ],
+    [
+      [6, 4, 2, 0],
+      [0, 13, 1065353216, 0],
+      [1, 14, 7, 0],
+      [13, 13, 14, 1],
+    ],
+  ];
+  const plan = {
+    radius: 1,
+    count: 2,
+    passProgram: code,
+    passStages: [0, 1, 2].map((i) => ({ start: i, end: i + 1, offset: 6 * i })),
+    stages: ["atomic", "consume", "history", "gpu"],
+  };
+  assert.deepEqual(passGroups(code), ["passes-1", "passes-3", "passes-2", "passes-4", "passes-7"]);
+  assert.throws(() => specialize({ plan }, "passes-8"), /Unsupported/);
+  const consumer = specialize({ plan }, "passes-2").plan;
+  assert.deepEqual(consumer.stages, ["atomic", "history", "gpu"]);
+  assert.deepEqual(consumer.mixed.cuts, [[1, 2]]);
+  assert.deepEqual(specialize({ plan }, "passes-5").plan.mixed.cuts, [
+    [0, 1],
+    [1, 4],
+  ]);
+  assert.deepEqual(specialize({ plan }, "passes-4").plan.stages, ["atomic", "consume", "gpu"]);
+  const data = new Float32Array(28);
+  data.set([1, 2, 0, 0, 3, 4, 0, 0]);
+  data[20] = 5;
+  const out = mixedPasses(specialize({ plan }, "passes-7").plan, data.buffer, 1);
+  assert.deepEqual([...new Float32Array(out[1].buffer)], [4, 6, 4, 6]);
+  assert.deepEqual([...new Float32Array(out[2].buffer)], [6, 2, 1, 3, 4, 1]);
+  assert.equal(data[20], 5);
+  const { spanLayout } = await import("../../compiler/portable/mixed.mjs");
+  const combined = specialize({ plan }, "passes-7").plan;
+  combined.mixed.limits = [6, 12, 18];
+  const layout = spanLayout(combined, 7);
+  assert.deepEqual(layout.ranges, [{ at: 12, start: 12, size: 6 }]);
+  const packed = new Float32Array(layout.bytes / 4);
+  packed.set(data.subarray(0, 8), 4);
+  packed.set(data.subarray(20, 26), 12);
+  assert.deepEqual(mixedPasses(combined, packed.buffer, 1, 7, layout), out);
+  data.set([21, 22, 0, 0], 8);
+  const imported = mixedPasses(consumer, data.buffer, 1);
+  assert.deepEqual([...new Float32Array(imported[1].buffer)], [21, 22, 21, 22]);
+  assert.equal(imported[0], undefined);
+});
+
+test("a mixed winner is revalidated on restart and competes against the GPU control", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "hushc-pass-plan-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".hush"));
+  const {
+    plan: { particles },
+  } = JSON.parse(await readFile("compiler/examples/weighted/hushc.lock", "utf8"));
+  particles.pass_program = [[[0, 0, 0, 0]], [[3, 1, 0, 0]], [[3, 3, 0, 0]]];
+  const graphics = {
+    target: { width: 1280, height: 720, format: "Bgra8Unorm" },
+    instances: { rows: 1, stride_f64: 1 },
+    clear: [5, 9, 24],
+    draws: [{ Particles: particles }],
+  };
+  const program = lower(graphics);
+  for (const backend of ["vulkan", "webgpu"]) {
+    const store = () => planStore(root, backend, graphics, "gas", program.plan.shader);
+    for (const [current, winner] of [
+      [128, "passes-1"],
+      ["passes-1", "passes-2"],
+      ["passes-2", 128],
+    ]) {
+      const report = await benchmark(
+        program,
+        current,
+        async ({ plan }) => ({
+          adapter: "test",
+          capabilities: { minLanes: 32, maxLanes: 32, maxThreads: 256 },
+          profile: { compute: plan.group === winner ? 1 : 3 },
+          frame: async () => new ArrayBuffer(16),
+          checkpoint: async () => Uint8Array.of(7),
+          close() {},
+        }),
+        () => "same"
+      );
+      assert.equal(report.winner, winner);
+      assert.equal(report.simulation_processor, winner === 128 ? "gpu" : "mixed");
+      assert.equal(new Set(report.results.map((r) => r.group)).size, 10);
+      await store().save(report, current);
+      assert.equal((await store().load()).winner, winner);
+      await assert.rejects(store().save({ ...report, winner: "passes-4" }, current), /Unverified/);
+    }
+  }
+});
+
+test("packed gravity walk reads only external banks and rounds the softened inverse root", async () => {
+  const { mixedPasses, spanLayout } = await import("../../compiler/portable/mixed.mjs");
+  const ret = (i) => [14, i, 0, 0];
+  const code = [
+    [[0, 0, 0, 0]],
+    [],
+    [],
+    [],
+    [],
+    [
+      [9, 16, 3, 2],
+      [1, 0, 0, 1065353216],
+      ret(4),
+      ret(4),
+      [0, 32, 0, 0],
+      ret(32),
+      ret(32),
+      ret(27),
+      ret(28),
+    ],
+  ];
+  const plan = {
+    count: 2,
+    width: 64,
+    height: 64,
+    mixed: { code, offsets: [10, 20, 30, 40, 50], limits: [12, 22, 31, 48, 54] },
+  };
+  const layout = spanLayout(plan, 16);
+  assert.equal(layout.bytes, 100);
+  const raw = new ArrayBuffer(layout.bytes);
+  new Float32Array(raw, 16).set([1, 2, 0, 0, 4, 6, 0, 0]);
+  new Uint32Array(raw, 48).set([0, 2, 1, 0, 0]);
+  const out = mixedPasses(plan, raw, 0, 16, layout);
+  const { parallelWalk } = await import("../../compiler/portable/mixed.mjs");
+  const split = await parallelWalk(plan, raw, 16, layout, 2, async (i, range) => {
+    if (!i) await new Promise((resolve) => setTimeout(resolve, 5));
+    return mixedPasses(plan, raw, 0, 16, layout, range);
+  });
+  assert.deepEqual(split[4], out[4]);
+  await assert.rejects(
+    parallelWalk(plan, raw, 16, layout, 2, async () => {
+      throw Error("worker failure");
+    }),
+    /worker failure/
+  );
+  assert.deepEqual(
+    [...out[4]],
+    [1018781693, 1022831271, 1018781693 + 2 ** 31, 1022831271 + 2 ** 31]
+  );
+});
+
+test("SIMD128 gravity agrees with the interpreter across split decisions, Morton permutations and tails", async () => {
+  const { mixedPasses, parallelWalk, spanLayout } =
+    await import("../../compiler/portable/mixed.mjs");
+  const { instance } = await WebAssembly.instantiate(
+    await readFile(new URL("../../compiler/portable/gravity.wasm", import.meta.url))
+  );
+  const ret = (r) => [14, r, 0, 0],
+    bits = (x) => new Uint32Array(new Float32Array([x]).buffer)[0];
+  const walk = [
+    [9, 16, 3, 2],
+    [1, 0, 1, bits(1)],
+    ret(4),
+    ret(4),
+    [0, 32, 0, 0],
+    ret(32),
+    [0, 33, bits(1), 0],
+    [3, 34, 24, 33],
+    [4, 35, 12, 34],
+    ret(35),
+    [0, 36, bits(3), 0],
+    [3, 37, 27, 36],
+    ret(37),
+    ret(28),
+  ];
+  const plan = {
+    count: 9,
+    width: 64,
+    height: 64,
+    mixed: {
+      code: [[[0, 0, 0, 0]], [], [], [], [], walk],
+      offsets: [0, 5, 14, 19, 59],
+      limits: [5, 14, 19, 59, 77],
+    },
+  };
+  const layout = spanLayout(plan, 16),
+    raw = new ArrayBuffer(layout.bytes);
+  const words = new Uint32Array(raw),
+    floats = new Float32Array(raw);
+  const order = [3, 1, 6, 4, 2, 8, 7, 5, 0];
+  for (const [lane, id] of order.entries()) floats.set([lane * 7, lane * 3, 0, 0], 4 + 4 * id);
+  const [scan, ids, top, agg] = layout.starts;
+  words.set([0, 3, 5, 6, 9], scan);
+  words.set(order, ids);
+  words[top] = 1;
+  for (let j = 0; j < 4; j++)
+    floats.set([j * 16 + 5, j * 6 + 1, 2, 0, 3, 0.5, 1, 0], agg + 8 * (j + 1));
+  const expected = mixedPasses(plan, raw, 0, 16, layout)[4];
+  const worker = (i, range) => mixedPasses(plan, raw, 0, 16, layout, range);
+  plan.gravity = instance.exports;
+  const actual = await parallelWalk(plan, raw, 16, layout, 1, worker);
+  assert.equal(plan.simdTargets, 8);
+  assert.deepEqual(actual[4], expected);
+  const split = await parallelWalk(plan, raw, 16, layout, 2, worker);
+  assert.deepEqual(split[4], expected);
+  // A different valid force expression must run the interpreter.
+  walk[11][0] = 1;
+  plan.simdTargets = 0;
+  const fallback = await parallelWalk(plan, raw, 16, layout, 1, worker);
+  assert.equal(plan.simdTargets, 0);
+  assert.deepEqual(fallback[4], mixedPasses(plan, raw, 0, 16, layout)[4]);
+});
+test("a CPU queue consumes GPU edges synchronously and commits only the pending owner rows", async () => {
+  const { mixedPasses } = await import("../../compiler/portable/mixed.mjs");
+  const ret = (i) => [14, i, 0, 0];
+  const code = [
+    [[0, 0, 0, 0]],
+    [[6, 1, 2, 0]],
+    [],
+    [[8, 4, 0, 1], [1, 3, 0, 2], ret(9), ret(16), ret(17), ret(9), ret(7), ret(8)],
+  ];
+  const plan = { count: 2, mixed: { mask: 4, code, offsets: [0, 6, 18], limits: [6, 18, 22] } };
+  const data = new ArrayBuffer(30 * 4);
+  const heap = new Float32Array(data, 32);
+  heap.set([1, 2, 1, 3, 4, 1]);
+  const edges = new Uint32Array(data, 32 + 24);
+  edges.set([0, 1, 1, 1, 0, 0, 1, 1065353216, 1, 0, 0, 1065353216]);
+  const result = mixedPasses(plan, data, 0);
+  assert.deepEqual([...new Float32Array(result[2].buffer)], [3, 4, 1, 2]);
+  assert.deepEqual([...new Float32Array(result[0].buffer)], [3, 4, 1, 1, 2, 1]);
+  assert.deepEqual([...heap.slice(0, 6)], [1, 2, 1, 3, 4, 1]);
+  edges[6] = 2;
+  assert.throws(() => mixedPasses(plan, data, 0), /Bad edge/);
 });

@@ -37,7 +37,15 @@ pub(super) fn expr(tokens: &[Value], scope: &[&str], expected: Ty) -> Result<Str
         let (b, r) = stack.pop().context("missing right operand")?;
         let (a, l) = stack.pop().context("missing left operand")?;
         ensure!(a == input && b == input, "invalid operands for {op}");
-        stack.push((output, format!("({l}{symbol}({r}))")));
+        let text = format!("({l}{symbol}({r}))");
+        // Walks and queues may cross processors. Preserve the register boundary
+        // before a following add, including the final acceleration.
+        let text = if op == "mul" && scope.contains(&"vx") {
+            format!("as_type<float>(min(as_type<uint>({text}),0xff7fffffu))")
+        } else {
+            text
+        };
+        stack.push((output, text));
     }
     ensure!(
         stack.len() == 1 && stack[0].0 == expected,
