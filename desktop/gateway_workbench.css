@@ -303,7 +303,7 @@ p {
 }
 #templates {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   margin-top: 33px;
   margin-bottom: 30px;
@@ -350,6 +350,7 @@ p {
   font-size: 12px;
   line-height: 16px;
 }
+#templates img,
 #templates svg {
   display: block;
   width: 100%;
@@ -361,10 +362,10 @@ p {
   --glow: #17584c;
   border-bottom: 1px solid #ffffff0c;
 }
-#templates button:nth-child(2) svg {
-  --glow: #243b73;
+#templates img {
+  object-fit: cover;
 }
-#templates button:nth-child(3) svg {
+#templates svg {
   --glow: #4e3370;
 }
 strong,

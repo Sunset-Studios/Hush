@@ -1,0 +1,18 @@
+{
+  "fingerprint": "77f96f204c5193dbf12694af87d63e2681516ff72b1a2c611f01c338e8d8d02e",
+  "winner": 1,
+  "trials": [
+    {
+      "code": "```c\nint solve() {\n    int count = 0;\n    for (int i = 0; i < length; i++) {\n        for (int j = i + 1; j < length; j++) {\n            if (input[i] == input[j]) {\n                count++;\n            }\n        }\n    }\n    return count;\n}\n```",
+      "ir": "15249dbff4f73d286ee4876bbce0569123c07355e9338f87437788edc30f35cd",
+      "median_ns": 8499,
+      "error": null
+    },
+    {
+      "code": "```c\nint solve() {\n    int table[16] = {0}; // Initialize the lookup table\n    int count = 0;\n\n    // Populate the lookup table with the frequency of each value\n    for (int i = 0; i < length; i++) {\n        table[input[i]]++;\n    }\n\n    // Count the pairs of distinct positions with equal values\n    for (int i = 0; i < 16; i++) {\n        if (table[i] > 1) {\n            count += table[i] * (table[i] - 1) / 2; // Use combination formula C(n, 2) = n * (n - 1) / 2\n        }\n    }\n\n    return count;\n}\n```",
+      "ir": "a2ff4d9ac3361a5b7b73ccde7cd8ba930743243292e63938b4a76f20c55aa7e3",
+      "median_ns": 999,
+      "error": null
+    }
+  ]
+}

@@ -300,6 +300,55 @@ impl Graph {
         )
     }
 
+    fn check_regions(&self, source: &pointers::Source) -> Result<()> {
+        for section in source
+            .definitions
+            .keys()
+            .filter(|s| s.starts_with("Compete "))
+        {
+            let head = section
+                .split_once('(')
+                .context("missing competing signature")?
+                .0;
+            let entry = format!(
+                "fn/{}",
+                head.split_whitespace()
+                    .last()
+                    .unwrap()
+                    .trim_start_matches('*')
+            );
+            let members = self
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.source == *section)
+                .map(|(id, _)| id)
+                .collect::<BTreeSet<_>>();
+            ensure!(members.contains(&entry), "missing {entry}");
+            let mut reachable = BTreeSet::new();
+            let mut pending = vec![&entry];
+            while let Some(id) = pending.pop() {
+                if reachable.insert(id) {
+                    pending.extend(
+                        self.nodes[id]
+                            .dependencies
+                            .iter()
+                            .filter(|dep| members.contains(*dep)),
+                    );
+                }
+            }
+            ensure!(reachable == members, "unused private helper in {entry}");
+            for node in self.nodes.values().filter(|n| n.source != *section) {
+                ensure!(
+                    node.dependencies
+                        .iter()
+                        .all(|id| id == &entry || !members.contains(id)),
+                    "external call to a private helper of {entry}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn plan(c: &Compiler, p: &Program, checks: &str) -> Result<(Self, String)> {
         let mut g = Self {
             version: 1,
@@ -593,6 +642,7 @@ impl Graph {
                 }
             }
             g.typed(source)?;
+            g.check_regions(source)?;
 
             for (input, out) in &source.tests {
                 put(

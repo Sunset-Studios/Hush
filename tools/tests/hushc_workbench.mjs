@@ -1,7 +1,7 @@
 // From the checkout, run node_modules/.bin/electron tools/tests/hushc_workbench.mjs
 import { app, dialog, BrowserWindow } from "electron";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -78,20 +78,24 @@ async function test() {
   await check_window(() => window.isMinimized());
   window.restore();
   await check_window(() => !window.isMinimized());
-  await click('[data-template="scores"]');
+  assert.deepEqual(
+    await run('Array.from(document.querySelectorAll("[data-template]"), b=>b.dataset.template)'),
+    ["tidepool", "blank"]
+  );
+  assert.ok(await run('document.querySelector("#templates img").naturalWidth > 0'));
   await click("#create");
-  await wait('document.querySelector("#text").value.includes("scores")');
+  await wait('document.querySelector("#text").value.includes("Tidepool")');
   await click("#launch");
   await wait('document.querySelector("#result").textContent==="Complete"');
-  assert.match(await run('document.querySelector("#log").textContent'), /\[15\]/);
-  await shot("scoreboard");
+  assert.match(await run('document.querySelector("#log").textContent'), /\[230400\]/);
+  await shot("tidepool");
   await click("#commands");
   await shot("commands");
   await click('[data-go="inspect --assembly"]');
   await wait('document.querySelector("#log").textContent.includes("// run.s")');
   await writeFile(
     path.join(folders[0], "Checks.md"),
-    "# Verification\n## run\n- [12,-2] -> [10]\n"
+    "# Verification\n## run\n- [2] -> [230400]\n"
   );
   await click("#build");
   await wait(
@@ -103,8 +107,12 @@ async function test() {
   await click("#confirm");
   await wait('document.querySelector("#log").textContent.includes("Restored verified artifact")');
   await click("#new");
-  await click('[data-template="pendulum"]');
-  await click("#create");
+  const fixture = path.join(root, "Pendulum");
+  for (const file of ["Physics.md", "hushc.lock"])
+    await cp(path.join("compiler/examples/pendulum", file), path.join(fixture, file));
+  await cp(path.join(fixture, "hushc.lock"), path.join(fixture, ".hush/hushc.lock"));
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] });
+  await click("#open");
   await wait('document.querySelector("#text").value.includes("pendulum")');
   await click("#build");
   await wait('document.querySelector("#result").textContent==="Complete"');
@@ -156,6 +164,7 @@ async function test() {
   await click('#live [data-go="stop"]');
   await wait('document.querySelector("#state").textContent==="Stopped"');
   await click("#new");
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
   await click('[data-template="blank"]');
   await run('document.querySelector("#brief").value="Make a 128 by 128 canvas."');
   await click("#create");
@@ -181,9 +190,9 @@ async function test() {
     save_document(folders[2], { file, original: "stale", text: "oops" }),
     /changed on disk/
   );
-  await assert.rejects(create_project(root, { name: "../unsafe", template: "scores" }));
+  await assert.rejects(create_project(root, { name: "../unsafe", template: "tidepool" }));
   await assert.rejects(
-    create_project(root, { name: "Scoreboard", template: "scores" }),
+    create_project(root, { name: "Tidepool", template: "tidepool" }),
     /already exists/
   );
   await assert.rejects(

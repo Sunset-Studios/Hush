@@ -37,7 +37,7 @@ starts one background Cargo install on macOS and Linux using Hush’s own
 compiler sources. Packaged builds keep the target directory in user data.
 Workbench and compiler commands await the same job. Set `HUSHC_BIN` to
 skip automatic installation. Run
-`npm run test:workbench` after building the compiler to test both starters,
+`npm run test:workbench` after building the compiler to test Tidepool and a custom brief,
 edit conflicts, assembly inspection, history rollback and preview controls.
 
 Workbench and Preview share `desktop/gateway_window.js` and

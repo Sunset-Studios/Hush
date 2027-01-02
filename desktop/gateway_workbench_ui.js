@@ -58,7 +58,7 @@ let project,
   original = "",
   file = "",
   busy = false,
-  template = "pendulum",
+  template = "tidepool",
   entries = [],
   state = {},
   available = false,
@@ -131,7 +131,7 @@ for (const card of document.querySelectorAll("[data-template]")) {
       other.classList.toggle("picked", other === card);
       other.setAttribute("aria-pressed", other === card);
     }
-    $("name").value = { scores: "Scoreboard", pendulum: "Pendulum", blank: "My project" }[template];
+    $("name").value = { tidepool: "Tidepool", blank: "My project" }[template];
     $("type").hidden = $("custom").hidden = template !== "blank";
     $("brief").required = template === "blank";
     $("hint").textContent =
@@ -178,6 +178,7 @@ async function choose(action, input) {
     list();
     render_tools();
     await read(project.files[0]);
+    if ($("text").value.startsWith("# Tidepool\n")) $("values").value = "[1]";
     await refresh();
   } catch (error) {
     warn(error);

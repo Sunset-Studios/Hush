@@ -1,0 +1,53 @@
+{
+  "fingerprint": "8ae60222d6755c1d9e111b27f69ad56f2b7a62b052fedec6d7363598ee0370ab",
+  "host": {
+    "Host double run()": {
+      "fingerprint": "6847104386d6c0ad1690e06f76534518e999c9896d87743936c8a815b1a16e5f",
+      "code": "double run ( ) { double total = 0.0 ; for ( int i = 0 ; i < length ; i ++ ) { total += charge ( i + 1 , input [ i ] ) ; } return total ; }"
+    }
+  },
+  "probes": [
+    [
+      [
+        3,
+        2,
+        1
+      ],
+      [
+        15
+      ]
+    ],
+    [
+      [
+        2,
+        3,
+        1
+      ],
+      [
+        17
+      ]
+    ]
+  ],
+  "regions": {
+    "charge": {
+      "fingerprint": "020cbba7fcee2edc3a52b802419410305e323e11b15da1f613ea0883e608cd00",
+      "winner": 1,
+      "trials": [
+        {
+          "code": "```c\ndouble charge(int n, double rate) {\n    double total = 0.0;\n    for (int k = 1; k <= n; k++) {\n        total += k * rate;\n    }\n    return total;\n}\n```",
+          "ir": "065c5d81b3d12a8a94a21733a8d4ff4a8118eff4256d1b2c461d62ffa5b4d157",
+          "median_ns": 35249,
+          "error": null,
+          "calls": 132
+        },
+        {
+          "code": "```c\ndouble charge(int n, double rate) {\n    double total = (n * (n + 1)) * rate / 2.0;\n    return total;\n}\n```",
+          "ir": "bf1044aab25a8c3f036fc7a1bb49c667f762ba67faa550db767c293b3c048c9b",
+          "median_ns": 958,
+          "error": null,
+          "calls": 132
+        }
+      ]
+    }
+  }
+}

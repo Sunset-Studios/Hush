@@ -8,10 +8,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { compiler_binary, compiler_command, run_compiler } from "./gateway_compiler.js";
 
-const starters = new Map([
-  ["pendulum", ["examples/pendulum", "Physics.md"]],
-  ["scores", ["templates", "Project.md"]],
-]);
 const spec = /^(Project|Canvas|Physics|Goal|Task|Application)\.md$/;
 const compile = new Set(["build", "run", "emit", "test", "rebuild", "export"]);
 
@@ -50,10 +46,9 @@ export async function create_project(parent, { name, template, kind, brief }) {
   )
     throw new Error("Use a short project name without path separators.");
   let file, text, lock;
-  if (starters.has(template)) {
-    const [source, filename] = starters.get(template);
-    const dir = path.join(import.meta.dirname, "../compiler", source);
-    file = filename;
+  if (template === "tidepool") {
+    const dir = path.join(import.meta.dirname, "../compiler/examples/tidepool");
+    file = "Project.md";
     text = await readFile(path.join(dir, file), "utf8");
     lock = await readFile(path.join(dir, "hushc.lock"));
   } else {

@@ -1,0 +1,35 @@
+{
+  "automatic": {
+    "epoch": 1,
+    "active": {
+      "Host double run()": "double run ( ) { double total = 0.0 ; for ( int i = 0 ; i < length ; i ++ ) { int hc_inline0 = i + 1 ; double hc_inline1 = input [ i ] ; double hc_inline_result = ( hc_inline0 * ( hc_inline0 + 1 ) / 2 ) * hc_inline1 ; total += hc_inline_result ; } return total ; }"
+    },
+    "last": {
+      "work": {
+        "charge": 57168,
+        "run": 550
+      },
+      "path": [
+        "run",
+        "charge"
+      ],
+      "baseline_ns": 175000,
+      "selected_ns": 2832,
+      "selected": "synthesized",
+      "rejected": 0
+    }
+  },
+  "fingerprint": "677c68f39a32bb25019114ed7477fae829325c0262c22874150a5473282d1258",
+  "host": {
+    "Host double charge(int n, double rate)": {
+      "fingerprint": "e70edce92dfccc8744c2d1438dc12cbb985917355ec008d9a7f3a3a3d0fdd47b",
+      "code": "double charge ( int n , double rate ) { double total = 0.0 ; for ( int k = 1 ; k <= n ; k ++ ) { total += k * rate ; } return total ; }"
+    },
+    "Host double run()": {
+      "fingerprint": "6847104386d6c0ad1690e06f76534518e999c9896d87743936c8a815b1a16e5f",
+      "code": "double run ( ) { double total = 0.0 ; for ( int i = 0 ; i < length ; i ++ ) { total += charge ( i + 1 , input [ i ] ) ; } return total ; }"
+    }
+  },
+  "probes": [],
+  "regions": {}
+}

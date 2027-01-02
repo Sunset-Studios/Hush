@@ -8,6 +8,7 @@ use std::path::Path;
 
 mod kernel;
 mod plan;
+mod synthesis;
 mod task;
 
 const PROMPT: &str = include_str!("../prompts/sections.md");
@@ -121,8 +122,19 @@ impl Project {
 }
 
 impl Compiler {
-    pub fn project(&self, root: &Path, text: &str) -> Result<(Program, Vec<u8>)> {
-        self.generate(root, Project::parse(text)?, None, false)
+    pub fn project(&mut self, root: &Path, text: &str) -> Result<(Program, Vec<u8>)> {
+        let project = Project::parse(text)?;
+        if project.sections.contains_key("Synthesize") {
+            return self.synthesize(root, project);
+        }
+        if project
+            .sections
+            .keys()
+            .any(|key| key.starts_with("Compete ") || key == "Optimize")
+        {
+            return self.compete(root, project);
+        }
+        self.generate(root, project, None, false)
     }
 
     fn generate(

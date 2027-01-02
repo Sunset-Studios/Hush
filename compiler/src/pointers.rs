@@ -120,6 +120,8 @@ struct Layout {
 
 #[derive(Default)]
 struct Emitter {
+    profile_loops: bool,
+    counter: usize,
     memory: Option<BTreeMap<String, Code>>,
     imports: BTreeMap<String, Foreign>,
     tokens: Vec<String>,
@@ -444,6 +446,7 @@ impl Emitter {
     fn function(&mut self, name: &str) -> Result<()> {
         let f = &self.functions[name];
         let (result, params, end, counter) = (f.result, f.params.clone(), f.end, f.counter * 8);
+        self.counter = counter;
         self.pos = f.start;
         self.locals.clear();
         self.emit(Label(format!("Lfn_{name}")));
@@ -500,6 +503,11 @@ impl Emitter {
             self.mark(top);
             self.emit(Binary(IntOp::SubFlags, FUEL, FUEL, Imm(1)));
             self.emit(Branch(Cond::Below, "Llimit".into()));
+            if self.profile_loops {
+                self.emit(Load(9, STATS, Bytes(self.counter)));
+                self.emit(Binary(IntOp::Add, 9, 9, Imm(1)));
+                self.emit(Store(9, STATS, Bytes(self.counter)));
+            }
             self.condition()?;
             // Parse the step in the initializer's scope, emit it after the body.
             let step = if counted {
@@ -1185,12 +1193,16 @@ impl Source {
             self.definitions.keys().eq(docs.keys()),
             "missing definitions"
         );
+        Self::validate_tests(&self.tests)
+    }
+
+    pub fn validate_tests(tests: &[(Vec<Number>, Vec<Number>)]) -> Result<()> {
         ensure!(
-            (1..=128).contains(&self.tests.len()),
+            (1..=128).contains(&tests.len()),
             "supply 1–128 pointer tests"
         );
         let mut seen = BTreeMap::new();
-        for (input, expected) in &self.tests {
+        for (input, expected) in tests {
             ensure!(
                 input.len() <= 16384
                     && expected.len() == 1
@@ -1206,11 +1218,22 @@ impl Source {
         self.compile_with(BTreeMap::new())
     }
     pub fn compile_with(&self, imports: BTreeMap<String, Foreign>) -> Result<(Code, String)> {
+        self.lower_source(imports, false)
+    }
+    pub fn profile(&self) -> Result<(Code, String)> {
+        self.lower_source(BTreeMap::new(), true)
+    }
+    fn lower_source(
+        &self,
+        imports: BTreeMap<String, Foreign>,
+        profile_loops: bool,
+    ) -> Result<(Code, String)> {
         ensure!(
             self.data.len() <= 16384 && self.data.iter().all(|v| v.is_finite()),
             "invalid data buffer"
         );
         let mut e = Emitter {
+            profile_loops,
             imports,
             data_len: self.data.len(),
             shared: self.shared.clone(),
@@ -1224,7 +1247,12 @@ impl Source {
                 !tokens.is_empty() && tokens.len() <= 4096,
                 "missing or excess code in {name}"
             );
-            e.real_input |= tokens
+            let interface = if name.starts_with("Compete ") {
+                tokens.split(|token| token == "{").next().unwrap()
+            } else {
+                &tokens
+            };
+            e.real_input |= interface
                 .iter()
                 .any(|s| matches!(s.as_str(), "double" | "float"));
             let start = usize::from(tokens[0] == "typedef");

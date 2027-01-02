@@ -132,6 +132,7 @@ fn invoke(input: &[i64], worker: usize, root: usize, arena: &mut [i64]) -> Resul
     const TAGS: usize = 1 + FUNCTIONS.len();
     let mut counters = vec![0usize; TAGS + 16384];
     let range = arena.as_mut_ptr_range();
+    /* start measurement */
     let result = check(unsafe {
         hush_run(
             input.as_ptr(),
@@ -143,6 +144,7 @@ fn invoke(input: &[i64], worker: usize, root: usize, arena: &mut [i64]) -> Resul
             &mut output,
         )
     })?;
+    /* end measurement */
     if std::env::var_os("HUSHC_TRACE").is_some() {
         if preparing {
             eprintln!("shared records {}", counters[0]);
